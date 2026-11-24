@@ -268,7 +268,7 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
           <button class="ghost" id="acc-mode-btn" onclick="cycleMode(this)">选号：—</button>
         </span></div>
         <div class="panel-b" style="padding:0"><div class="scroll"><table id="acc-all"></table></div>
-          <div class="hint" style="padding:0 16px 10px;margin:0">拖拽限同一 Provider 内，即存顺序；停用只影响选号，不动凭证。请求列为进程内环形缓冲，重启清零；豆包积分列为额度（hover 看口径）。</div>
+          <div class="hint" style="padding:0 16px 10px;margin:0">拖拽限同一 Provider 内，即存顺序；停用只影响选号，不动凭证。请求列最近 500 条落盘保存，重启不清零；豆包积分列为额度（hover 看口径）。</div>
         </div></div>
     </section>
 
@@ -504,10 +504,10 @@ function renderRecent(el,rows,limit){
       // trae 是外部进程，账号由 trae2api 内部轮询，不会回传用了哪个号 ——
       // 显示「—」会让人以为网关丢了这个字段。这里如实说明。
       '<td>'+esc(e.account||((e.provider==='trae')?'（trae 内部轮询）':'—'))+'</td>'+
-      '<td>'+stBadge(e.status)+'</td>'+
+      '<td>'+stBadge(e.status)+(e.superseded?' <span class="small muted" title="本次尝试失败后被切到下一 provider，不是最终响应">已切换</span>':'')+'</td>'+
       '<td class="tbl-num">'+esc(fmtDur(e.ms))+'</td>'+
       '<td class="tbl-num">'+esc(fmtTok(e.tokens))+'</td></tr>').join('')
-    :emptyRow(7,'窗口内暂无请求（进程重启会清零）'));
+    :emptyRow(7,'窗口内暂无请求（仅保留最近 500 条，重启不清零）'));
 }
 
 async function loadOverview(){

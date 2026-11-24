@@ -7,13 +7,17 @@
 //     豆包请求在 dbserver 内部就写完了响应，统一层拿不到它的响应码，故由 dbserver 自己
 //     记环形缓冲，经 loopback 管理端点 /admin/activity 取回后在此合流。两边各持一份、
 //     不共享状态，避免跨包共享可变全局。
-//   - 有界内存：容量固定，写满即覆盖最旧一条；进程重启清零（面板页明确标注窗口范围）。
+//   - 有界内存 + 可选落盘：容量固定，写满即覆盖最旧一条。配置了 ActivityFile 时
+//     每次请求追加 JSONL、启动时回放，进程重启不清零；未配置时保持纯内存语义。
 //   - token 缺失记 -1（与日志行、metrics 的「缺失≠0」纪律一致），前端显示 "-"。
 package server
 
 import (
+	"bufio"
 	"encoding/json"
+	"log"
 	"net/http"
+	"os"
 	"sort"
 	"sync"
 	"time"
@@ -39,6 +43,9 @@ type activityEntry struct {
 	MS        int64  `json:"ms"`
 	Stream    bool   `json:"stream"`
 	Tokens    int    `json:"tokens"` // -1 = usage 缺失
+	// Superseded=true 表示这条是被 failover 替换掉的失败尝试，不是最终响应。
+	// 前端在状态列后加灰标，避免用户把「切走的那次失败」误读成本次请求的结果。
+	Superseded bool `json:"superseded,omitempty"`
 }
 
 // displayModel 面板展示用的模型名：可读名优先，缺失回退内部 key。
@@ -53,10 +60,78 @@ type activityStore struct {
 	mu    sync.Mutex
 	items []activityEntry
 	next  int
+	// path 非空时启用持久化：每次 add 追加一行 JSONL，启动时回放。
+	// 空 path 保持原纯内存语义（测试与未配置数据目录的部署零回归）。
+	path string
+	// appendMu 独立于 mu：磁盘 IO 不阻塞面板读取，但保证并发 add 的写入顺序。
+	appendMu sync.Mutex
+	// writes 自上次 compact 以来的追加条数，按行数触发（比按字节估算更确定）。
+	writes int
 }
 
 func newActivityStore(cap int) *activityStore {
 	return &activityStore{items: make([]activityEntry, cap)}
+}
+
+// enablePersistence 开启落盘并从文件回放最近记录。空 path 表示不启用。
+// 只在进程启动时调用一次（NewHandler），不在请求路径上调用。
+func (s *activityStore) enablePersistence(path string) {
+	if path == "" {
+		return
+	}
+	s.mu.Lock()
+	s.path = path
+	s.mu.Unlock()
+	s.replay()
+}
+
+// replay 从 JSONL 回放最近 cap 条。文件不存在 / 单行损坏都跳过，不影响启动。
+// 只保留最近的 cap 条：文件可能因未及时 compact 而略长于 cap，回放时截断即可。
+func (s *activityStore) replay() {
+	s.mu.Lock()
+	path := s.path
+	s.mu.Unlock()
+	if path == "" {
+		return
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		return
+	}
+	defer f.Close()
+	var rows []activityEntry
+	sc := bufio.NewScanner(f)
+	sc.Buffer(make([]byte, 16<<10), 512<<10)
+	for sc.Scan() {
+		line := sc.Bytes()
+		if len(line) == 0 {
+			continue
+		}
+		var e activityEntry
+		if json.Unmarshal(line, &e) != nil || e.At.IsZero() {
+			continue // 半行 / 损坏行不伪造历史
+		}
+		rows = append(rows, e)
+	}
+	if len(rows) == 0 {
+		return
+	}
+	sort.Slice(rows, func(i, j int) bool { return rows[i].At.Before(rows[j].At) })
+	if len(rows) > s.capacity() {
+		rows = rows[len(rows)-s.capacity():]
+	}
+	s.mu.Lock()
+	for _, e := range rows {
+		s.items[s.next] = e
+		s.next = (s.next + 1) % len(s.items)
+	}
+	s.mu.Unlock()
+}
+
+func (s *activityStore) capacity() int {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return len(s.items)
 }
 
 // add 写入一条记录；写满后覆盖最旧位置。At 为零值时补当前时间。
@@ -65,9 +140,97 @@ func (s *activityStore) add(e activityEntry) {
 		e.At = time.Now()
 	}
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.items[s.next] = e
 	s.next = (s.next + 1) % len(s.items)
+	path := s.path
+	s.mu.Unlock()
+	if path == "" {
+		return
+	}
+	// 追加写失败只记日志：面板日志是观测面，不能让磁盘问题影响业务请求。
+	if err := s.appendLine(path, e); err != nil {
+		log.Printf("请求日志落盘失败（不影响请求）: %v", err)
+		return
+	}
+	s.appendMu.Lock()
+	s.writes++
+	needCompact := s.writes >= s.capacity()*2
+	if needCompact {
+		s.writes = 0
+	}
+	s.appendMu.Unlock()
+	if needCompact {
+		s.compact(path)
+	}
+}
+
+// appendLine 追加一行 JSONL，单行单写，进程崩溃最多丢最后半行。
+func (s *activityStore) appendLine(path string, e activityEntry) error {
+	b, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	_, err = f.Write(append(b, '\n'))
+	if cerr := f.Close(); err == nil {
+		err = cerr
+	}
+	return err
+}
+
+// compact 把文件重写为最近 cap 条，防止长期运行无限增长。
+// 重写用临时文件 + rename，避免半写状态被回放读到。
+func (s *activityStore) compact(path string) {
+	s.appendMu.Lock()
+	defer s.appendMu.Unlock()
+	rows := s.snapshot(s.capacity())
+	if len(rows) == 0 {
+		return
+	}
+	tmp := path + ".tmp"
+	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	if err != nil {
+		return
+	}
+	w := bufio.NewWriter(f)
+	for i := len(rows) - 1; i >= 0; i-- { // 回放按时间排序，写入顺序无所谓；这里写旧的在前
+		b, merr := json.Marshal(rows[i])
+		if merr != nil {
+			continue
+		}
+		_, _ = w.Write(append(b, '\n'))
+	}
+	_ = w.Flush()
+	_ = f.Close()
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+	}
+}
+
+// markSuperseded 把 since 之后、指定 provider 的最近一条记录标为「已被故障转移替换」。
+// 用于给已有埋点的 provider（workbuddy / trae / 豆包合流）打失败标记，不新增记录、不双计。
+func (s *activityStore) markSuperseded(provider string, since time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for i := 1; i <= len(s.items); i++ {
+		e := s.items[(s.next-i+len(s.items))%len(s.items)]
+		if e.At.IsZero() {
+			break
+		}
+		if e.At.Before(since) {
+			break
+		}
+		if e.Provider == provider {
+			e.Superseded = true
+			s.items[(s.next-i+len(s.items))%len(s.items)] = e
+			return
+		}
+	}
 }
 
 // snapshot 返回最近 n 条（新的在前）。n<=0 或超过容量时取满容量。
@@ -115,15 +278,16 @@ func displayAccount(uid, nick string) string {
 
 // dbActivityItem 豆包 /admin/activity 的返回条目（字段与 dbserver 侧保持一致）。
 type dbActivityItem struct {
-	At        time.Time `json:"at"`
-	Account   string    `json:"account"`
-	Model     string    `json:"model"`
-	ModelName string    `json:"model_name"`
-	Alias     string    `json:"alias"`
-	Status    int       `json:"status"`
-	MS        int64     `json:"ms"`
-	Stream    bool      `json:"stream"`
-	Tokens    int       `json:"tokens"`
+	At         time.Time `json:"at"`
+	Account    string    `json:"account"`
+	Model      string    `json:"model"`
+	ModelName  string    `json:"model_name"`
+	Alias      string    `json:"alias"`
+	Status     int       `json:"status"`
+	MS         int64     `json:"ms"`
+	Stream     bool      `json:"stream"`
+	Tokens     int       `json:"tokens"`
+	Superseded bool      `json:"superseded,omitempty"`
 }
 
 // dbAccountStat 豆包 /admin/status 的账号状态条目（只取面板需要的字段）。
@@ -241,6 +405,7 @@ func activitySnapshotMerged(h *Handler) []activityEntry {
 					recent = append(recent, activityEntry{
 						At: it.At, Provider: "doubao", Model: it.Model, ModelName: it.ModelName, Alias: it.Alias,
 						Account: it.Account, Status: it.Status, MS: it.MS, Stream: it.Stream, Tokens: it.Tokens,
+						Superseded: it.Superseded,
 					})
 				}
 			}

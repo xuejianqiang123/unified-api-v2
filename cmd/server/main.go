@@ -124,6 +124,24 @@ func providerOrderJSONPath(stateFile string) string {
 	return filepath.Join(filepath.Dir(stateFile), "provider_order.json")
 }
 
+// activityJSONPath 请求日志落盘路径：与 state.json 同目录（data/activity.jsonl）。
+// 空 StateFile 时留空 = 纯内存环形缓冲（保持旧部署行为）。
+func activityJSONPath(stateFile string) string {
+	if stateFile == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(stateFile), "activity.jsonl")
+}
+
+// dbActivityJSONPath 豆包侧请求日志，与统一侧同目录但独立文件，
+// 避免两个环形缓冲写同一文件互相覆盖。
+func dbActivityJSONPath(stateFile string) string {
+	if stateFile == "" {
+		return ""
+	}
+	return filepath.Join(filepath.Dir(stateFile), "db_activity.jsonl")
+}
+
 // runServer 是原来的 main 主体：解析配置、装配 provider、启动 HTTP 服务。
 // 由 main 在「普通前台运行」与「Windows 服务」两种模式下调用。
 func runServer() {
@@ -525,6 +543,8 @@ func runServer() {
 			}
 		}
 		dbSrv := dbserver.New(dbCfg)
+		// 豆包请求日志持久化：与统一侧同目录、独立文件。
+		dbserver.SetActivityFile(dbActivityJSONPath(cfg.StateFile))
 		doubaoChat = dbSrv.HandleChat
 		doubaoHealth = dbSrv.HealthStats
 		doubaoAdmin = dbSrv
@@ -729,6 +749,10 @@ func runServer() {
 		// Provider 路由优先序落盘：数据目录下独立小文件（与 state.json 同目录）。
 		// 空 StateFile 时留空 = 只在本进程生效。
 		ProviderOrderFile: providerOrderJSONPath(cfg.StateFile),
+		// 请求日志持久化：进程重启不再清零，文件只含元数据（见 activity.go）。
+		ActivityFile: activityJSONPath(cfg.StateFile),
+		// 豆包失败尝试的「已切换」标记：保持 server → dbserver 单向依赖。
+		DoubaoMarkSuperseded: dbserver.MarkSuperseded,
 	})
 	// trae 的上下文能力来自它自己的 /v1/models（2026-11-22 起带 context_window）。
 	if cfg.Providers.Trae.Enabled {
@@ -807,12 +831,14 @@ func runServer() {
 	// 路径有一部分由各 provider 内部决定，这里只**展示**，不改变行为。
 	{
 		dir := filepath.Dir(cfg.StateFile)
-		log.Printf("落盘路径：config=%s | state=%s | model=%s | checkin=%s | provorder=%s | usage=%s",
+		log.Printf("落盘路径：config=%s | state=%s | model=%s | checkin=%s | provorder=%s | usage=%s | activity=%s | db_activity=%s",
 			*cfgPath, cfg.StateFile,
 			filepath.Join(dir, "model.json"),
 			filepath.Join(dir, "checkin.json"),
 			filepath.Join(dir, "provider_order.json"),
-			filepath.Join(dir, "usage.json"))
+			filepath.Join(dir, "usage.json"),
+			filepath.Join(dir, "activity.jsonl"),
+			filepath.Join(dir, "db_activity.jsonl"))
 		log.Printf("凭据路径：keys=keys.json | codearts=codearts/accounts.json | loomy=loomy/accounts.json | trae=trae/data/accounts.json | doubao=doubao2api/config.json")
 		// 权限自检：非 Windows 上「同机其他用户可读」是真问题；Windows 只跳过。
 		checkSecretPerms([]string{*cfgPath, "keys.json", "codearts/accounts.json", "loomy/accounts.json", "trae/data/accounts.json"})

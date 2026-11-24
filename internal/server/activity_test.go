@@ -5,9 +5,12 @@
 package server
 
 import (
+	"bufio"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -44,6 +47,63 @@ func TestActivityStoreEmptyRingHasNoPhantomRows(t *testing.T) {
 	s.add(activityEntry{At: time.Unix(10, 0), Provider: "workbuddy"})
 	if got := s.snapshot(5); len(got) != 1 {
 		t.Fatalf("写入 1 条后返回 %d 条，应该 1 条", len(got))
+	}
+}
+
+func TestActivityPersistenceReplay(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "activity.jsonl")
+	s := newActivityStore(10)
+	s.enablePersistence(path)
+	for i := 0; i < 3; i++ {
+		s.add(activityEntry{At: time.Unix(int64(100+i), 0), Provider: "codearts", Model: "m", Status: 200})
+	}
+	// 模拟重启：全新 store 从同一路径回放。
+	r := newActivityStore(10)
+	r.enablePersistence(path)
+	got := r.snapshot(10)
+	if len(got) != 3 {
+		t.Fatalf("回放得到 %d 条，want 3（进程重启不应清零）", len(got))
+	}
+	for i := 1; i < len(got); i++ {
+		if !got[i-1].At.After(got[i].At) {
+			t.Fatalf("回放顺序非新的在前: [%d]=%v [%d]=%v", i-1, got[i-1].At, i, got[i].At)
+		}
+	}
+}
+
+func TestActivityPersistenceBoundedAndCorruptLine(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "activity.jsonl")
+	s := newActivityStore(4)
+	s.enablePersistence(path)
+	// 写 10 条触发 compact（cap*512 阈值未必到，这里直接手工放大文件内容验证回放截断）。
+	for i := 0; i < 10; i++ {
+		s.add(activityEntry{At: time.Unix(int64(i), 0), Provider: "loomy", Model: "m", Status: 200})
+	}
+	f, err := os.OpenFile(path, os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, _ = f.WriteString("{broken json\n")
+	_ = f.Close()
+	r := newActivityStore(4)
+	r.enablePersistence(path)
+	got := r.snapshot(4)
+	if len(got) != 4 {
+		t.Fatalf("回放损坏行 + 截断后应得 4 条，实际 %d", len(got))
+	}
+	if got[0].At.Unix() != 9 {
+		t.Fatalf("回放最旧记录 At=%d want 9（应保留最近 4 条）", got[0].At.Unix())
+	}
+	// 文件行数必须有界：compact 后 ≤ 2×cap（每行 ≤512B 的估算下界不触发时仍允许略多）。
+	rf, _ := os.Open(path)
+	lines := 0
+	sc := bufio.NewScanner(rf)
+	for sc.Scan() {
+		lines++
+	}
+	_ = rf.Close()
+	if lines > 8 {
+		t.Fatalf("落盘文件 %d 行 > 2×cap=8（有界约束失效）", lines)
 	}
 }
 

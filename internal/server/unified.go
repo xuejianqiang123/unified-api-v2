@@ -19,6 +19,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"unified-api-v2/internal/providercap"
 )
@@ -187,6 +188,51 @@ func (h *Handler) aliasModelList() []map[string]any {
 	return data
 }
 
+// recordDispatchAttempt 为分发层的单次 provider 尝试补一条活动记录。
+//
+// 只补 codearts / loomy：workbuddy 走 chatStat.done、trae 走 TraeClient.Chat、
+// 豆包走 dbserver.recordDBActivity，三家已在各自出口埋点，这里再记就会双计。
+// 对已经有埋点的 provider，被 failover 替换时只调 wbActivity.markSuperseded 打标，
+// 不新增记录。
+func recordDispatchAttempt(p string, rewritten []byte, aliasName string, cap *streamCaptureWriter,
+	start time.Time, superseded bool) {
+
+	if p != "codearts" && p != "loomy" {
+		return
+	}
+	status := cap.status
+	if status == 0 {
+		status = http.StatusOK // fallbackReplay 的兜底状态（未显式 WriteHeader）
+	}
+	if superseded {
+		recordActivity(activityEntry{
+			At: time.Now(), Provider: p, Model: parseModelFromBody(rewritten), Alias: aliasName,
+			Status: status, MS: time.Since(start).Milliseconds(), Stream: false,
+			Tokens: -1, Superseded: true,
+		})
+		return
+	}
+	// 成功/最终失败：正常记一条。
+	recordActivity(activityEntry{
+		At: time.Now(), Provider: p, Model: parseModelFromBody(rewritten), Alias: aliasName,
+		Status: status, MS: time.Since(start).Milliseconds(), Stream: false, Tokens: -1,
+	})
+}
+
+// markAttemptSuperseded 给已有埋点的 provider 打「被替换」标记（不新增记录）。
+func (h *Handler) markAttemptSuperseded(p string, start time.Time) {
+	if p == "codearts" || p == "loomy" {
+		return // 这两家由 recordDispatchAttempt 直接写 Superseded，不重复打标
+	}
+	if p == "doubao" {
+		if h.cfg.DoubaoMarkSuperseded != nil {
+			h.cfg.DoubaoMarkSuperseded(start)
+		}
+		return
+	}
+	wbActivity.markSuperseded(p, start)
+}
+
 // dispatchUnifiedAlias 在 chatCompletions 读 body 之后调用。
 //
 // 返回值：
@@ -236,9 +282,11 @@ func (h *Handler) dispatchUnifiedAlias(w http.ResponseWriter, r *http.Request, b
 				return newBody, true, model
 			}
 			cap := newStreamCaptureWriter(w, model)
+			start := time.Now()
 			_ = h.callProvider(r.Context(), r, p, rewritten, cap, model)
 			last = cap
 			if cap.successful() {
+				recordDispatchAttempt(p, rewritten, model, cap, start, false)
 				if !cap.committed {
 					// 理论上 2xx 会触发 commit；兜底回放（如 mock 只 WriteHeader 无 body）。
 					cap.fallbackReplay()
@@ -252,10 +300,15 @@ func (h *Handler) dispatchUnifiedAlias(w http.ResponseWriter, r *http.Request, b
 			// 都一样，继续切只会白跑候选、拖慢响应、还可能触发风控。
 			cls := cap.failClass()
 			if !cls.Retryable() {
+				// 不可重试的失败是本次请求的最终响应，不算「被替换」。
+				recordDispatchAttempt(p, rewritten, model, cap, start, false)
 				log.Printf("failover 停止：provider=%s class=%s（%s，换家无用）", p, cls, cls.explain())
 				cap.fallbackReplay()
 				return newBody, true, model
 			}
+			// 可重试失败：记一条被替换的尝试（已有埋点的 provider 只打标，不双计）。
+			recordDispatchAttempt(p, rewritten, model, cap, start, true)
+			h.markAttemptSuperseded(p, start)
 			log.Printf("failover：provider=%s class=%s（%s）→ 尝试下一候选", p, cls, cls.explain())
 		}
 		if last != nil {
@@ -309,7 +362,9 @@ func (h *Handler) dispatchUnifiedAlias(w http.ResponseWriter, r *http.Request, b
 	// （把上游真名换回别名）与非流式空壳判定。直接写 w 会绕过这两件事，
 	// 表现为「客户端看到的是上游模型名」。
 	cap := newStreamCaptureWriter(w, model)
+	start := time.Now()
 	h.invokeProvider(r.Context(), cap, r, e, rewritten, model)
+	recordDispatchAttempt(name, rewritten, model, cap, start, false)
 	if !cap.committed {
 		cap.fallbackReplay()
 	}

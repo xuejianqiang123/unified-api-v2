@@ -189,6 +189,15 @@ type Config struct {
 	// ProviderOrderFile 「Provider 路由优先序」落盘路径（数据目录下的小文件）。
 	// 空 = 不持久化，只在本进程生效；启动时若文件存在则覆盖 config 里别名的候选顺序。
 	ProviderOrderFile string
+
+	// ActivityFile 「请求日志」落盘路径（JSONL，一行一条请求元数据）。
+	// 空 = 纯内存环形缓冲（进程重启清零，测试与未配置数据目录的部署零回归）。
+	// 非空时启动时回放、每次请求追加，进程重启不清零；只含元数据，不落请求体 / 密钥。
+	ActivityFile string
+
+	// DoubaoMarkSuperseded 豆包侧失败尝试打标回调（failover 切候选时调用）。
+	// 由 cmd/server 接 dbserver.MarkSuperseded；nil 时豆包失败尝试无「已切换」标记。
+	DoubaoMarkSuperseded func(since time.Time)
 }
 
 // CheckinResult 单账号签到结果（POST /v1/checkin 返回体的 results 元素）。
@@ -324,6 +333,8 @@ func NewHandler(cfg Config) *Handler {
 			e.Chat = h.chatCompletions
 		}
 	}
+	// 请求日志持久化：只在新 Handler 装配时回放一次，不在请求路径上做 IO。
+	wbActivity.enablePersistence(cfg.ActivityFile)
 
 	h.mux.HandleFunc("POST /v1/chat/completions", h.withAuth(h.chatCompletions))
 	// CodeArts Web 登录回调：浏览器跳转过来，**不能**挂鉴权（不会带 Authorization）。
