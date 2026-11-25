@@ -7,10 +7,13 @@
 package server
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -120,6 +123,104 @@ func TestDispatchNoDoubleCountForWorkbuddy(t *testing.T) {
 	}
 	if rows[0].Provider != "workbuddy" {
 		t.Fatalf("provider=%q want workbuddy", rows[0].Provider)
+	}
+}
+
+// 判据 1：provider 写入的账号标签必须出现在活动记录里（修复前为空）。
+func TestDispatchAccountLabelRecorded(t *testing.T) {
+	wbActivity = newActivityStore(activityCap)
+	h := dispatchActivityHandler(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			if p := accountProbeFrom(r.Context()); p != nil {
+				p.set("codearts-main")
+			}
+			okChat(w, r)
+		},
+		func(http.ResponseWriter, *http.Request) {},
+	)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, chatReq())
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	rows := wbActivity.snapshot(10)
+	if len(rows) != 1 {
+		t.Fatalf("窗口记录 %d 条，want 1", len(rows))
+	}
+	if rows[0].Account != "codearts-main" {
+		t.Fatalf("Account=%q want %q（账号标签未进入埋点）", rows[0].Account, "codearts-main")
+	}
+}
+
+// 判据 2：failover 的每次尝试各有独立账号标签，不串号。
+func TestFailoverAccountLabelsDistinct(t *testing.T) {
+	wbActivity = newActivityStore(activityCap)
+	h := dispatchActivityHandler(t,
+		func(w http.ResponseWriter, r *http.Request) {
+			if p := accountProbeFrom(r.Context()); p != nil {
+				p.set("codearts-A")
+			}
+			w.WriteHeader(http.StatusTooManyRequests)
+			_, _ = w.Write([]byte(`{"error":{"message":"rate limited"}}`))
+		},
+		func(w http.ResponseWriter, r *http.Request) {
+			if p := accountProbeFrom(r.Context()); p != nil {
+				p.set("loomy-B")
+			}
+			okChat(w, r)
+		},
+	)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, chatReq())
+	rows := wbActivity.snapshot(10)
+	if len(rows) != 2 {
+		t.Fatalf("窗口记录 %d 条，want 2", len(rows))
+	}
+	if rows[0].Provider != "loomy" || rows[0].Account != "loomy-B" || rows[0].Superseded {
+		t.Fatalf("最终成功记录账号有误：%+v", rows[0])
+	}
+	if rows[1].Provider != "codearts" || rows[1].Account != "codearts-A" || !rows[1].Superseded {
+		t.Fatalf("失败尝试账号有误：%+v", rows[1])
+	}
+}
+
+// 判据 3：并发请求各自持有 probe，账号标签不串。
+func TestAccountProbeConcurrentIsolation(t *testing.T) {
+	const n = 32
+	probes := make([]*accountProbe, n)
+	ctxs := make([]context.Context, n)
+	for i := 0; i < n; i++ {
+		probes[i] = &accountProbe{}
+		ctxs[i] = withAccountProbe(context.Background(), probes[i])
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			accountProbeFrom(ctxs[i]).set(fmt.Sprintf("account-%02d", i))
+		}(i)
+	}
+	wg.Wait()
+	for i := 0; i < n; i++ {
+		want := fmt.Sprintf("account-%02d", i)
+		if got := probes[i].get(); got != want {
+			t.Fatalf("probe[%d]=%q want %q（并发串号）", i, got, want)
+		}
+	}
+}
+
+// 判据 4：provider 没写账号时保持空，前端回退 `—`，不编造标签。
+func TestNoProbeLeavesAccountEmpty(t *testing.T) {
+	wbActivity = newActivityStore(activityCap)
+	h := dispatchActivityHandler(t, okChat, func(http.ResponseWriter, *http.Request) {})
+	h.ServeHTTP(httptest.NewRecorder(), chatReq())
+	rows := wbActivity.snapshot(10)
+	if len(rows) != 1 {
+		t.Fatalf("窗口记录 %d 条，want 1", len(rows))
+	}
+	if rows[0].Account != "" {
+		t.Fatalf("Account=%q want 空（不得编造账号）", rows[0].Account)
 	}
 }
 

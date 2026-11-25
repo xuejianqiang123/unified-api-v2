@@ -153,6 +153,12 @@ func (p *CodeArtsProvider) Chat(w http.ResponseWriter, r *http.Request) {
 		displayModel = in.Model
 	}
 
+	// 面板「实时使用」的账号列：凭据里的账号名。走 per-request probe，
+	// 不用全局状态（并发请求不会互相覆盖）。取不到凭据时保持空，前端回退 `—`。
+	if probe := accountProbeFrom(r.Context()); probe != nil {
+		probe.set(p.AccountName())
+	}
+
 	resp, err := p.client.Chat(r.Context(), body)
 	if err != nil {
 		if errors.Is(err, codeartspkg.ErrNoCredential) {
@@ -302,16 +308,35 @@ func translateCodeArtsError(status int, raw []byte) (int, string, string) {
 	var e struct {
 		ErrorCode string `json:"error_code"`
 		ErrorMsg  string `json:"error_msg"`
+		// 上游 TPM 限流（ModelArts.81114）等错误把 code 放在嵌套 error 里，
+		// 顶层 error_code 为空。两种形态都要认，否则 81114 会掉到通用
+		// upstream_rate_limited，无法区分 TPM 与并发上限（处置完全不同）。
+		Nested struct {
+			Code    string `json:"code"`
+			Message string `json:"message"`
+		} `json:"error"`
 	}
 	_ = json.Unmarshal(raw, &e)
+	code := e.ErrorCode
+	if code == "" {
+		code = e.Nested.Code
+	}
 	msg := e.ErrorMsg
+	if msg == "" {
+		msg = e.Nested.Message
+	}
 	if msg == "" {
 		msg = strings.TrimSpace(string(raw))
 	}
-	code := e.ErrorCode
 
 	switch {
 	// 精确码判等，不用 includes：TM.00000001 是 TM.000000011 的前缀。
+	case code == "ModelArts.81114":
+		// 上游 TPM（tokens per minute）限流，不是并发上限。原始文案带
+		// "rate limit is N tokens per minute"，必须保留以便区分 TM.00001041
+		// （每号 3 并发）与 WAF —— 三者的处置完全不同（冷却 / 等待 / 停手）。
+		return http.StatusTooManyRequests, "upstream_tpm_limited",
+			"codearts 上游 TPM 限流（" + code + "）: " + msg
 	case code == "TM.00000001":
 		// WAF 按 UA 前缀拒发。不重试、不换号 —— 是网关配置问题。
 		return http.StatusForbidden, "upstream_waf_blocked",

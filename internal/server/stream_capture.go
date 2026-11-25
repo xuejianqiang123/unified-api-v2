@@ -35,6 +35,10 @@ type streamCaptureWriter struct {
 	// 所以用一个小尾巴缓冲累积扫描。
 	lastUsage int
 	scanTail  []byte
+
+	// account 是本次 provider 尝试的账号标签记录器（见 account_probe.go）。
+	// 随 capture 创建，天然与每次 failover 尝试一一对应。
+	account *accountProbe
 }
 
 func newStreamCaptureWriter(w http.ResponseWriter, alias string) *streamCaptureWriter {
@@ -43,6 +47,7 @@ func newStreamCaptureWriter(w http.ResponseWriter, alias string) *streamCaptureW
 		alias:      alias,
 		hdr:        make(http.Header),
 		status:     0,
+		account:    &accountProbe{},
 	}
 }
 

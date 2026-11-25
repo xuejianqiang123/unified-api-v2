@@ -4858,6 +4858,24 @@ async def _deferred_dispatch_stream(
                 break
             except asyncio.TimeoutError:
                 yield ": relay-keepalive\n\n"
+            except InvalidNativeToolArguments as tool_exc:
+                # Dispatch-stage tool-argument rejection never reached the
+                # client. The body-iterator branch below already retries these
+                # with feedback, but errors raised while awaiting the dispatch
+                # task used to fall through to the outer handler and become an
+                # SSE error frame the client cannot recover from. Re-dispatch
+                # once on the same route when nothing was forwarded yet.
+                if upstream_payload_chunks:
+                    raise
+                _track_usage_from_exception(tool_exc, model)
+                retry_response = await _retry_with_tool_feedback(
+                    messages, model, options, tool_exc, request_id
+                )
+                if retry_response is None:
+                    raise
+                response = retry_response
+                dispatch_claimed = True
+                break
 
         if getattr(response, "status_code", 200) >= 400:
             input_too_large = getattr(response, "status_code", 200) == 413

@@ -73,12 +73,15 @@ type entry struct {
 var table = map[string]map[string]entry{
 	// ── CodeArts：A 级，GET /v1/model/builtin 实测（2026-11-22）──────────────
 	"codearts": {
-		"glm-5.3":                  {1048576, 65536, boolPtr(false), Upstream, "codearts:/v1/model/builtin"},
-		"glm-5.3-flash":            {1048576, 65536, boolPtr(true), Upstream, "codearts:/v1/model/builtin"},
-		"glm-5.2":                  {202752, 65536, boolPtr(false), Upstream, "codearts:/v1/model/builtin"},
-		"glm-5.2-sft-harmony":      {202752, 65535, boolPtr(false), Upstream, "codearts:/v1/model/builtin"},
-		"deepseek-v4.1-flash":      {1048576, 65536, boolPtr(true), Upstream, "codearts:/v1/model/builtin"},
-		"deepseek-v4.1-flash-1017": {1048576, 65536, boolPtr(true), Upstream, "codearts:/v1/model/builtin"},
+		"glm-5.3":             {1048576, 65536, boolPtr(false), Upstream, "codearts:/v1/model/builtin"},
+		"glm-5.3-flash":       {1048576, 65536, boolPtr(true), Upstream, "codearts:/v1/model/builtin"},
+		"glm-5.2":             {202752, 65536, boolPtr(false), Upstream, "codearts:/v1/model/builtin"},
+		"glm-5.2-sft-harmony": {202752, 65535, boolPtr(false), Upstream, "codearts:/v1/model/builtin"},
+		"deepseek-v4.1-flash": {1048576, 65536, boolPtr(true), Upstream, "codearts:/v1/model/builtin"},
+		// -1017 变体实测不接受图片：2026-11-25 带 data URI 请求返回
+		// 400 ModelArts.81001 Invalid Argument；同形态在 glm-5.3-flash 上 200 且能识别图。
+		// /v1/model/builtin 把它标为多模态与实测冲突，以真机为准（来源标注实测日期）。
+		"deepseek-v4.1-flash-1017": {1048576, 65536, boolPtr(false), Upstream, "codearts:probe-2026-11-25"},
 		"kimi-k3":                  {1048576, 65536, boolPtr(true), Upstream, "codearts:/v1/model/builtin"},
 		"kimi-k3.1-pro":            {1048576, 65536, boolPtr(true), Upstream, "codearts:/v1/model/builtin"},
 		"openpangu-2.0-flash":      {524288, 65535, boolPtr(false), Upstream, "codearts:/v1/model/builtin"},

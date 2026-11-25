@@ -103,6 +103,11 @@ func (p *LoomyProvider) Chat(w http.ResponseWriter, r *http.Request) {
 		}
 		hadAccount = true
 		accName, cookie = name, ck
+		// 面板「实时使用」的账号列：本次轮询实际选中的账号。
+		// 换号重试时会再次写入，最终留下真正承接请求的那一个。
+		if probe := accountProbeFrom(r.Context()); probe != nil {
+			probe.set(accName)
+		}
 		conv = p.convs.Get(sess, req.Model, accName)
 		var content any = loomypkg.BuildContent(req.Messages, conv != "")
 		if len(images) > 0 {

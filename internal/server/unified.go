@@ -204,10 +204,12 @@ func recordDispatchAttempt(p string, rewritten []byte, aliasName string, cap *st
 	if status == 0 {
 		status = http.StatusOK // fallbackReplay 的兜底状态（未显式 WriteHeader）
 	}
+	// 账号标签由 provider 通过 per-request probe 写入；分发层不猜。
+	account := cap.account.get()
 	if superseded {
 		recordActivity(activityEntry{
 			At: time.Now(), Provider: p, Model: parseModelFromBody(rewritten), Alias: aliasName,
-			Status: status, MS: time.Since(start).Milliseconds(), Stream: false,
+			Account: account, Status: status, MS: time.Since(start).Milliseconds(), Stream: false,
 			Tokens: -1, Superseded: true,
 		})
 		return
@@ -215,7 +217,7 @@ func recordDispatchAttempt(p string, rewritten []byte, aliasName string, cap *st
 	// 成功/最终失败：正常记一条。
 	recordActivity(activityEntry{
 		At: time.Now(), Provider: p, Model: parseModelFromBody(rewritten), Alias: aliasName,
-		Status: status, MS: time.Since(start).Milliseconds(), Stream: false, Tokens: -1,
+		Account: account, Status: status, MS: time.Since(start).Milliseconds(), Stream: false, Tokens: -1,
 	})
 }
 
@@ -272,6 +274,7 @@ func (h *Handler) dispatchUnifiedAlias(w http.ResponseWriter, r *http.Request, b
 	// 用 streamCaptureWriter 实现实时流式：2xx 首字节立即推给客户端并锁定 provider；
 	// 4xx/5xx 不提交，攒着等切下一候选；全失败回最后一个错误。
 	cands := h.filterByRequire(alias.Candidates(), alias)
+	cands = h.filterCooldownProviders(cands)
 	if alias.Failover && len(cands) > 1 {
 		ordered := h.orderCandidates(cands)
 		var last *streamCaptureWriter
@@ -286,6 +289,9 @@ func (h *Handler) dispatchUnifiedAlias(w http.ResponseWriter, r *http.Request, b
 			_ = h.callProvider(r.Context(), r, p, rewritten, cap, model)
 			last = cap
 			if cap.successful() {
+				if p == "codearts" {
+					h.codeartsCool.noteSuccess()
+				}
 				recordDispatchAttempt(p, rewritten, model, cap, start, false)
 				if !cap.committed {
 					// 理论上 2xx 会触发 commit；兜底回放（如 mock 只 WriteHeader 无 body）。
@@ -305,6 +311,11 @@ func (h *Handler) dispatchUnifiedAlias(w http.ResponseWriter, r *http.Request, b
 				log.Printf("failover 停止：provider=%s class=%s（%s，换家无用）", p, cls, cls.explain())
 				cap.fallbackReplay()
 				return newBody, true, model
+			}
+			// 限流失败：codearts 是 TPM 桶限流，立即重试同一家必然再 429。
+			// 打冷却窗口，后续请求在窗口内跳过，到期自动恢复。
+			if p == "codearts" && cls == FailRateLimit {
+				h.codeartsCool.noteRateLimit(time.Now(), codeartsCoolBase)
 			}
 			// 可重试失败：记一条被替换的尝试（已有埋点的 provider 只打标，不双计）。
 			recordDispatchAttempt(p, rewritten, model, cap, start, true)
@@ -364,11 +375,44 @@ func (h *Handler) dispatchUnifiedAlias(w http.ResponseWriter, r *http.Request, b
 	cap := newStreamCaptureWriter(w, model)
 	start := time.Now()
 	h.invokeProvider(r.Context(), cap, r, e, rewritten, model)
+	// 单 provider 路径同样维护 codearts TPM 冷却状态，避免与 failover 路径
+	// 行为漂移（例如 codearts-only 别名触发限流后，下一请求仍立刻重试）。
+	if name == "codearts" {
+		if cap.successful() {
+			h.codeartsCool.noteSuccess()
+		} else if cap.failClass() == FailRateLimit {
+			h.codeartsCool.noteRateLimit(time.Now(), codeartsCoolBase)
+		}
+	}
 	recordDispatchAttempt(name, rewritten, model, cap, start, false)
 	if !cap.committed {
 		cap.fallbackReplay()
 	}
 	return newBody, true, model
+}
+
+// filterCooldownProviders 跳过处于限流冷却中的 provider。
+//
+// 纪律与 filterByRequire 一致：全被跳过时回退原候选——宁可再试一次已冷却的
+// codearts，也不要让用户拿到「无可用 provider」。冷却的收益是避免每轮白跑，
+// 不是制造硬故障。
+func (h *Handler) filterCooldownProviders(cands []string) []string {
+	if len(cands) == 0 || !h.codeartsCool.cooling(time.Now()) {
+		return cands
+	}
+	out := make([]string, 0, len(cands))
+	for _, p := range cands {
+		if p == "codearts" {
+			continue
+		}
+		out = append(out, p)
+	}
+	if len(out) == 0 {
+		log.Printf("codearts 冷却中但它是唯一候选，放行一次避免无 provider")
+		return cands
+	}
+	log.Printf("codearts 冷却中，本轮候选跳过：%v", out)
+	return out
 }
 
 // filterByRequire 按别名声明的能力下限过滤候选。

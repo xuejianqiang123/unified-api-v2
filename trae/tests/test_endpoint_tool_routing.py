@@ -686,15 +686,64 @@ class ExplicitEndpointToolRoutingTests(unittest.IsolatedAsyncioTestCase):
                             )
                         ]
                     self.assertIn("invalid native tool arguments", "".join(chunks))
-                    # Nothing was forwarded before the failure, so the
-                    # dispatcher re-dispatches once with feedback on the same
-                    # route (creation-time errors never reach that branch);
-                    # the remote route must still not be replayed.
-                    self.assertEqual(
-                        selected.await_count, 1 if creation_error else 2
-                    )
+                    # Nothing was forwarded before the failure: both the
+                    # dispatch-stage and body-iterator paths re-dispatch once
+                    # with feedback on the same route. The retry fails again
+                    # here, so the error frame is still surfaced, and the
+                    # remote route must never be replayed.
+                    self.assertEqual(selected.await_count, 2)
                     remote.assert_not_awaited()
                     usage.assert_called_once_with({"usage": exc.usage}, "auto")
+
+    async def test_creation_stage_tool_arguments_error_retries_with_feedback(self):
+        # Dispatch-stage (await task) rejections must also get the feedback
+        # retry: nothing reached the client, so the turn is still recoverable.
+        invalid_exc = InvalidNativeToolArguments(
+            "Trae upstream returned invalid JSON arguments for tool Read",
+            retryable=False,
+            observed_model_event=True,
+            usage={"prompt_tokens": 12, "completion_tokens": 4},
+        )
+        invalid_exc.tool_name = "Read"
+        invalid_exc.tool_arguments = '"README.md}'
+
+        async def good_body():
+            yield 'data: {"choices":[{"delta":{"content":"pong"}}]}\n\n'
+            yield "data: [DONE]\n\n"
+
+        selected = AsyncMock(
+            side_effect=[
+                invalid_exc,
+                main_module.StreamingResponse(good_body()),
+            ]
+        )
+        with (
+            patch.object(main_module, "UPSTREAM_MODE", "ide"),
+            patch.object(main_module, "_remote_only_models", return_value=set()),
+            patch.object(main_module, "run_ide_chat", selected),
+            patch.object(main_module, "_run_remote_with_retry", AsyncMock()) as remote,
+            patch.object(main_module, "_track_usage_from_result") as usage,
+        ):
+            chunks = [
+                chunk
+                async for chunk in main_module._deferred_dispatch_stream(
+                    [{"role": "user", "content": "Read README.md"}],
+                    "auto",
+                    {**_request_options(), "_upstream_mode": "ide"},
+                )
+            ]
+        joined = "".join(chunks)
+        self.assertIn('"content":"pong"', joined)
+        self.assertNotIn("invalid JSON arguments", joined)
+        self.assertNotIn('"type":"api_error"', joined)
+        self.assertEqual(joined.count("data: [DONE]"), 1)
+        self.assertEqual(selected.await_count, 2)
+        remote.assert_not_awaited()
+        # The failed attempt's usage is recorded once, not once per retry.
+        usage.assert_called_once_with({"usage": invalid_exc.usage}, "auto")
+        feedback = selected.await_args_list[1].args[0]
+        self.assertEqual(feedback[-1]["role"], "user")
+        self.assertIn("`Read`", feedback[-1]["content"])
 
     async def test_tool_arguments_error_retries_once_with_feedback_and_succeeds(self):
         # When the broken call was the turn's only output (nothing forwarded),

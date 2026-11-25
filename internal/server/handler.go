@@ -287,6 +287,10 @@ type Handler struct {
 	// orderCandidates 按别名自身候选顺序处理（与纯配置语义一致）。
 	provOrder *providerOrderPref
 
+	// codeartsCool codearts provider 级 TPM 限流冷却（codearts_cooldown.go）。
+	// 进程内状态、重启清零——重启后上游桶也早已恢复，清零即正确。
+	codeartsCool codeartsCooldown
+
 	// lastCheckinUnix 上次手动签到**完成**时刻（unix 秒）。给 POST /v1/checkin 加一个
 	// 短冷却：一次签到会对每个账号打 2~3 次上游（refresh / daily-checkin / balance），
 	// 被脚本连点会成倍放大上游压力（含住宅代理出口的 WAF 风险）。进程内状态、重启清零。

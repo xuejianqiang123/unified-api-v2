@@ -112,6 +112,12 @@ func (h *Handler) provider(name string) *ProviderEntry {
 func (h *Handler) invokeProvider(ctx context.Context, w http.ResponseWriter, r *http.Request,
 	e *ProviderEntry, rewrittenBody []byte, aliasName string) {
 
+	// 把本次尝试的账号探针注入 provider 请求：codearts / loomy 的实际账号
+	// 由各自 Chat 决定，分发层无法凭配置推断。探针随 capture 创建，
+	// 每次 failover 尝试独立，并发请求天然隔离。
+	if capture, ok := w.(*streamCaptureWriter); ok && capture.account != nil {
+		ctx = withAccountProbe(ctx, capture.account)
+	}
 	r2 := r.Clone(ctx)
 	r2.Body = io.NopCloser(bytes.NewReader(rewrittenBody))
 	r2.ContentLength = int64(len(rewrittenBody))
