@@ -390,7 +390,29 @@ type sink struct {
 	// 避免 -race 下的数据竞争。
 	errMu sync.Mutex
 	err   error
+
+	// progress 每次收到实质事件（正文/思考/工具/会话/结束）就发一个信号，
+	// 供主循环刷新 lastProgress。心跳不刷新——只发心跳而无内容正是上游挂起
+	// （豆包工作模式等待用户回话）的特征，不能让心跳把它当成"活跃"。
+	progress chan struct{}
 }
+
+// noteProgress 非阻塞投递进展信号；channel 满说明主循环尚未消费，无需重复。
+func (s *sink) noteProgress() {
+	if s.progress == nil {
+		return
+	}
+	select {
+	case s.progress <- struct{}{}:
+	default:
+	}
+}
+
+// OnHeartbeat 实现 doubaoprotocol.heartbeatSink：心跳不算实质进展。
+func (s *sink) OnHeartbeat() {}
+
+// OnActivity 实现 doubaoprotocol.activitySink：任意 STREAM_CHUNK 都算活跃。
+func (s *sink) OnActivity() { s.noteProgress() }
 
 // setErr 只记录第一个错误：后续错误通常是前一个的连带结果。
 func (s *sink) setErr(err error) {
@@ -437,13 +459,76 @@ const (
 	evReason
 	evConv
 	evFinish
+	evTool
 )
 
-func (s *sink) OnText(t string)              { s.final.WriteString(t); s.send(ev{kind: evText, text: t}) }
-func (s *sink) OnReasoning(t string)         { s.reason.WriteString(t); s.send(ev{kind: evReason, text: t}) }
-func (s *sink) OnConversation(c, sec string) { s.send(ev{kind: evConv, conv: c, section: sec}) }
+func (s *sink) OnText(t string) {
+	s.final.WriteString(t)
+	s.noteProgress()
+	s.send(ev{kind: evText, text: t})
+}
+func (s *sink) OnReasoning(t string) {
+	s.reason.WriteString(t)
+	s.noteProgress()
+	s.send(ev{kind: evReason, text: t})
+}
+func (s *sink) OnConversation(c, sec string) {
+	s.noteProgress()
+	s.send(ev{kind: evConv, conv: c, section: sec})
+}
 func (s *sink) OnFinish(endType int, brief string) {
+	// 实抓确认：SSE_REPLY_END(end_type=1).msg_finish_attr.brief 是完整答案。
+	// 上游在 lazy-fetch / 会话回放路径下可能只送收尾帧、不送 STREAM_CHUNK，
+	// 此时 brief 是唯一正文。正常路径正文已由 OnText 累积，这里不再补，
+	// 避免重复输出。流式与非流式共用 sink，一处修复同时覆盖两条路径。
+	s.noteProgress()
+	if brief != "" && s.final.Len() == 0 {
+		s.final.WriteString(brief)
+		s.send(ev{kind: evText, text: brief})
+	}
 	s.send(ev{kind: evFinish, endType: endType, brief: brief})
+}
+
+// OnTool 把豆包 10019 file_operation_block 转成客户端可见的 content 增量。
+//
+// 为什么走 content 而不是 reasoning_content：实测 WorkBuddy 客户端不渲染
+// reasoning_content（截图里只有正文），走 content 才能确保"看得见工具在跑"，
+// 消除"无反馈像卡死"的观感。代价是工具文本进入正文，这是明确取舍。
+//
+// 工具文本只追加到 s.final 的旁路（不污染最终回答的兜底 brief），并单独计
+// 入 evTool，让流式与非流式都能呈现。
+func (s *sink) OnTool(summary, operation, result string, exitCode int, finish bool) {
+	line := "[工具] " + summary
+	if finish && operation != "" {
+		line += " · " + operation + " → exit=" + itoaInt(exitCode)
+	}
+	s.noteProgress()
+	s.send(ev{kind: evTool, text: line})
+	if finish && result != "" {
+		s.send(ev{kind: evTool, text: truncate(strings.TrimRight(result, "\r\n"), 200)})
+	}
+}
+
+func itoaInt(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var b [20]byte
+	i := len(b)
+	for n > 0 {
+		i--
+		b[i] = byte('0' + n%10)
+		n /= 10
+	}
+	if neg {
+		i--
+		b[i] = '-'
+	}
+	return string(b[i:])
 }
 
 // streamOut 流式输出。cutUpstream 非 nil 时，客户端断开/写失败会立即调用它
@@ -457,7 +542,7 @@ func (s *Server) streamOut(w http.ResponseWriter, r *http.Request, body io.Reade
 	fl, _ := w.(http.Flusher)
 	w.WriteHeader(http.StatusOK)
 
-	sk := &sink{ch: make(chan ev, 64), ctx: r.Context()}
+	sk := &sink{ch: make(chan ev, 64), ctx: r.Context(), progress: make(chan struct{}, 1)}
 	go func() {
 		defer close(sk.ch)
 		if err := doubao.Pump(body, sk); err != nil && err != io.EOF {
@@ -476,6 +561,11 @@ func (s *Server) streamOut(w http.ResponseWriter, r *http.Request, body io.Reade
 	defer ticker.Stop()
 	wrote := false
 	finishReason := "stop"
+	// 挂起检测：只有心跳/空块而无实质进展时，lastProgress 不刷新。
+	// 实抓证明豆包工作模式等待用户回话时会持续推心跳、正文为空且无 END，
+	// 若不检测，客户端只会看到网关 ping，双方无限等。
+	stallAfter := time.Duration(s.cfg.Upstream.StallTimeoutSeconds) * time.Second
+	lastProgress := time.Now()
 
 	for {
 		select {
@@ -497,6 +587,36 @@ func (s *Server) streamOut(w http.ResponseWriter, r *http.Request, body io.Reade
 			}
 			if fl != nil {
 				fl.Flush()
+			}
+			// 消费进展信号：任何实质事件都会刷新 lastProgress；心跳不会。
+			for {
+				select {
+				case <-sk.progress:
+					lastProgress = time.Now()
+				default:
+					goto stallCheck
+				}
+			}
+		stallCheck:
+			if stallAfter > 0 && time.Since(lastProgress) > stallAfter {
+				// 上游挂起（实抓：豆包工作模式等用户回话，正文空、心跳不止）。
+				// 主动断上游避免继续烧额度，并给客户端可见提示，破解双方死等：
+				// 用户下一轮输入复用同一 conversation_id，即可把回答送回豆包。
+				if cutUpstream != nil {
+					cutUpstream()
+				}
+				msg := "[等待回复] 豆包会话已挂起，可能需要你补充回答。请直接回复继续当前任务。"
+				writeChunk(w, fl, id, created, map[string]any{"content": msg}, nil)
+				finishReason = "upstream_stall"
+				writeChunk(w, fl, id, created, map[string]any{}, &finishReason)
+				_, _ = io.WriteString(w, "data: [DONE]\n\n")
+				if fl != nil {
+					fl.Flush()
+				}
+				elapsed := time.Since(started).Round(time.Millisecond)
+				logf("upstream_stall acct=%s elapsed=%s silent=%s", acct, elapsed, time.Since(lastProgress).Round(time.Millisecond))
+				s.recordUsage(apiKeyFrom(r.Context()), model, 0, http.StatusOK, int(time.Since(started)/time.Millisecond))
+				return http.StatusOK, false
 			}
 		case e, ok := <-sk.ch:
 			if !ok {
@@ -541,18 +661,17 @@ func (s *Server) streamOut(w http.ResponseWriter, r *http.Request, body io.Reade
 			case evText:
 				wrote = true
 				writeChunk(w, fl, id, created, map[string]any{"content": e.text}, nil)
+			case evTool:
+				// 工具事件走 content，确保不渲染 reasoning_content 的客户端也能看到。
+				wrote = true
+				writeChunk(w, fl, id, created, map[string]any{"content": e.text}, nil)
 			case evReason:
 				writeChunk(w, fl, id, created, map[string]any{"reasoning_content": e.text}, nil)
 			case evConv:
 				s.setConv(convKey, e.conv, e.section)
 			case evFinish:
-				if e.endType != 1 && sk.final.Len() == 0 && e.brief != "" {
-					wrote = true
-					writeChunk(w, fl, id, created, map[string]any{"content": e.brief}, nil)
-				}
-				if e.endType != 1 && sk.final.Len() == 0 {
-					finishReason = "stop"
-				}
+				// 收尾帧的 brief 兜底已在 sink.OnFinish 统一处理（转成 evText）；
+				// 这里只保留 finish_reason，避免 brief 被重复写入正文。
 			}
 		}
 	}
@@ -562,13 +681,19 @@ func (s *Server) streamOut(w http.ResponseWriter, r *http.Request, body io.Reade
 func (s *Server) wholeOut(w http.ResponseWriter, r *http.Request, body io.Reader, convKey string, req *doubao.ChatRequest, acct string, started time.Time) (int, bool) {
 	sk := &sink{ch: make(chan ev, 256)}
 	done := make(chan struct{})
+	var toolText strings.Builder
 	go func() {
 		// 文本/推理增量只累积在 sink（sk.final/sk.reason），无需转发；
 		// 但会话确认事件必须落库，否则同步路径永远拿不到 conversation_id，
 		// 下一次请求又会新建豆包会话（会话被打碎的第二个成因）。
 		for e := range sk.ch {
-			if e.kind == evConv {
+			switch e.kind {
+			case evConv:
 				s.setConv(convKey, e.conv, e.section)
+			case evTool:
+				// 工具事件在非流式下前置到正文，保证客户端能看到执行过程。
+				toolText.WriteString(e.text)
+				toolText.WriteString("\n")
 			}
 		}
 		close(done)
@@ -587,6 +712,9 @@ func (s *Server) wholeOut(w http.ResponseWriter, r *http.Request, body io.Reader
 	if text == "" {
 		writeErr(w, http.StatusBadGateway, "上游没有返回内容", "empty_response", "api_error")
 		return http.StatusBadGateway, false
+	}
+	if t := toolText.String(); t != "" {
+		text = t + "\n" + text
 	}
 	respModel := req.Model
 	if alias := strings.TrimSpace(r.Header.Get("X-Unified-Alias")); alias != "" {

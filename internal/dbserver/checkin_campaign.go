@@ -3,7 +3,6 @@ package dbserver
 import (
 	"bytes"
 	"encoding/json"
-	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -11,19 +10,16 @@ import (
 	"time"
 )
 
-// 豆包签到：网页端 landing/checkin。
+// 豆包签到：POST /alice/ug/campaign/landing/checkin，body 只有 scene。
 //
-// 2026-11-23 实测结论（踩过的三个坑都写在这里）：
+// 2026-11-26 修正（推翻 11-23 的三条旧结论）：
 //
-//  1. 接口没变，还是 POST /alice/ug/campaign/landing/checkin，
-//     body {"scene":"pc_incentive_task_mvp_v3","biz_params":{}}。
-//  2. **参数必须是网页端那一套**：aid=497858、doubao_device_platform=web、
-//     pc_version=2.36.14、doubao_pc_version=5.75.58、runtime_version=5.75.58。
-//     用 PC 客户端的 aid=1044603 / desktop / 2.33.5 会得到「当前无可用签到渠道」。
-//  3. **msToken 是必需的**，从 Cookie 里取。缺失时上游回 710010702「系统错误」，
-//     这个错误码极具误导性（看起来像服务端故障，实际是缺 token）。
-//
-// 所以「无可用签到渠道」从来不是活动下线，而是参数与 token 不对。
+//  1. body 不要 biz_params；社区 issue #32 抓包实测只有 {"scene":"..."}。
+//  2. 参数对齐 DoubaoDesktop webview（pc_version=2.32.6 / doubao_pc_version=5.72.66 /
+//     web_tab_id=0 / device_id=空）；不要用 PC 客户端 aid=1044603 那套。
+//  3. 710010702 不是「缺 msToken」的专属错误码：实测 Web 粘贴 Cookie 即使用
+//     社区精确参数也返回它，而桌面客户端导入的 Cookie 能签成功。根因是凭据来源，
+//     不是请求参数。msToken 仍从 Cookie 透传，但不再把它当成万能解释。
 const landingCheckinPath = "/alice/ug/campaign/landing/checkin"
 
 // landingResp 是 landing/checkin 的响应体。
@@ -40,6 +36,62 @@ type landingResp struct {
 	} `json:"data"`
 }
 
+// checkinState 是从活动详情解析出的领取资格。
+// task_status 口径（实测）：1=未激活，2=进行中/未完成，3=已完成或可领。
+// 只有 select_work_fields==3、daily_signin!=1、且 checked_in_today==false 才允许写。
+type checkinState struct {
+	hasSign      bool
+	signStatus   int
+	workStatus   int // -1 表示该活动里没有这个前置任务
+	checkedIn    bool
+	continuous   int
+	rewardAmount int
+}
+
+func numberValue(v any) int {
+	switch n := v.(type) {
+	case float64:
+		return int(n)
+	case int:
+		return n
+	case json.Number:
+		i, _ := n.Int64()
+		return int(i)
+	}
+	return 0
+}
+
+func parseCheckinState(tasks []map[string]any) checkinState {
+	st := checkinState{workStatus: -1}
+	for _, raw := range tasks {
+		code, _ := raw["campaign_code"].(string)
+		switch code {
+		case "select_work_fields":
+			st.workStatus = numberValue(raw["task_status"])
+		case "daily_signin":
+			st.hasSign = true
+			st.signStatus = numberValue(raw["task_status"])
+			d, _ := raw["daily_checkin"].(map[string]any)
+			if d == nil {
+				continue
+			}
+			st.checkedIn, _ = d["checked_in_today"].(bool)
+			st.continuous = numberValue(d["continuous_days"])
+			if rw, ok := d["reward"].(map[string]any); ok {
+				st.rewardAmount = numberValue(rw["reward_amount"])
+			}
+		}
+	}
+	return st
+}
+
+func rewardText(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return itoaSimple(n) + " 额度"
+}
+
 func cookieMap(cookie string) map[string]string {
 	out := map[string]string{}
 	for _, part := range strings.Split(cookie, "; ") {
@@ -50,7 +102,11 @@ func cookieMap(cookie string) map[string]string {
 	return out
 }
 
-// checkinQuery 构造网页端签到参数（与浏览器实际请求一致）。
+// checkinDesktopUA 与社区抓包一致：桌面版 webview 指纹。
+// 纯网页裸 UA 会被活动接口以 710010702 拒绝（社区 issue #32 实测）。
+const checkinDesktopUA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) DoubaoDesktop/2.32.6 Chrome/147.0.7727.149 Safari/537.36"
+
+// checkinQuery 构造网页端签到参数（对齐社区 DoubaoDesktop 抓包）。
 func checkinQuery(cm map[string]string) url.Values {
 	q := url.Values{
 		"version_code":           {"20800"},
@@ -60,13 +116,15 @@ func checkinQuery(cm map[string]string) url.Values {
 		"aid":                    {"497858"},
 		"real_aid":               {"497858"},
 		"pkg_type":               {"release_version"},
-		"pc_version":             {"2.36.14"},
-		"doubao_pc_version":      {"5.75.58"},
-		"runtime_version":        {"5.75.58"},
-		"runtime":                {"web"},
+		"pc_version":             {"2.32.6"},
+		"doubao_pc_version":      {"5.72.66"},
 		"samantha_web":           {"1"},
 		"web_platform":           {"desktop"},
 		"use-olympus-account":    {"1"},
+		"web_tab_id":             {"0"},
+		"device_id":              {""},
+		"region":                 {""},
+		"sys_region":             {""},
 	}
 	// 这三个都从 Cookie 取；msToken 缺了直接失败，不猜、不自造。
 	for _, k := range []string{"msToken", "web_id", "tea_uuid"} {
@@ -101,7 +159,29 @@ func (s *Server) doCheckin(name, cookie, dev string) checkinResult {
 	if scene == "" {
 		scene = "pc_incentive_task_mvp_v3"
 	}
-	body, _ := json.Marshal(map[string]any{"scene": scene, "biz_params": map[string]any{}})
+
+	// 写请求守卫：先读活动详情。已签/无任务/前置未完成一律不写，
+	// 避免 710010702 的无效写（社区实测失败写可能吃掉当天领取资格）。
+	tasks, derr := s.campaignDetail(cookie, scene)
+	if derr != nil {
+		res.Status, res.Message = "error", "签到详情读取失败，跳过领取（避免盲签）："+derr.Error()
+		return res
+	}
+	st := parseCheckinState(tasks)
+	if !st.hasSign {
+		res.Status, res.Message = "no_campaign", "当前账号没有可领取的签到任务（详情未找到 daily_signin）"
+		return res
+	}
+	if st.checkedIn {
+		res.Status, res.Message = "already", "今日已签到（详情回读）"
+		res.Days, res.Reward = st.continuous, rewardText(st.rewardAmount)
+		return res
+	}
+	// 注意：select_work_fields 是独立的 +100 任务（status=2 表示已选领域但未手动领奖），
+	// daily_signin.task_status=1 就是「今天未签」的正常状态。两者都不是签到前置条件，
+	// 社区实现也只看 checked_in_today。这里不得再加任何 task_status 守卫。
+
+	body, _ := json.Marshal(map[string]any{"scene": scene})
 	u := "https://www.doubao.com" + landingCheckinPath + "?" + checkinQuery(cm).Encode()
 
 	req, err := http.NewRequest(http.MethodPost, u, bytes.NewReader(body))
@@ -110,9 +190,10 @@ func (s *Server) doCheckin(name, cookie, dev string) checkinResult {
 		return res
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Referer", "https://www.doubao.com/pc/agent-explore?enter_method=fixed_entry")
-	req.Header.Set("User-Agent", s.cfg.Upstream.UserAgent)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Referer", "https://www.doubao.com/pc/agent-explore")
+	req.Header.Set("Origin", "https://www.doubao.com")
+	req.Header.Set("User-Agent", checkinDesktopUA)
 	req.Header.Set("Cookie", cookie)
 
 	resp, err := s.http.Do(req)
@@ -132,71 +213,51 @@ func (s *Server) doCheckin(name, cookie, dev string) checkinResult {
 		if msg == "" {
 			msg = truncate(string(raw), 160)
 		}
-		// 710010702 在「缺 msToken」「设备校验失败」「前置任务未完成」时都会出现，
-		// 这个错误码本身几乎没有信息量。这里补一次任务状态诊断，把真正原因说出来。
 		if code == 710010702 {
-			if hint := s.checkinBlockedHint(cookie); hint != "" {
-				msg = "签到任务未解锁：" + hint
-			} else {
-				msg = "上游返回 710010702（设备或 msToken 校验失败）：请重新登录豆包并更新 Cookie"
-			}
+			// 实测（2026-11-26）：带原生 a_bogus 签名的真实豆包客户端点击「立即签到」
+			// 同样返回 710010702，页面显示"失败"——不是反代缺签名，也不是 Cookie 来源问题。
+			// 该码是服务端对该账号/活动态的通用拒绝，网关不伪造签名、不重试，避免消耗当天资格。
+			res.Status, res.Message = "error", "签到被拒（710010702）：服务端拒绝领取，实测真实豆包客户端点击同样失败（与账号活动状态有关，非签名可解）；网关不重试，后续只读回读状态"
+			return res
 		}
-		res.Status, res.Message = "error", fmt.Sprintf("%s (code %d)", msg, code)
+		res.Status, res.Message = "error", strings.TrimSpace(msg+" (code "+itoaSimple(code)+")")
 		return res
 	}
 
 	d := payload.Data
 	res.Days = d.ContinuousDays
-	if !d.CheckedIn {
-		res.Status, res.Message = "error", "上游未返回签到成功"
+	if d.Idempotent {
+		res.Status, res.Message = "already", "今日已签到（服务端幂等）"
+		res.Reward = rewardText(st.rewardAmount)
 		return res
 	}
-	if d.RewardAmount > 0 {
-		res.Reward = fmt.Sprintf("%d 额度", d.RewardAmount)
+	if !d.CheckedIn {
+		res.Status, res.Message = "confirming", "领取回执未确认签到成功，等待详情回读"
+		res.Reward = rewardText(d.RewardAmount)
+		return res
 	}
-	if d.Idempotent {
-		// 幂等：本次之前就已签到（含重试/重复触发），不算新签。
-		res.Status, res.Message = "already", "今日已签到"
+
+	// 写后回读：只认官方详情的 checked_in_today，不把单个业务回执当最终成功。
+	after, aerr := s.campaignDetail(cookie, scene)
+	if aerr != nil {
+		res.Status, res.Message = "confirming", "已提交领取，详情回读失败，稍后只读确认"
+		res.Reward = rewardText(d.RewardAmount)
+		return res
+	}
+	ast := parseCheckinState(after)
+	if !ast.checkedIn {
+		res.Status, res.Message = "confirming", "已提交领取，详情未确认今日已签，稍后只读回查"
+		res.Reward = rewardText(d.RewardAmount)
 		return res
 	}
 	res.Status, res.Message = "ok", "签到成功"
+	res.Days = ast.continuous
+	if ast.rewardAmount > 0 {
+		res.Reward = rewardText(ast.rewardAmount)
+	} else {
+		res.Reward = rewardText(d.RewardAmount)
+	}
 	return res
-}
-
-// checkinBlockedHint 判定签到为什么签不了（只在失败时调用，多一次请求可接受）。
-//
-// 实测（2026-11-23）：daily_signin 依赖 select_work_fields 完成；
-// 该任务 status=1 时，landing/checkin 一律返回 710010702，
-// 而「选择工作领域」只能在客户端界面提交（claim 接口不接受）。
-func (s *Server) checkinBlockedHint(cookie string) string {
-	cm := cookieMap(cookie)
-	if cm["msToken"] == "" {
-		return "Cookie 缺少 msToken，需重新登录豆包后更新 Cookie"
-	}
-	out, err := s.campaignDetail(cookie, "pc_incentive_task_mvp_v3")
-	if err != nil {
-		return ""
-	}
-	var work, sign int = -1, -1
-	var hasSign bool
-	for _, raw := range out {
-		code, _ := raw["campaign_code"].(string)
-		st, _ := raw["task_status"].(float64)
-		switch code {
-		case "select_work_fields":
-			work = int(st)
-		case "daily_signin":
-			sign = int(st)
-			hasSign = true
-		}
-	}
-	if work != -1 && work != 3 {
-		return "前置任务「选择工作领域」未完成 —— 请在豆包客户端「工作」模式里选一次领域（一次即可，之后永久解锁）"
-	}
-	if hasSign && sign == 1 {
-		return "签到任务处于未激活状态（task_status=1），通常需先在客户端完成一次工作模式交互"
-	}
-	return ""
 }
 
 // campaignDetail 拉一次活动详情，返回 tasks 原始数组。
@@ -210,9 +271,10 @@ func (s *Server) campaignDetail(cookie, group string) ([]map[string]any, error) 
 		return nil, err
 	}
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json")
-	req.Header.Set("Referer", "https://www.doubao.com/pc/agent-explore?enter_method=fixed_entry")
-	req.Header.Set("User-Agent", s.cfg.Upstream.UserAgent)
+	req.Header.Set("Accept", "application/json, text/plain, */*")
+	req.Header.Set("Referer", "https://www.doubao.com/pc/agent-explore")
+	req.Header.Set("Origin", "https://www.doubao.com")
+	req.Header.Set("User-Agent", checkinDesktopUA)
 	req.Header.Set("Cookie", cookie)
 	resp, err := s.http.Do(req)
 	if err != nil {

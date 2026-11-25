@@ -101,15 +101,27 @@ func (t *TraeClient) Chat(w http.ResponseWriter, r *http.Request) {
 			"Trae 上游不可达（"+t.baseURL+"）："+err.Error())
 		recordActivity(activityEntry{
 			At: time.Now(), Provider: "trae", Model: probeModel(body),
-			Alias: r.Header.Get("X-Unified-Alias"), Account: "—",
+			Alias: r.Header.Get("X-Unified-Alias"), Account: "",
 			Status: http.StatusBadGateway, MS: time.Since(start).Milliseconds(), Stream: true, Tokens: -1,
 		})
 		return
 	}
 	defer resp.Body.Close()
 
+	// Trae2api 在响应头回传本次实际绑定的账号 ID（X-Trae-Account）。
+	// 此前网关写死「—」，面板 fallback 因值非空不生效，账号列永远空白。
+	// 读到就如实记录；老版本 Trae2api 不发这个头时回落到空串，由面板显示提示。
+	account := resp.Header.Get("X-Trae-Account")
+	if accountProbeFrom(r.Context()) != nil {
+		accountProbeFrom(r.Context()).set(account)
+	}
+
 	for k, vs := range resp.Header {
 		if isHopByHop(k) {
+			continue
+		}
+		// 内部回传头不暴露给下游客户端。
+		if http.CanonicalHeaderKey(k) == "X-Trae-Account" {
 			continue
 		}
 		for _, v := range vs {
@@ -118,11 +130,11 @@ func (t *TraeClient) Chat(w http.ResponseWriter, r *http.Request) {
 	}
 	w.WriteHeader(resp.StatusCode)
 	flushCopy(w, resp.Body)
-	// 流结束后记一条活动：Trae 的账号由它内部轮询选号，网关拿不到具体账号，
-	// 账号列固定为「—」；成功与否以 HTTP 状态判定。
+	// 流结束后记一条活动：账号取 Trae2api 回传的实际绑定 ID；
+	// 成功与否以 HTTP 状态判定。
 	recordActivity(activityEntry{
 		At: time.Now(), Provider: "trae", Model: probeModel(body),
-		Alias: r.Header.Get("X-Unified-Alias"), Account: "—",
+		Alias: r.Header.Get("X-Unified-Alias"), Account: account,
 		Status: resp.StatusCode, MS: time.Since(start).Milliseconds(), Stream: true, Tokens: -1,
 	})
 }

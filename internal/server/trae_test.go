@@ -307,3 +307,36 @@ func TestTraeChatRecordsActivity(t *testing.T) {
 		t.Errorf("alias=%q，期望 auto", found.Alias)
 	}
 }
+
+// TestTraeChatAccountFromUpstreamHeader 守卫「Trae 请求日志显示实际账号」。
+//
+// 根因：此前 TraeClient.Chat 把 Account 固定写成 "—"，面板 fallback 因值非空
+// 不生效。修复后 Trae2api 在响应头回传本次绑定的账号 ID，网关读取并写进活动。
+// 修复前这条断言必然失败（拿到 "—"）。
+func TestTraeChatAccountFromUpstreamHeader(t *testing.T) {
+	const want = "2091742335607939"
+	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Trae-Account", want)
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`{"choices":[{"message":{"content":"ok"}}]}`))
+	}))
+	defer up.Close()
+
+	c := NewTraeClient(up.URL, "")
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+		strings.NewReader(`{"model":"glm-5.3","messages":[]}`))
+	c.Chat(rec, req)
+
+	var got string
+	for _, e := range wbActivity.snapshot(20) {
+		if e.Provider == "trae" {
+			got = e.Account
+			break
+		}
+	}
+	if got != want {
+		t.Errorf("活动账号 = %q，期望上游回传的 %q", got, want)
+	}
+}

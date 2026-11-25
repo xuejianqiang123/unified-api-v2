@@ -20,6 +20,7 @@ import (
 	codeartspkg "unified-api-v2/internal/codearts"
 	"unified-api-v2/internal/dbconfig"
 	"unified-api-v2/internal/dbserver"
+	"unified-api-v2/internal/loominative"
 	"unified-api-v2/internal/pool"
 	"unified-api-v2/internal/redisstore"
 	"unified-api-v2/internal/scheduler"
@@ -292,34 +293,37 @@ func runServer() {
 		log.Printf("codearts provider 已接线（凭据 %s）", credPath)
 	}
 
-	// CodeArts 凭据自愈：STS 剩余不足 2 小时就从 IDE 重读一次。
-	//
-	// 前提是 IDE 自己在续期（它确实会，实测 14:29 → 16:24）；IDE 没开时刷新会失败，
-	// 此时**保留旧凭据**而不是清空 —— 还能用的东西不该因为刷新失败被丢掉。
+	// CodeArts 凭据自愈（2026-11-25 根治）：STS 实测有效期只有 2 小时，旧版
+	// 「2 小时阈值 + 30 分钟 ticker」意味着凭据刚导入就待刷新，且失败后最长
+	// 30 分钟空窗，直接掉到过期。改为启动即查、每 5 分钟查，临近/已过期由
+	// EnsureFresh 立即续期（单飞 + 退避）。刷新失败依旧保留旧凭据。
 	if codeArtsProvider != nil {
+		cli := codeArtsProvider.Client()
+		takeover := cfg.Providers.CodeArts.Takeover
+		lastErr := ""
+		check := func() {
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			before, berr := cli.Credential()
+			after, err := cli.EnsureFresh(ctx, takeover)
+			if err == nil {
+				lastErr = ""
+				if berr == nil && after.ExpiresAt != before.ExpiresAt {
+					log.Printf("codearts 凭据已自动刷新（takeover=%v，到期 %s）", takeover, after.ExpiresAt)
+				}
+				return
+			}
+			if err.Error() != lastErr {
+				lastErr = err.Error()
+				log.Printf("codearts 凭据自愈失败（保留旧凭据，takeover=%v）: %v", takeover, err)
+			}
+		}
+		check() // 启动即查：进程重启后不再空等一个 ticker 周期
 		go func() {
-			t := time.NewTicker(30 * time.Minute)
+			t := time.NewTicker(5 * time.Minute)
 			defer t.Stop()
 			for range t.C {
-				cli := codeArtsProvider.Client()
-				if !cli.NeedsIDERefresh() {
-					continue
-				}
-				ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
-				var rerr error
-				if cfg.Providers.CodeArts.Takeover {
-					// 接管模式：网关自己用 refresh_token 换票（IDE 那份随之失效）。
-					rerr = cli.RefreshOwn(ctx)
-				} else {
-					// 只读模式：从 IDE 已续好的凭据里抄一份。
-					rerr = cli.RefreshFromIDE()
-				}
-				cancel()
-				if rerr != nil {
-					log.Printf("codearts 凭据自愈失败（保留旧凭据）: %v", rerr)
-					continue
-				}
-				log.Printf("codearts 凭据已自动刷新（takeover=%v）", cfg.Providers.CodeArts.Takeover)
+				check()
 			}
 		}()
 	}
@@ -568,11 +572,31 @@ func runServer() {
 	loomyProvider := server.NewLoomyProvider("loomy/conversations.json")
 	log.Printf("loomy provider 已接线（会话存储 loomy/conversations.json，已有 %d 条）",
 		loomyProvider.Conversations().Len())
+	// 原生优先：探测桌面端 session（兼容新版带 hash 子目录与旧版布局）。
+	// 过期/缺失时保持 nil，请求走 web 链路；到期后重启即可自动回退。
+	if sess, err := loominative.DiscoverSession(loominative.DefaultRoot()); err != nil {
+		log.Printf("loomy 原生网关未启用（%v），使用 web 链路", err)
+	} else if sess.IsExpired(time.Now()) {
+		log.Printf("loomy 原生网关未启用（桌面 session 已过期），使用 web 链路")
+	} else {
+		loomyProvider.EnableNative(sess)
+		log.Printf("loomy 原生网关已启用（user=%s，14 天有效期；失败自动回退 web）", sess.UserID)
+	}
 
 	// codeArtsChat 为 nil 时 unified 分支回 503 并提示未接线。
 	var codeArtsChat func(http.ResponseWriter, *http.Request)
 	if codeArtsProvider != nil {
-		codeArtsChat = codeArtsProvider.Chat
+		chat := codeArtsProvider.Chat
+		cli := codeArtsProvider.Client()
+		takeover := cfg.Providers.CodeArts.Takeover
+		// 请求入口也触发续期：健康轮询没赶上、或凭据刚过期时，本次请求
+		// 先尝试换票；失败仍用旧凭据继续，由上游给出原始错误。
+		codeArtsChat = func(w http.ResponseWriter, r *http.Request) {
+			ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+			_, _ = cli.EnsureFresh(ctx, takeover)
+			cancel()
+			chat(w, r)
+		}
 	}
 
 	// 别名启动期校验：拼错的 provider / 空 model 在启动时就暴露，不留到运行期。
@@ -704,7 +728,11 @@ func runServer() {
 			if codeArtsProvider == nil {
 				return 0, 0
 			}
-			cred, cerr := codeArtsProvider.Client().Credential()
+			// 健康判定同时是续期触发点：面板 15 秒刷新时若发现 STS 临近/已过期，
+			// 立即续期（单飞 + 退避），不再空等后台 tick，也不再出现"异常却无人管"。
+			ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+			cred, cerr := codeArtsProvider.Client().EnsureFresh(ctx, cfg.Providers.CodeArts.Takeover)
+			cancel()
 			if cerr != nil || !cred.HasSTS() {
 				return 0, 1
 			}

@@ -45,8 +45,18 @@ func loomyProfileDir() string {
 }
 
 func loadLoomyAccounts() loomyAccountsFile {
+	return loadLoomyAccountsAt(loomyAccountsPath())
+}
+
+// loadLoomyAccountsAt 按指定路径读账号文件。
+// provider 持有 accountsPath（构造时注入），用它而非全局固定路径，
+// 既保证配置与实际读取一致，也让测试能隔离临时账号文件。
+func loadLoomyAccountsAt(path string) loomyAccountsFile {
 	var f loomyAccountsFile
-	raw, err := os.ReadFile(loomyAccountsPath())
+	if strings.TrimSpace(path) == "" {
+		path = loomyAccountsPath()
+	}
+	raw, err := os.ReadFile(path)
 	if err != nil {
 		return f
 	}

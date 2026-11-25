@@ -283,12 +283,56 @@ type Sink interface {
 	OnFinish(endType int, brief string)
 }
 
+// toolSink 是可选接口：实现它的 Sink 会收到工具执行事件（block_type=10019
+// file_operation_block）。做成可选而非塞进 Sink，是为了不破坏既有只处理文本/会话
+// 的实现方。summary 是阶段标题（"继续处理任务中"）；完成态带 operation/result/
+// exit_code 且 finish=true。
+type toolSink interface {
+	OnTool(summary, operation, result string, exitCode int, finish bool)
+}
+
+// emitTool 若 sink 实现 toolSink 则投递，否则静默忽略。
+func emitTool(s Sink, summary, operation, result string, exitCode int, finish bool) {
+	if ts, ok := s.(toolSink); ok {
+		ts.OnTool(summary, operation, result, exitCode, finish)
+	}
+}
+
+// heartbeatSink 是可选接口：实现它的 Sink 会收到 SSE_HEARTBEAT 通知。
+// 用于把"上游只发心跳、无实质进展"的挂起状态区分出来——心跳本身不含正文，
+// 但连接仍活着，不能按 idle 断流处理。做成可选以免破坏既有 Sink 实现。
+type heartbeatSink interface {
+	OnHeartbeat()
+}
+
+func emitHeartbeat(s Sink) {
+	if hs, ok := s.(heartbeatSink); ok {
+		hs.OnHeartbeat()
+	}
+}
+
+// activitySink 是可选接口：任何 STREAM_CHUNK（包括 10024 通用工具块等
+// 尚未逐类解析的 block）都算上游活跃，用于刷新 stall 检测的 lastProgress。
+// 心跳不计入——只发心跳而无 chunk 正是工作模式挂起的特征。
+type activitySink interface {
+	OnActivity()
+}
+
+func emitActivity(s Sink) {
+	if as, ok := s.(activitySink); ok {
+		as.OnActivity()
+	}
+}
+
 // Pump 解析 SSE 并回调。返回 error 表示连接/解析异常。
 func Pump(r io.Reader, sink Sink) error {
 	br := bufio.NewReaderSize(r, 64<<10)
 	var event string
 	var data []string
 	sawChunkDelta := false
+	// 同一 file_operation_block 在实抓中会重复推送（block_id 相同、内容相同），
+	// 按内容签名去重，避免客户端刷屏。签名含 finish/operation，完成态与进行中分别保留。
+	seenTools := map[string]bool{}
 
 	dispatch := func() error {
 		if event == "" && len(data) == 0 {
@@ -301,6 +345,9 @@ func Pump(r io.Reader, sink Sink) error {
 			return nil
 		}
 		switch ev {
+		case "SSE_HEARTBEAT":
+			// 心跳不含正文，但证明上游连接存活；通知 Sink 以便区分挂起与断流。
+			emitHeartbeat(sink)
 		case "CHUNK_DELTA":
 			var d struct {
 				Text string `json:"text"`
@@ -310,11 +357,15 @@ func Pump(r io.Reader, sink Sink) error {
 				sink.OnText(d.Text)
 			}
 		case "STREAM_CHUNK":
+			// 任何 STREAM_CHUNK 都证明上游在推进（即使 block_type 尚未解析），
+			// 用于 stall 检测；心跳不走这里。
+			emitActivity(sink)
 			var d struct {
 				PatchOp []struct {
 					PatchValue struct {
 						ContentBlock []struct {
-							BlockType int `json:"block_type"`
+							BlockType int  `json:"block_type"`
+							IsFinish  bool `json:"is_finish"`
 							Content   struct {
 								TextBlock *struct {
 									Text string `json:"text"`
@@ -323,6 +374,19 @@ func Pump(r io.Reader, sink Sink) error {
 									StreamingTitle string `json:"streaming_title"`
 									FinishTitle    string `json:"finish_title"`
 								} `json:"thinking_block"`
+								FileOperationBlock *struct {
+									OperationType int    `json:"operation_type"`
+									FileType      string `json:"file_type"`
+									Header        struct {
+										Summary string `json:"summary"`
+									} `json:"header"`
+									Scene          int `json:"scene"`
+									DisplayContent *struct {
+										Operation string `json:"operation"`
+										Result    string `json:"result"`
+										ExitCode  int    `json:"exit_code"`
+									} `json:"display_content"`
+								} `json:"file_operation_block"`
 							} `json:"content"`
 						} `json:"content_block"`
 					} `json:"patch_value"`
@@ -348,6 +412,26 @@ func Pump(r io.Reader, sink Sink) error {
 								sink.OnReasoning(t)
 							}
 						}
+					case 10019:
+						fo := b.Content.FileOperationBlock
+						if fo == nil {
+							continue
+						}
+						summary := fo.Header.Summary
+						operation, result := "", ""
+						exitCode := 0
+						if fo.DisplayContent != nil {
+							operation = fo.DisplayContent.Operation
+							result = fo.DisplayContent.Result
+							exitCode = fo.DisplayContent.ExitCode
+						}
+						// 进行中帧只有 summary；完成帧带 display_content。两者分别去重。
+						sig := fmt.Sprintf("10019:%t:%s:%s", b.IsFinish, summary, operation)
+						if seenTools[sig] {
+							continue
+						}
+						seenTools[sig] = true
+						emitTool(sink, summary, operation, result, exitCode, b.IsFinish)
 					}
 				}
 			}

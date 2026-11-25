@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf8"
 )
 
 // TestBuildContent 守卫「首轮带指令、续轮只留提醒」的折装规则。
@@ -39,6 +40,66 @@ func TestBuildContent(t *testing.T) {
 	}
 	if !strings.Contains(cont, "第二问") {
 		t.Errorf("续轮仍应带当前用户消息，实际: %s", cont)
+	}
+}
+
+// TestBuildContentRespectsUpstreamLimit 守卫 Loomy 单条消息 32KB 上限。
+// 2026-11-25 现场证据：客户端附带大段上下文时上游 422
+// INVALID_MESSAGE_TOO_LARGE，网关包装成 502 → failover，面板反复
+// loomy 502 / trae 200。上游拒绝前必须在本地裁剪。
+func TestBuildContentRespectsUpstreamLimit(t *testing.T) {
+	const upstreamLimit = 32 * 1024
+
+	// 首轮：超长 system 上下文，用户消息必须保留。
+	first := BuildContent([]Message{
+		{Role: "system", Content: MessageContent(strings.Repeat("上下文", 12000))}, // 36KB UTF-8
+		{Role: "user", Content: "请总结上面的内容"},
+	}, false)
+	if len(first) > upstreamLimit {
+		t.Errorf("首轮 content %d 字节，超过上游 32KB 上限", len(first))
+	}
+	if !strings.Contains(first, "请总结上面的内容") {
+		t.Error("裁剪后必须保留用户当前消息")
+	}
+	if !strings.Contains(first, "已截断") {
+		t.Error("裁剪必须留下可观测标记")
+	}
+
+	// 续轮：用户消息本身超长，也必须裁剪到上限内。
+	cont := BuildContent([]Message{
+		{Role: "user", Content: MessageContent(strings.Repeat("长", 20000))}, // 60KB UTF-8
+	}, true)
+	if len(cont) > upstreamLimit {
+		t.Errorf("续轮 content %d 字节，超过上游 32KB 上限", len(cont))
+	}
+	if !strings.Contains(cont, "已截断") {
+		t.Error("续轮裁剪同样必须留下可观测标记")
+	}
+}
+
+// TestSplitContentNoLoss 守卫多轮灌入的分段原语：每段不超预算、拼接后与
+// 原文逐字节一致（不丢上下文），且不在多字节字符中间切断。
+func TestSplitContentNoLoss(t *testing.T) {
+	text := "你是助手。\n" + strings.Repeat("上下文段落ABC\n", 4000) + "请总结上面的内容"
+	chunks := SplitContent(text, 3000)
+	if len(chunks) < 2 {
+		t.Fatalf("长文本应被切成多段，实际 %d 段", len(chunks))
+	}
+	var rebuilt strings.Builder
+	for i, c := range chunks {
+		if len(c) > 3000 {
+			t.Errorf("第 %d 段 %d 字节，超过预算 3000", i+1, len(c))
+		}
+		if !utf8.ValidString(c) {
+			t.Errorf("第 %d 段不是合法 UTF-8", i+1)
+		}
+		rebuilt.WriteString(c)
+	}
+	if rebuilt.String() != text {
+		t.Errorf("拼接后与原文不一致：原文 %d 字节，重建 %d 字节", len(text), rebuilt.Len())
+	}
+	if got := SplitContent("短文本", 3000); len(got) != 1 || got[0] != "短文本" {
+		t.Errorf("短文本应保持单段，实际 %v", got)
 	}
 }
 

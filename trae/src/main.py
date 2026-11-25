@@ -4479,13 +4479,28 @@ async def _empty_cli_events():
         yield None
 
 
-def _sse_headers() -> dict:
-    return {
+def _sse_headers(account_id: str = "") -> dict:
+    headers = {
         "Cache-Control": "no-cache, no-transform",
         "Connection": "keep-alive",
         "X-Accel-Buffering": "no",
         "X-Content-Type-Options": "nosniff",
     }
+    # Unified gateway reads this to label the real account in request logs.
+    # Keep it internal-only: the gateway strips it before forwarding downstream.
+    account = str(account_id or "").strip()
+    if account:
+        headers["X-Trae-Account"] = account
+    return headers
+
+
+def _account_header(options: dict) -> dict:
+    """Response headers carrying the account actually bound to this request.
+
+    ``options["_account_id"]`` is set by session binding (see _bind_chat_session)
+    and is the same value already logged as ``request binding account=...``.
+    """
+    return _sse_headers(str((options or {}).get("_account_id") or ""))
 
 
 def _stream_heartbeat_seconds() -> float:
@@ -13137,9 +13152,13 @@ async def handle_chat(req: Request):
                 tracker,
             ),
             media_type="text/event-stream",
-            headers=_sse_headers(),
+            headers=_account_header(options),
         )
-    return await _tracked_dispatch(messages, model, options, tracker)
+    response = await _tracked_dispatch(messages, model, options, tracker)
+    account_id = str(options.get("_account_id") or "").strip()
+    if account_id and getattr(response, "headers", None) is not None:
+        response.headers["X-Trae-Account"] = account_id
+    return response
 
 
 async def handle_responses(req: Request):

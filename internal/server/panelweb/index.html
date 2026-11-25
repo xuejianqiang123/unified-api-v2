@@ -632,9 +632,13 @@ async function loadAccounts(){
         priority:a.priority,disabled:!!(a.disabled||a.manual_disabled),cooling:!!a.cooling,
         credit:esc(m.credits??'—'),cool:m.cool,cf:m.cf,run:run['workbuddy|'+label]||{}});
     });
-    (((d.doubao||{}).accounts)||[]).slice().sort((x,y)=>(x.priority||999)-(y.priority||999)).forEach(a=>{
-      rows.push({provider:'doubao',id:a.name,label:(a.name||'—'),tip:(a.note||a.name||''),
-        priority:a.priority,disabled:!!a.disabled,cooling:!!a.cooling,
+    // 豆包未设置优先级时 priority=0（选号退化为闲置轮用），面板显示池内序号
+    // 并在 title 说明尚未固定；拖拽排序写入真实 priority 后显示真实值。
+    (((d.doubao||{}).accounts)||[]).slice().sort((x,y)=>(x.priority||999)-(y.priority||999)).forEach((a,i)=>{
+      const p=Number(a.priority)||0;
+      rows.push({provider:'doubao',id:a.name,label:(a.name||'—'),
+        tip:(a.note||a.name||'')+(p>0?' · 优先级 '+p:' · 未固定顺序（闲置轮用，拖拽可固定）'),
+        priority:p>0?p:i+1,disabled:!!a.disabled,cooling:!!a.cooling,
         // 豆包额度是上游 commerce 查询，异步回填，先占位。
         credit:'<span class="small muted">…</span>',cool:0,cf:null,run:run['doubao|'+a.name]||{}});
     });
@@ -1295,6 +1299,7 @@ async function loadTasks(){
 // ckBadge 签到状态 → 徽标（豆包与 Trae 的 status 取值一致）。
 function ckBadge(st){
   const m={ok:['成功','ok'],already:['已签','warn'],no_campaign:['无活动','warn'],
+           precondition:['待解锁','warn'],confirming:['确认中','warn'],
            error:['失败','bad'],fail:['失败','bad'],skipped:['跳过','muted']};
   const v=m[st]||[st||'—','warn'];
   return badge(v[0],v[1]);

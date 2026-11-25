@@ -8,11 +8,13 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"sync"
 	"time"
 
+	"unified-api-v2/internal/loominative"
 	loomypkg "unified-api-v2/internal/loomy"
 )
 
@@ -26,6 +28,13 @@ type LoomyProvider struct {
 	convs  *loomypkg.ConversationStore
 	// accountsPath 指向 loomy/accounts.json，每次请求读一次以支持热更新导入。
 	accountsPath string
+
+	// native 非 nil 时优先走桌面端原生网关（loomyad.xunfei.cn/api/v1）：
+	// 原生收 messages[]、tools、图片、长上下文，无需压成单条 content。
+	// nil 或原生调用失败时回退下面的 web 链路。
+	native *loominative.Client
+	// nativeAccount 是桌面 session 的脱敏标识，写进活动记录的账号列。
+	nativeAccount string
 
 	// mu/rr 保护轮询游标：多账号按顺序分流，避免总是压在一个号上。
 	mu sync.Mutex
@@ -46,6 +55,22 @@ func NewLoomyProvider(convsPath string) *LoomyProvider {
 
 // Conversations 暴露会话存储（面板展示用）。
 func (p *LoomyProvider) Conversations() *loomypkg.ConversationStore { return p.convs }
+
+// EnableNative 启用桌面端原生网关链路。session 由 cmd/server 启动期探测，
+// userid 只保留前 6 位用于面板账号列展示，避免完整账号出现在日志面板里。
+func (p *LoomyProvider) EnableNative(s loominative.Session) {
+	if s.Session == "" {
+		return
+	}
+	account := "loomy-native"
+	if len(s.UserID) >= 6 {
+		account += ":" + s.UserID[:6]
+	} else if s.UserID != "" {
+		account += ":" + s.UserID
+	}
+	p.native = loominative.NewClient(s.Session, loominative.DefaultBaseURL)
+	p.nativeAccount = account
+}
 
 type loomyChatRequest struct {
 	Model    string             `json:"model"`
@@ -69,6 +94,14 @@ func (p *LoomyProvider) Chat(w http.ResponseWriter, r *http.Request) {
 		writeOpenAIError(w, http.StatusBadRequest, "bad_request", "缺少 model")
 		return
 	}
+
+	// 原生优先：桌面端 session 可用时直连 loomyad.xunfei.cn/api/v1。
+	// 原生失败（鉴权过期、上游 5xx、业务码）在**未写出任何响应前**回退 web，
+	// 保证调用方只看到一次成功响应；写出后不能再回退，只能收尾。
+	if p.native != nil && p.tryNative(w, r, raw) {
+		return
+	}
+
 	// 带图请求：解析阶段已把 image_url part 提取进 Messages[].Images。
 	// 超上限截断（上游附件与会话绑定，多图按首张的 conversationId 归并）。
 	var images []*loomypkg.ImageInput
@@ -103,35 +136,36 @@ func (p *LoomyProvider) Chat(w http.ResponseWriter, r *http.Request) {
 		}
 		hadAccount = true
 		accName, cookie = name, ck
+		openErr = nil // 换号重试必须清掉上一账号的失败，否则残留错误会被当成最终结果
+		resp = nil
 		// 面板「实时使用」的账号列：本次轮询实际选中的账号。
 		// 换号重试时会再次写入，最终留下真正承接请求的那一个。
 		if probe := accountProbeFrom(r.Context()); probe != nil {
 			probe.set(accName)
 		}
-		conv = p.convs.Get(sess, req.Model, accName)
-		var content any = loomypkg.BuildContent(req.Messages, conv != "")
-		if len(images) > 0 {
-			// 图片必须与消息同会话（上游按 conversationId 挂附件）：先上传，
-			// 本次请求改用上传返回的会话，并用数组形态 content 携带 file_ref。
-			// 换号重试时图片属于旧账号的会话，必须整批重传。
-			ups, uerr := uploadAll(r.Context(), p.client, cookie, images)
-			if uerr != nil {
-				openErr = fmt.Errorf("图片上传失败: %w", uerr)
-				tried[accName] = true
+		// 同一账号内的 transient 重试：上游偶发 200+JSON（900000/Athena、
+		// conversation_busy）时，换号无意义（往往只有一个号）、failover 也只是
+		// 把 502 推给下一家。图片上传与多轮灌入都纳入整体重试。
+		for retry := 0; retry <= loomyTransientMaxRetries; retry++ {
+			if retry > 0 {
+				time.Sleep(loomyTransientBackoff << (retry - 1))
+			}
+			resp, conv, openErr = p.openWithTurns(r.Context(), cookie, req.Model, sess, accName, req.Messages, images)
+			if openErr == nil {
+				break
+			}
+			if loomypkg.IsTransient(openErr) && retry < loomyTransientMaxRetries {
+				log.Printf("loomy transient 重试（账号 %s，第 %d 次）：%v", accName, retry+1, openErr)
 				continue
 			}
-			conv = ups[0].ConversationID
-			content = loomypkg.ContentParts(loomypkg.BuildContent(req.Messages, false), ups)
+			break
 		}
-		resp, openErr = p.client.Open(r.Context(), loomypkg.Request{
-			ConversationID: conv,
-			MessageID:      loomypkg.NewMessageID(),
-			Model:          req.Model,
-			Content:        content,
-		}, cookie)
 		if openErr == nil {
 			break
 		}
+		// 上游错误原文写入网关日志：此前 502 被 failover 吞掉，用户与运维都
+		// 看不到究竟是 TPM 限流、Athena 还是 cookie 失效，无法定位。
+		log.Printf("loomy 上游调用失败（账号 %s）：%v", accName, openErr)
 		tried[accName] = true
 	}
 	if !hadAccount {
@@ -153,6 +187,154 @@ func (p *LoomyProvider) Chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	p.nonStream(w, resp.Body, sess, req.Model, accName, conv)
+}
+
+// tryNative 尝试走桌面端原生网关。返回 true 表示响应已完整写出（含失败响应），
+// 调用方应直接返回；返回 false 表示未写出任何字节，调用方应回退 web 链路。
+//
+// 关键约束：一旦写了状态码/响应头就不能再回退，所以所有可回退的判断
+// （网络错误、上游状态码、业务码）都在写响应之前完成。
+func (p *LoomyProvider) tryNative(w http.ResponseWriter, r *http.Request, raw []byte) bool {
+	resp, err := p.native.Chat(r.Context(), raw)
+	if err != nil {
+		log.Printf("loomy 原生网关不可用，回退 web 链路：%v", err)
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 400 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
+		log.Printf("loomy 原生网关 HTTP %d，回退 web 链路：%s", resp.StatusCode, body)
+		return false
+	}
+
+	// 原生链路的账号标识：桌面 session 对应的 userid（脱敏，只留前 6 位）。
+	if probe := accountProbeFrom(r.Context()); probe != nil {
+		probe.set(p.nativeAccount)
+	}
+
+	ct := resp.Header.Get("Content-Type")
+	for k, vs := range resp.Header {
+		// Content-Length 必须丢弃：分发层会把响应里的 model 改写成客户端别名，
+		// 长度随之变化（实测 deepseek-v4-flash-1017 → deepseek-v4-flash-loomy +5 字节）。
+		// 透传原值会让 Go server 按旧长度截断，客户端拿到「有 Content-Length、body 0 字节」。
+		// 去掉后由 net/http 按实际写出字节自动设值。
+		if isHopByHop(k) || strings.EqualFold(k, "Content-Length") {
+			continue
+		}
+		for _, v := range vs {
+			w.Header().Add(k, v)
+		}
+	}
+	if ct == "" {
+		w.Header().Set("Content-Type", "application/json")
+	}
+	w.WriteHeader(resp.StatusCode)
+	flushCopy(w, resp.Body)
+	return true
+}
+
+// openWithTurns 向 Loomy 发起一次完整请求；超长 content 时在同一
+// conversationId 内分多轮灌入，最后一段才带真实指令（与图片附件）。
+//
+// 实证依据（2026-11-25 直接对上游）：单条 54KB 即 422
+// INVALID_MESSAGE_TOO_LARGE，但同一会话分两条 24KB（累计 48KB）均 200，
+// 且模型能答出首轮记下的数字——限制在单条消息，不在会话上下文。
+//
+// 返回的 resp 是**最终一轮**的流，交由 stream/nonStream 输出给客户端；
+// 前置轮次在此函数内完整消费并关闭，只保留 conversationId。
+func (p *LoomyProvider) openWithTurns(ctx context.Context, cookie, model, sess, accName string, msgs []loomypkg.Message, images []*loomypkg.ImageInput) (*http.Response, string, error) {
+	conv := p.convs.Get(sess, model, accName)
+	full := loomypkg.BuildContentFull(msgs, conv != "")
+	budget := loomypkg.MaxMessageBytes - loomyChunkPrefixReserve
+	chunks := loomypkg.SplitContent(full, budget)
+
+	if len(chunks) > loomyMaxTurns {
+		log.Printf("loomy 上下文 %d 字节超过 %d 轮上限，回退到单条裁剪：account=%s",
+			len(full), loomyMaxTurns, accName)
+		return p.openSingle(ctx, cookie, model, accName, msgs, images, conv)
+	}
+	if len(chunks) <= 1 {
+		return p.openSingle(ctx, cookie, model, accName, msgs, images, conv)
+	}
+
+	// 图片先上传：上传端点会新建 conversationId，必须让后续所有轮次都
+	// 落在这个会话里，最后一轮再以 file_ref 携带附件。
+	var ups []*loomypkg.UploadResult
+	if len(images) > 0 {
+		var err error
+		ups, err = uploadAll(ctx, p.client, cookie, images)
+		if err != nil {
+			return nil, conv, fmt.Errorf("图片上传失败: %w", err)
+		}
+		conv = ups[0].ConversationID
+	}
+
+	total := len(chunks)
+	for i, chunk := range chunks {
+		var prefix string
+		if i == total-1 {
+			prefix = fmt.Sprintf("【长消息第 %d/%d 段，请结合前面全部背景资料，严格执行下面的当前用户消息】\n\n", i+1, total)
+		} else {
+			prefix = fmt.Sprintf("【长消息第 %d/%d 段，属于背景资料，请先记住，不要回答，等待后续指令】\n\n", i+1, total)
+		}
+		var content any = prefix + chunk
+		if i == total-1 && len(ups) > 0 {
+			content = loomypkg.ContentParts(prefix+chunk, ups)
+		}
+		resp, err := p.client.Open(ctx, loomypkg.Request{
+			ConversationID: conv,
+			MessageID:      loomypkg.NewMessageID(),
+			Model:          model,
+			Content:        content,
+		}, cookie)
+		if err != nil {
+			return nil, conv, err
+		}
+		if i == total-1 {
+			return resp, conv, nil
+		}
+
+		// 前置轮次必须完整消费，确认上游已处理完再发下一段；同时提取
+		// conversationId，否则后续轮次会各开新会话，上下文就断了。
+		next := conv
+		err = loomypkg.ReadEvents(resp.Body, func(ev loomypkg.Event) error {
+			if ev.ConversationID != "" {
+				next = ev.ConversationID
+			}
+			return nil
+		})
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, conv, fmt.Errorf("背景资料第 %d/%d 轮读取失败: %w", i+1, total, err)
+		}
+		if next == "" {
+			return nil, conv, fmt.Errorf("背景资料第 %d/%d 轮未返回 conversationId，无法继续灌入", i+1, total)
+		}
+		conv = next
+		p.convs.Set(sess, model, accName, conv)
+	}
+	return nil, conv, fmt.Errorf("多轮灌入未产生最终响应")
+}
+
+// openSingle 是单条（未超限或超限兜底）路径：保留原有的有损裁剪语义，
+// 供多轮不可用的极端场景使用。
+func (p *LoomyProvider) openSingle(ctx context.Context, cookie, model, accName string, msgs []loomypkg.Message, images []*loomypkg.ImageInput, conv string) (*http.Response, string, error) {
+	var content any = loomypkg.BuildContent(msgs, conv != "")
+	if len(images) > 0 {
+		ups, err := uploadAll(ctx, p.client, cookie, images)
+		if err != nil {
+			return nil, conv, fmt.Errorf("图片上传失败: %w", err)
+		}
+		conv = ups[0].ConversationID
+		content = loomypkg.ContentParts(loomypkg.BuildContent(msgs, false), ups)
+	}
+	resp, err := p.client.Open(ctx, loomypkg.Request{
+		ConversationID: conv,
+		MessageID:      loomypkg.NewMessageID(),
+		Model:          model,
+		Content:        content,
+	}, cookie)
+	return resp, conv, err
 }
 
 // stream 把上游 SSE 转成 OpenAI SSE 写给客户端。
@@ -247,7 +429,7 @@ func (p *LoomyProvider) nonStream(w http.ResponseWriter, body io.Reader, sess, m
 // pickAccount 轮询取一个可用账号；exclude 用于故障转移时跳过已失败的号。
 // 返回空表示没有可用账号（未导入或全部被排除）。
 func (p *LoomyProvider) pickAccount(exclude map[string]bool) (name, cookie string) {
-	f := loadLoomyAccounts()
+	f := loadLoomyAccountsAt(p.accountsPath)
 	if len(f.Accounts) == 0 {
 		return "", ""
 	}
@@ -268,6 +450,20 @@ func (p *LoomyProvider) pickAccount(exclude map[string]bool) (name, cookie strin
 // maxImagesPerRequest 单请求图片上限。上游按 conversationId 挂附件，多图
 // 归并到首张上传返回的会话；量级对齐前端常见的多图发送场景。
 const maxImagesPerRequest = 4
+
+// loomyChunkPrefixReserve 给每轮的「背景资料 / 最终指令」前缀预留字节数。
+// 前缀含中文（每字 3 字节），按 256 预留后单轮 content 一定低于上游 32KB。
+const loomyChunkPrefixReserve = 256
+
+// loomyMaxTurns 单次请求最多灌入的轮数。8 × 30KB ≈ 240KB 上下文；再多就
+// 回退到单条有损裁剪，避免把一次请求放大成几十次上游调用（积分与延迟）。
+const loomyMaxTurns = 8
+
+// transient 重试预算：同账号内最多 2 次，退避 100ms / 200ms。
+// 只针对上游明确标记的可重试信号（Athena/900000/conversation_busy 等），
+// 认证失效、额度耗尽、参数错误不走重试，避免放大无效请求。
+const loomyTransientMaxRetries = 2
+const loomyTransientBackoff = 100 * time.Millisecond
 
 // uploadAll 依次上传图片；任一失败整体报错（failover 换号时整批重传）。
 func uploadAll(ctx context.Context, c *loomypkg.Client, cookie string, imgs []*loomypkg.ImageInput) ([]*loomypkg.UploadResult, error) {

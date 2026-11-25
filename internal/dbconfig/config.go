@@ -71,9 +71,13 @@ type Config struct {
 		HeaderTimeoutSeconds int `json:"header_timeout_seconds"`
 		// IdleTimeoutSeconds 流中空闲上限：有数据到达即续命，静默超过该值才断流
 		// 并主动断开上游连接（避免"我们走了、上游还在生成"）。
-		IdleTimeoutSeconds int    `json:"idle_timeout_seconds"`
-		UserAgent          string `json:"user_agent"`
-		FlattenHistory     bool   `json:"flatten_history"`
+		IdleTimeoutSeconds int `json:"idle_timeout_seconds"`
+		// StallTimeoutSeconds 无实质进展上限：只收到心跳/空块而无正文、思考、
+		// 工具事件时，超过该值即判定上游挂起（豆包工作模式等待用户回话），
+		// 主动断流并给客户端可见提示。<=0 表示禁用。
+		StallTimeoutSeconds int    `json:"stall_timeout_seconds"`
+		UserAgent           string `json:"user_agent"`
+		FlattenHistory      bool   `json:"flatten_history"`
 	} `json:"upstream"`
 
 	Accounts []Account `json:"accounts"`
@@ -151,6 +155,11 @@ func (c *Config) applyDefaults() error {
 	}
 	if c.Upstream.IdleTimeoutSeconds <= 0 {
 		c.Upstream.IdleTimeoutSeconds = 300
+	}
+	// 挂起上限默认 120s：实抓 SSE_ACK.answer_first_pending_time=180000（3 分钟）
+	// 允许首答挂起；取 120s 留出余量，避免客户端无限等。设为负数可显式禁用。
+	if c.Upstream.StallTimeoutSeconds == 0 {
+		c.Upstream.StallTimeoutSeconds = 120
 	}
 	if c.DefaultModel == "" {
 		c.DefaultModel = "doubao"

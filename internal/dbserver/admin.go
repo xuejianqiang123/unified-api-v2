@@ -74,7 +74,10 @@ func (s *Server) adminListAccounts(w http.ResponseWriter, r *http.Request) {
 	out := make([]map[string]any, 0, len(stats))
 	for _, st := range stats {
 		item := map[string]any{
-			"name":     st.Name,
+			"name": st.Name,
+			// 面板优先级列直接读此字段；漏传会导致优先级列永远显示「—」，
+			// 且拖拽排序写入后仍看不到变化（与 WorkBuddy 号池口径一致）。
+			"priority": st.Priority,
 			"cooling":  st.Cooling,
 			"disabled": st.Disabled,
 			"fails":    st.Fails,

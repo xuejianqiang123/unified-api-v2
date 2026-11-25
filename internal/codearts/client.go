@@ -48,6 +48,12 @@ type Client struct {
 
 	mu   sync.RWMutex
 	last Credential
+
+	// 自动续期单飞与失败退避：refresh_token 一次性轮换，并发刷新会让第二路
+	// 拿到 "has been used" 并误判终态；失败后退避，避免面板轮询反复打上游。
+	refreshMu       sync.Mutex
+	refreshFailures int
+	refreshAfter    time.Time
 }
 
 // NewClient 构造客户端。credPath 为凭据 JSON 路径（为空则不可用）。
