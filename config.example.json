@@ -147,6 +147,22 @@
       "enabled": false,
       "accounts": "codearts/accounts.json",
       "takeover": false
+    },
+    "relay": {
+      "enabled": false,
+      "state_file": "./data/relay.json",
+      "key_cooldown": "10m",
+      "max_cooldown": "2h",
+      "endpoints": [
+        {
+          "name": "relay-A",
+          "base_url": "https://api.example.com/v1",
+          "model_map": {},
+          "keys": [
+            { "key": "sk-CHANGE_ME", "name": "key-1", "priority": 0 }
+          ]
+        }
+      ]
     }
   },
   "panel": {

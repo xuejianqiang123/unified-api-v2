@@ -9,6 +9,7 @@ const http = require('http');
 const { Engine } = require('./engine');
 const { buildRequest } = require('./build-request');
 const { buildQuotaURL, parseQuotaResponse } = require('./quota-lib');
+const { buildCheckinURL, buildCheckinBody, parseCheckinResponse } = require('./checkin-lib');
 
 const PORT = Number(process.env.BROWSER_RUNTIME_PORT || 8909);
 const engine = new Engine({ maxPages: Number(process.env.BROWSER_POOL_SIZE || 4) });
@@ -103,6 +104,42 @@ async function handleQuota(req, res) {
   }
 }
 
+// handleCheckin 在页面内 fetch 签到接口，返回统一 JSON：
+//   { account, status, data, error }
+// 与 quota 同口径：业务错误码如实透传（如 710010702），不伪造成功。
+// Go 侧 doCheckin 按同一口径判定 checked_in / 写后回读。
+async function handleCheckin(req, res) {
+  let body;
+  try { body = await readJSON(req); }
+  catch (e) { res.writeHead(400); res.end(JSON.stringify({ error: String(e) })); return; }
+  if (!body.cookie) {
+    res.writeHead(400); res.end(JSON.stringify({ error: 'cookie 必填' })); return;
+  }
+
+  const key = String(body.account || 'default');
+  try {
+    const url = buildCheckinURL(body.device_id || '');
+    const payload = buildCheckinBody(body.scene || '');
+    const out = await engine.fetchCheckin(key, body.cookie, url, payload);
+    if (out.error) {
+      res.writeHead(502, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ account: key, error: '页面 fetch 失败: ' + out.error }));
+      return;
+    }
+    const parsed = parseCheckinResponse(out.status, out.text);
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({
+      account: key,
+      status: out.status,
+      data: parsed.data,
+      error: parsed.error,
+    }));
+  } catch (e) {
+    res.writeHead(502, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ account: key, error: String(e && e.message || e) }));
+  }
+}
+
 const server = http.createServer(async (req, res) => {
   try {
     if (req.url === '/healthz') {
@@ -112,6 +149,7 @@ const server = http.createServer(async (req, res) => {
     }
     if (req.url === '/chat' && req.method === 'POST') { await handleChat(req, res); return; }
     if (req.url === '/quota' && req.method === 'POST') { await handleQuota(req, res); return; }
+    if (req.url === '/checkin' && req.method === 'POST') { await handleCheckin(req, res); return; }
     res.writeHead(404); res.end('not found');
   } catch (e) {
     if (!res.headersSent) { res.writeHead(500); res.end(String(e)); }

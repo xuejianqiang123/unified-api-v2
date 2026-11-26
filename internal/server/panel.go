@@ -27,7 +27,7 @@ var panelIndexHTML []byte
 // 用途：面板反复出现「改了但页面还是旧样子」的沟通成本，根因往往是浏览器/客户端
 // 加载的是旧页面。顶栏显示构建号后，用户一眼就能判断是否已加载新版本；每次整改
 // 面板就递增一次 hi 标记（r28 = 第 28 轮）。
-const panelBuildStamp = "面板 r32 · 2026-11-24"
+const panelBuildStamp = "面板 r34 · 2026-11-26 · 中转站"
 
 func (h *Handler) panelRoot(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
@@ -637,6 +637,23 @@ func (h *Handler) panelAPI(w http.ResponseWriter, r *http.Request) {
 		h.panelTraeCheckinAll(w, r)
 	case strings.HasPrefix(p, "/trae/checkin/") && method == http.MethodPost:
 		h.panelTraeCheckinOne(w, r, strings.TrimPrefix(p, "/trae/checkin/"))
+	// Relay 中转站：多站点多 key 号池的完整管理。
+	case p == "/relay/status" && method == http.MethodGet:
+		h.panelRelayStatus(w, r)
+	case p == "/relay/endpoint/add" && method == http.MethodPost:
+		h.panelRelayEndpointAdd(w, r)
+	case p == "/relay/endpoint/remove" && method == http.MethodPost:
+		h.panelRelayEndpointRemove(w, r)
+	case p == "/relay/key/add" && method == http.MethodPost:
+		h.panelRelayKeyAdd(w, r)
+	case p == "/relay/key/remove" && method == http.MethodPost:
+		h.panelRelayKeyRemove(w, r)
+	case p == "/relay/key/toggle" && method == http.MethodPost:
+		h.panelRelayKeyToggle(w, r)
+	case p == "/relay/key/reorder" && method == http.MethodPost:
+		h.panelRelayKeyReorder(w, r)
+	case p == "/relay/key/test" && method == http.MethodPost:
+		h.panelRelayKeyTest(w, r)
 	case p == "/keys" && method == http.MethodGet:
 		h.panelKeys(w, r)
 	case p == "/models" && method == http.MethodGet:

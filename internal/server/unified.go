@@ -607,6 +607,20 @@ func (h *Handler) providerStatus() map[string]any {
 		}
 		out["codearts"] = item
 	}
+
+	// Relay：进程内 provider，健康数 = 未禁用且未冷却的 key 数 / 总 key 数。
+	if h.cfg.Relay != nil {
+		rs, rOK := stats["relay"]
+		if !rOK {
+			rs = &stat{}
+		}
+		item := map[string]any{
+			"aliases": rs.public + rs.own, "aliases_public": rs.public, "aliases_own": rs.own,
+		}
+		healthy, total := h.cfg.Relay.Pool().Health()
+		item["healthy"], item["total"] = healthy, total
+		out["relay"] = item
+	}
 	return out
 }
 

@@ -1,6 +1,6 @@
 # unified-api-v2
 
-把 **WorkBuddy、豆包、TRAE、华为云 CodeArts（码道）、Loomy** 五个平台的上游账号收敛到**一个进程、一个端口**的 OpenAI 兼容网关。
+把 **WorkBuddy、豆包、TRAE、华为云 CodeArts（码道）、Loomy**，以及**用户自带的 OpenAI 兼容中转站（relay）** 收敛到**一个进程、一个端口**的 OpenAI 兼容网关。
 
 客户端只认三件套 `base_url + api_key + model`；「用哪个平台、哪个账号、失败切谁」全部收在服务端，`model` 只写别名。
 
@@ -119,6 +119,7 @@ openssl rand -hex 24
 | 豆包 | `providers.doubao` | `enabled`、`config`、`accounts` |
 | TRAE | `providers.trae` | `enabled`、`base_url`、`api_key`（对应 `trae2api` 的 `RELAY_API_KEYS`，留空 = 本机免鉴权） |
 | CodeArts | `providers.codearts` | `enabled`、`accounts`、`takeover` |
+| 中转站 | `providers.relay` | `enabled`、`state_file`、`key_cooldown`、`max_cooldown`、`endpoints`（含 `base_url` / `model_map` / `keys`）。详见[中转站接入设计](docs/中转站接入设计.md) |
 
 ### 2.5 别名与路由
 
@@ -139,7 +140,7 @@ openssl rand -hex 24
 
 | 字段 | 语义 |
 |------|------|
-| `provider` | 单 provider（旧格式），值为 `workbuddy` / `doubao` / `trae` / `loomy` / `codearts` |
+| `provider` | 单 provider（旧格式），值为 `workbuddy` / `doubao` / `trae` / `loomy` / `codearts` / `relay` |
 | `providers` | 多候选，**非空时优先于 `provider`**；数组顺序即优先级 |
 | `failover` | `true`：前一个候选在写出成功响应前失败，自动切下一个 |
 | `model` | 上游真实模型名，各平台不一致时必须写 `model_by_provider` |

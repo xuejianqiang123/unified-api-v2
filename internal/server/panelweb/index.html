@@ -74,6 +74,7 @@ pre{background:#0d131a;border:1px solid var(--line);border-radius:10px;padding:1
 .tag.trae{background:rgba(188,140,255,.16);color:#c9a0ff}
 .tag.ca{background:rgba(255,171,64,.16);color:#ffb454}
 .tag.lm{background:rgba(255,140,200,.16);color:#ff9ecb}
+.tag.rl{background:rgba(90,220,180,.16);color:#5edcb4}
 /* 上手引导：每平台一张卡，步骤用统一的三段式（注册 / 取凭据 / 验证） */
 .glink{color:var(--blue);text-decoration:none;font-size:12px;border:1px solid rgba(88,166,255,.35);
   background:rgba(88,166,255,.12);padding:4px 11px;border-radius:99px;white-space:nowrap}
@@ -158,6 +159,7 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
     <nav id="nav">
       <a data-v="overview" class="on"><i>◈</i>概览</a>
       <a data-v="accounts"><i>◉</i>账号</a>
+      <a data-v="relay"><i>⇄</i>中转站</a>
       <a data-v="access"><i>⚿</i>接入</a>
       <a data-v="guide"><i>▦</i>上手引导</a>
       <a data-v="logs"><i>≡</i>请求日志</a>
@@ -272,6 +274,21 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
         </div></div>
     </section>
 
+    <!-- 中转站页：接管用户自带的标准 OpenAI 中转 API，一个 base_url + 多 key 号池。 -->
+    <section data-v="relay" hidden>
+      <div class="panel"><div class="panel-h"><span><span class="tag rl">relay</span> 中转站 <span class="small muted" id="relay-health">—</span></span>
+        <span class="row" style="gap:6px;flex-wrap:wrap">
+          <button class="ghost" onclick="openRelayEndpoint()">+ 站点</button>
+          <button class="ghost" onclick="loadRelay()">刷新</button>
+        </span></div>
+        <div class="panel-b" style="padding:0">
+          <div class="hint" id="relay-notwired" style="display:none;padding:12px 16px;margin:0">relay 未接线：需在 <code>config.json</code> 设 <code>providers.relay.enabled=true</code> 后重启网关。</div>
+          <div class="hint" id="relay-disabled" style="display:none;padding:12px 16px;margin:0">号池已就绪，可增删站点与 key。<b>分发尚未启用</b>：要让别名命中中转站，需在 <code>config.json</code> 设 <code>providers.relay.enabled=true</code> 并重启网关。</div>
+          <div id="relay-body" style="padding:12px 16px">加载中…</div>
+        </div></div>
+      <div class="hint" style="margin:0 0 6px">站点＝一个 OpenAI 兼容 <code>base_url</code>。key 跨请求轮换，遇到 401/429/额度耗尽在首字节前自动换下一把并冷却；全部失效时按别名配置切到下一 Provider。增删改只写 <code>relay.json</code>（0600），面板只显示脱敏 key。</div>
+    </section>
+
     <!-- 接入页：合并原「密钥」与「模型别名」两页。客户端要的三样（地址 / Key / 可用别名）在一屏内闭环。 -->
     <section data-v="access" hidden>
       <div class="panel"><div class="panel-h"><span>客户端接入 <span class="small muted">地址 + 统一 Key；模型填下方别名</span></span></div>
@@ -373,7 +390,7 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
     <section data-v="logs" hidden>
       <div class="panel"><div class="panel-h"><span>最近请求 <span class="small muted" id="log-window"></span></span>
         <select id="log-filter" style="width:auto" onchange="renderLogRecent()">
-          <option value="">全部 Provider</option><option value="workbuddy">WorkBuddy</option><option value="doubao">豆包</option><option value="trae">Trae</option><option value="loomy">Loomy</option><option value="codearts">CodeArts</option>
+          <option value="">全部 Provider</option><option value="workbuddy">WorkBuddy</option><option value="doubao">豆包</option><option value="trae">Trae</option><option value="loomy">Loomy</option><option value="codearts">CodeArts</option><option value="relay">中转站</option>
         </select></div>
         <div class="panel-b" style="padding:0"><div class="scroll"><table id="log-recent"></table></div>
           <div class="hint" style="padding:0 16px 12px;margin:0">时间 / Provider / 模型（别名 → 上游真名）/ 账号 / 状态 / 耗时 / token。</div>
@@ -424,7 +441,7 @@ async function doLogout(){try{await post('/logout',{});}catch(e){}location.href=
 function badge(text,cls){return '<span class="pill '+cls+'">'+esc(text)+'</span>';}
 function tag(provider){
   // 各 provider 一色，避免落到默认分支与 workbuddy 同色而混淆。
-  const cls=provider==='doubao'?'db':(provider==='trae'?'trae':(provider==='codearts'?'ca':(provider==='loomy'?'lm':'wb')));
+  const cls=provider==='doubao'?'db':(provider==='trae'?'trae':(provider==='codearts'?'ca':(provider==='loomy'?'lm':(provider==='relay'?'rl':'wb'))));
   return '<span class="tag '+cls+'">'+esc(provider)+'</span>';
 }
 function emptyRow(cols,msg){return '<tr><td colspan="'+cols+'" class="empty">'+esc(msg)+'</td></tr>';}
@@ -447,7 +464,7 @@ document.querySelectorAll('#nav a').forEach(a=>a.onclick=()=>goView(a.dataset.v)
 function refreshView(){loadView(currentView);}
 
 function loadView(v){
-  ({overview:loadOverview,accounts:loadAccounts,access:loadAccess,
+  ({overview:loadOverview,accounts:loadAccounts,relay:loadRelay,access:loadAccess,
     guide:loadGuide,logs:loadLogs})[v]?.();
 }
 
@@ -596,6 +613,136 @@ function dragRow(provider,id,label){
 function prioBadge(p){return '<span class="pill prio">'+(p&&p>0?esc(p):'—')+'</span>';}
 
 // 账号页只保留「管理与操作」维度：优先级、启停、导入。积分/在途/成功率归「号池」页。
+/* ---------- 中转站（relay）：多站点多 key 号池 ---------- */
+let relayData=null;
+async function loadRelay(){
+  const body=document.getElementById('relay-body');
+  const healthEl=document.getElementById('relay-health');
+  const notwired=document.getElementById('relay-notwired');
+  const disabled=document.getElementById('relay-disabled');
+  try{
+    const d=await api('/relay/status');
+    relayData=d;
+    notwired.style.display='none';
+    disabled.style.display=d.enabled===false?'':'none';
+    body.style.display='';
+    healthEl.textContent='健康 '+d.healthy+'/'+d.total+' 把 key'+(d.enabled===false?' · 未启用分发':'');
+    body.innerHTML=renderRelayEndpoints(d.endpoints||[]);
+  }catch(e){
+    // 503 = 未接线，其它是真实错误。
+    const unwired=/not wired|未接线/.test(e.message||'');
+    notwired.style.display=unwired?'':'none';
+    disabled.style.display='none';
+    body.style.display=unwired?'none':'';
+    if(!unwired)body.innerHTML='<div class="hint">加载失败：'+esc(e.message)+'</div>';
+    healthEl.textContent='—';
+  }
+}
+function renderRelayEndpoints(endpoints){
+  if(!endpoints.length)return '<div class="hint">还没有站点。点右上角「+ 站点」添加第一个 OpenAI 兼容中转站。</div>';
+  let h='<div class="relay-wrap">';
+  endpoints.forEach((ep,ei)=>{
+    const mm=Object.keys(ep.model_map||{}).map(k=>esc(k)+'→'+esc(ep.model_map[k])).join(', ')||'（无映射，别名同名直传）';
+    h+='<div class="panel" style="margin-bottom:12px"><div class="panel-h"><span>'+tag('relay')+' <b>'+esc(ep.name)+'</b> <span class="small muted">'+esc(ep.base_url)+'</span></span>'
+      +'<span class="row" style="gap:6px"><button class="ghost" onclick="openRelayKey('+ei+')">+ key</button>'
+      +'<button class="ghost" onclick="removeRelayEndpoint('+ei+')">删站点</button></span></div>'
+      +'<div class="panel-b" style="padding:8px 16px"><div class="hint" style="margin:0 0 8px">模型映射：'+mm+'</div>'
+      +'<div class="scroll"><table><tr><th>#</th><th>Key</th><th>名称</th><th>优先级</th><th>状态</th><th>成功/失败</th><th>最近使用</th><th>操作</th></tr>';
+    if(!ep.keys.length){h+='<tr><td colspan="8" class="empty">该站点还没有 key</td></tr>';}
+    ep.keys.forEach((k,ki)=>{
+      const st=k.disabled?badge('已停用','bad'):(k.cooling?badge('冷却 '+k.cool_remaining_sec+'s','warn'):badge('健康','ok'));
+      const lastErr=k.last_err?('<span title="'+esc(k.last_err)+'"> ·</span>'):'';
+      h+='<tr>'
+        +'<td class="mono">'+(ki+1)+'</td>'
+        +'<td class="mono" title="'+esc(k.fingerprint)+'">'+esc(k.masked)+'</td>'
+        +'<td>'+esc(k.name||'—')+'</td>'
+        +'<td class="mono">'+k.priority+'</td>'
+        +'<td>'+st+lastErr+'</td>'
+        +'<td class="mono">'+(k.success_count||0)+'/'+(k.err_total||0)+'</td>'
+        +'<td class="small muted">'+fmtTime(k.last_used)+'</td>'
+        +'<td style="white-space:nowrap">'
+        +'<button class="ghost" onclick="toggleRelayKey(\''+esc(k.fingerprint)+'\','+(k.disabled?0:1)+',this)">'+(k.disabled?'启用':'停用')+'</button> '
+        +'<button class="ghost" onclick="testRelayKey(\''+esc(k.fingerprint)+'\',this)">测试</button> '
+        +'<button class="ghost" onclick="removeRelayKey(\''+esc(k.fingerprint)+'\',this)">删除</button>'
+        +'</td></tr>';
+    });
+    h+='</table></div></div></div>';
+  });
+  return h+'</div>';
+}
+function openRelayEndpoint(){
+  openDlg('添加中转站站点',
+    '<div class="hint" style="margin:0 0 10px">填写 OpenAI 兼容中转站的 Base URL（到 <code>/v1</code> 之前或含 <code>/v1</code> 均可），例如 <code>https://api.example.com/v1</code>。站点内可继续添加多把 key。</div>'
+    +'<div class="row" style="margin-bottom:8px"><label style="width:80px">名称</label><input id="rl-ep-name" class="grow" placeholder="relay-A"></div>'
+    +'<div class="row" style="margin-bottom:8px"><label style="width:80px">Base URL</label><input id="rl-ep-url" class="grow" placeholder="https://api.example.com/v1"></div>'
+    +'<div class="row" style="margin-bottom:8px"><label style="width:80px">模型映射</label><input id="rl-ep-map" class="grow" placeholder="别名=上游名, 别名2=上游名2"></div>'
+    +'<div class="hint">模型映射可留空（别名同名直传）。格式：<code>deepseek-v4-flash=deepseek-chat</code>，多个用逗号分隔。上游模型名与网关别名不一致时才填。</div>',
+    '<button class="ghost" onclick="closeDlg()">取消</button><button onclick="submitRelayEndpoint(this)">添加站点</button>');
+}
+async function submitRelayEndpoint(btn){
+  const name=document.getElementById('rl-ep-name').value.trim();
+  const base_url=document.getElementById('rl-ep-url').value.trim();
+  const mapRaw=document.getElementById('rl-ep-map').value.trim();
+  const model_map={};
+  if(mapRaw){mapRaw.split(',').forEach(p=>{const i=p.indexOf('=');if(i>0){model_map[p.slice(0,i).trim()]=p.slice(i+1).trim();}});}
+  btn.disabled=true;
+  try{
+    const r=await post('/relay/endpoint/add',{name,base_url,model_map});
+    if(!r.ok)throw new Error(r.err||'添加失败');
+    closeDlg();toast('站点已添加');loadRelay();
+  }catch(e){toast(e.message,true);btn.disabled=false;}
+}
+function removeRelayEndpoint(ei){
+  const ep=(relayData&&relayData.endpoints||[])[ei];if(!ep)return;
+  if(!confirm('确认删除站点「'+ep.name+'」及其全部 key？此操作不可撤销。'))return;
+  post('/relay/endpoint/remove',{name:ep.name}).then(r=>{
+    if(!r.ok){toast(r.err||'删除失败',true);return;}
+    toast('站点已删除');loadRelay();
+  }).catch(e=>toast(e.message,true));
+}
+function openRelayKey(ei){
+  const ep=(relayData&&relayData.endpoints||[])[ei];if(!ep)return;
+  openDlg('添加 key · '+ep.name,
+    '<div class="row" style="margin-bottom:8px"><label style="width:80px">API Key</label><input id="rl-key" class="grow" placeholder="sk-..."></div>'
+    +'<div class="row" style="margin-bottom:8px"><label style="width:80px">名称</label><input id="rl-key-name" class="grow" placeholder="可选备注"></div>'
+    +'<div class="row" style="margin-bottom:8px"><label style="width:80px">优先级</label><input id="rl-key-prio" class="grow" type="number" value="0" style="width:100px"></div>'
+    +'<div class="hint">key 明文只写入 <code>relay.json</code>（0600），面板始终脱敏展示。轮换按 key 列表顺序进行。</div>',
+    '<button class="ghost" onclick="closeDlg()">取消</button><button onclick="submitRelayKey(\''+esc(ep.name)+'\',this)">添加 key</button>');
+}
+async function submitRelayKey(endpoint,btn){
+  const key=document.getElementById('rl-key').value.trim();
+  const name=document.getElementById('rl-key-name').value.trim();
+  const priority=parseInt(document.getElementById('rl-key-prio').value||'0',10)||0;
+  btn.disabled=true;
+  try{
+    const r=await post('/relay/key/add',{endpoint,key,name,priority});
+    if(!r.ok)throw new Error(r.err||'添加失败');
+    closeDlg();toast('key 已添加');loadRelay();
+  }catch(e){toast(e.message,true);btn.disabled=false;}
+}
+function toggleRelayKey(fp,disabled,btn){
+  post('/relay/key/toggle',{fingerprint:fp,disabled:disabled==='1'||disabled===true}).then(r=>{
+    if(!r.ok){toast(r.err||'操作失败',true);return;}
+    toast(disabled?'已启用':'已停用');loadRelay();
+  }).catch(e=>toast(e.message,true));
+}
+function removeRelayKey(fp,btn){
+  if(!confirm('确认删除这把 key？'))return;
+  post('/relay/key/remove',{fingerprint:fp}).then(r=>{
+    if(!r.ok){toast(r.err||'删除失败',true);return;}
+    toast('key 已删除');loadRelay();
+  }).catch(e=>toast(e.message,true));
+}
+async function testRelayKey(fp,btn){
+  const old=btn.textContent;btn.textContent='测试中…';btn.disabled=true;
+  try{
+    const r=await post('/relay/key/test',{fingerprint:fp,model:'deepseek-v4-flash'});
+    toast(r.ok?('测试通过（HTTP '+r.status+'）'):('测试失败（HTTP '+r.status+'）：'+r.message),!r.ok);
+    loadRelay();
+  }catch(e){toast(e.message,true);}
+  finally{btn.textContent=old;btn.disabled=false;}
+}
+
 // 账号页：合并原「账号管理」+「号池」两页为一张表——同一账号一行，管理与运行不再分两处。
 // 数据源：/accounts（元数据、优先级、启停）+ /pool（WB 积分·冷却·连续失败）
 //        + /activity（实时状态、窗口统计、最近活动）；豆包额度由 refreshQuota() 异步回填。
@@ -1119,8 +1266,10 @@ function setQuotaCells(q){
     const it=q[acc];
     if(!it){ td.innerHTML='<span class="small muted">—</span>'; return; }
     if(it.error){
-      // 上游取不到时如实显示原因，不伪造数字。
-      td.innerHTML='<span class="small muted" title="'+esc(it.error)+'">—</span>';
+      // 上游取不到时如实显示原因，不伪造数字；给个一眼可见的短标签，
+      // 完整错误保留在 title（悬停可看）。登录过期是最常见的情形。
+      const short=/710012001|登录已过期|expired/i.test(it.error)?'登录过期':'查询失败';
+      td.innerHTML='<span class="small" style="color:var(--bad);font-weight:600" title="'+esc(it.error)+'">'+esc(short)+'</span>';
       return;
     }
     const rem=Number(it.remaining||0),tot=Number(it.total||0),used=Number(it.used||0);

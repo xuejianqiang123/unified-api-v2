@@ -131,6 +131,46 @@ func (c *Client) Quota(ctx context.Context, account, cookie, deviceID string) ([
 	return raw, nil
 }
 
+// checkinRequest 签到请求。scene 缺省时 sidecar 用 pc_incentive_task_mvp_v3。
+type checkinRequest struct {
+	Account  string `json:"account"`
+	Cookie   string `json:"cookie"`
+	DeviceID string `json:"device_id,omitempty"`
+	Scene    string `json:"scene,omitempty"`
+}
+
+// Checkin 在账号专属的浏览器页面内 POST 签到接口。
+// 页面内字节 JS 自动注入 a_bogus / 动态 msToken / web_id / tea_uuid —— 纯 Go
+// 拼参数链路缺这些，是 2026-11-26 夜间抓包确认的 710010702 根因。
+// 返回 sidecar 原始 JSON（含 status/data/error），由上层 doCheckin 解析；
+// sidecar 非 200 时返回可读错误，不把错误体当签到成功。
+func (c *Client) Checkin(ctx context.Context, account, cookie, deviceID, scene string) ([]byte, error) {
+	body, err := json.Marshal(checkinRequest{
+		Account: account, Cookie: cookie, DeviceID: deviceID, Scene: scene,
+	})
+	if err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/checkin", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("browser-runtime checkin status=%d body=%s", resp.StatusCode, strings.TrimSpace(string(raw)))
+	}
+	return raw, nil
+}
+
 // Health 探测 sidecar 是否可用（带短超时，避免启动阶段拖住网关）。
 func (c *Client) Health() error {
 	cl := &http.Client{Timeout: 3 * time.Second}

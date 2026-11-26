@@ -22,6 +22,7 @@ import (
 	"unified-api-v2/internal/dbserver"
 	"unified-api-v2/internal/loominative"
 	"unified-api-v2/internal/pool"
+	"unified-api-v2/internal/relay"
 	"unified-api-v2/internal/redisstore"
 	"unified-api-v2/internal/scheduler"
 	"unified-api-v2/internal/server"
@@ -567,6 +568,44 @@ func runServer() {
 		log.Printf("trae provider 已接线（base=%s）", traeAdmin.BaseURL())
 	}
 
+	// ===== Relay provider：标准 OpenAI 中转站（一个 base_url + 多 key）=====
+	// config 里只放开关/state 路径/冷却参数/初始种子；运行态（含面板增删改的 key）
+	// 权威存在 relay.json。种子只在 relay.json 不存在时用于首次初始化。
+	//
+	// 号池无条件构造，与 enabled 解耦：面板需要先能增删站点/key，才谈得上启用分发。
+	// 若只在 enabled=true 时构造，面板 CRUD 会回 503，形成"要先配置才能配置"的死锁。
+	// enabled 只决定是否进入 provider 表参与请求分发（见 provider_table.go）。
+	stateFile := cfg.Providers.Relay.StateFile
+	if stateFile == "" {
+		stateFile = "./data/relay.json"
+	}
+	cdBase, _ := time.ParseDuration(cfg.Providers.Relay.KeyCooldown)
+	cdMax, _ := time.ParseDuration(cfg.Providers.Relay.MaxCooldown)
+	seed := make([]relay.EndpointSeed, 0, len(cfg.Providers.Relay.Endpoints))
+	for _, e := range cfg.Providers.Relay.Endpoints {
+		es := relay.EndpointSeed{Name: e.Name, BaseURL: e.BaseURL, ModelMap: e.ModelMap}
+		for _, k := range e.Keys {
+			es.Keys = append(es.Keys, relay.KeySeed{Key: k.Key, Name: k.Name, Priority: k.Priority})
+		}
+		seed = append(seed, es)
+	}
+	rp, err := relay.New(relay.Options{
+		StateFile:    stateFile,
+		CooldownBase: cdBase,
+		CooldownMax:  cdMax,
+		Seed:         seed,
+	})
+	if err != nil {
+		log.Fatalf("relay 号池初始化失败: %v", err)
+	}
+	relayClient := relay.NewClient(rp)
+	hn, ht := rp.Health()
+	if cfg.Providers.Relay.Enabled {
+		log.Printf("relay provider 已接线并参与分发（state=%s，healthy=%d/%d）", stateFile, hn, ht)
+	} else {
+		log.Printf("relay 号池已就绪但分发未启用（state=%s，healthy=%d/%d）；可在面板先配置，再设 providers.relay.enabled=true 重启", stateFile, hn, ht)
+	}
+
 	// Loomy：进程内 provider。必须定义在别名校验之前——校验会检查 loomy 候选。
 	// 账号缺失不阻止启动：请求时回 503 并提示先在面板导入。
 	loomyProvider := server.NewLoomyProvider("loomy/conversations.json")
@@ -627,8 +666,12 @@ func runServer() {
 				if codeArtsProvider == nil {
 					log.Fatalf("别名 %q 指向 codearts，但 providers.codearts.enabled 未开启", name)
 				}
+			case "relay":
+				if !cfg.Providers.Relay.Enabled {
+					log.Fatalf("别名 %q 指向 relay，但 providers.relay.enabled 未开启（号池已就绪，只差分发开关）", name)
+				}
 			default:
-				log.Fatalf("别名 %q 的 provider %q 未知（仅支持 workbuddy / doubao / trae / loomy / codearts）", name, p)
+				log.Fatalf("别名 %q 的 provider %q 未知（仅支持 workbuddy / doubao / trae / loomy / codearts / relay）", name, p)
 			}
 		}
 		if a.Model == "" {
@@ -687,6 +730,9 @@ func runServer() {
 		LoomyChat:       loomyProvider.Chat,
 		CodeArtsChat:    codeArtsChat,
 		CodeArtsCheckin: codeArtsCheckin,
+		// Relay：号池无条件就绪（面板可管理）；分发由 RelayEnabled 控制。
+		Relay:        relayClient,
+		RelayEnabled: cfg.Providers.Relay.Enabled,
 		// Web 登录的回调端口：用网关自己的端口，授权页的 port 参数必须与之一致。
 		TraeBaseURL:       cfg.Providers.Trae.BaseURL,
 		CodeArtsLoginPort: codeArtsLoginPort(cfg.Listen),

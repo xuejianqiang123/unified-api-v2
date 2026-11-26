@@ -9,7 +9,27 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"unified-api-v2/internal/browserbridge"
 )
+
+// newCheckinBrowserTestServer 同时承载两条链路：
+//   - /alice/ug/campaign/v3/detail/ → 纯 Go 只读守卫（rewriteTransport 改写到本服务）
+//   - /checkin                      → mock sidecar（browserbridge 直连本服务）
+func newCheckinBrowserTestServer(t *testing.T, h http.Handler) *Server {
+	t.Helper()
+	ts := httptest.NewServer(h)
+	t.Cleanup(ts.Close)
+	s := newTestServerWithUpstream(t, "http://127.0.0.1:1", nil)
+	u, err := url.Parse(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.http = &http.Client{Transport: rewriteTransport{target: u}}
+	s.browser = browserbridge.New(ts.URL)
+	t.Setenv("DOUBAO2API_USAGE", filepath.Join(t.TempDir(), "usage.jsonl"))
+	return s
+}
 
 // rewriteTransport 把发往 www.doubao.com 的请求改写到 httptest 服务，
 // 让签到守卫判据能在本机复现 detail / checkin 两种响应，不碰真实上游。
@@ -228,5 +248,94 @@ func TestCheckinDetailPayloadValid(t *testing.T) {
 	var doc map[string]any
 	if err := json.Unmarshal([]byte(detailPayload(3, 3, true)), &doc); err != nil {
 		t.Fatalf("detailPayload 不是合法 JSON: %v", err)
+	}
+}
+
+// TestCheckinBrowserSuccess browser transport 下写请求走 sidecar 页面内 fetch。
+// 关键断言：detail 仍走纯 Go，写请求打到 /checkin 且带上正确 scene/account/cookie。
+func TestCheckinBrowserSuccess(t *testing.T) {
+	var writes int32
+	var state atomic.Value
+	state.Store(false)
+	var got struct {
+		Account string `json:"account"`
+		Cookie  string `json:"cookie"`
+		Scene   string `json:"scene"`
+	}
+
+	s := newCheckinBrowserTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/alice/ug/campaign/v3/detail/") {
+			_, _ = w.Write([]byte(detailPayload(3, 1, state.Load().(bool))))
+			return
+		}
+		if r.URL.Path == "/checkin" {
+			atomic.AddInt32(&writes, 1)
+			_ = json.NewDecoder(r.Body).Decode(&got)
+			state.Store(true)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"account":"a1","status":200,"data":{"checked_in":true,"continuous_days":3,"reward_amount":200,"idempotent":false},"error":""}`))
+			return
+		}
+		t.Errorf("意外请求路径: %s", r.URL.Path)
+	}))
+
+	res := s.doCheckin("a1", "sessionid=x; msToken=m", "dev1")
+	if res.Status != "ok" {
+		t.Fatalf("status=%q want ok, msg=%q", res.Status, res.Message)
+	}
+	if n := atomic.LoadInt32(&writes); n != 1 {
+		t.Errorf("应只写 1 次，实际 %d", n)
+	}
+	if got.Account != "a1" || got.Cookie == "" || got.Scene != "pc_incentive_task_mvp_v3" {
+		t.Errorf("sidecar 请求参数错误: %+v", got)
+	}
+	// 天数以写后详情回读为准（detailPayload 里是 2），不取写回执里的 3。
+	if res.Days != 2 || res.Reward != "200 额度" {
+		t.Errorf("回执汇总错误: days=%d reward=%q", res.Days, res.Reward)
+	}
+}
+
+// TestCheckinBrowserBusinessError sidecar 透传的业务码必须如实报错，且不写成"客户端也失败"。
+func TestCheckinBrowserBusinessError(t *testing.T) {
+	var writes int32
+	s := newCheckinBrowserTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/alice/ug/campaign/v3/detail/") {
+			_, _ = w.Write([]byte(detailPayload(3, 1, false)))
+			return
+		}
+		if r.URL.Path == "/checkin" {
+			atomic.AddInt32(&writes, 1)
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"account":"a1","status":200,"data":null,"error":"上游业务码 710010702: 系统错误"}`))
+			return
+		}
+	}))
+
+	res := s.doCheckin("a1", "sessionid=x; msToken=m", "")
+	if res.Status != "error" || !strings.Contains(res.Message, "710010702") {
+		t.Fatalf("status=%q msg=%q want error with 710010702", res.Status, res.Message)
+	}
+	if strings.Contains(res.Message, "真实豆包客户端点击同样失败") {
+		t.Errorf("旧的错误文案仍残留: %q", res.Message)
+	}
+	if n := atomic.LoadInt32(&writes); n != 1 {
+		t.Errorf("不应重试，实际写 %d 次", n)
+	}
+}
+
+// TestCheckinBrowserNon200 sidecar 非 200 转可读错误，不当成成功。
+func TestCheckinBrowserNon200(t *testing.T) {
+	s := newCheckinBrowserTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasPrefix(r.URL.Path, "/alice/ug/campaign/v3/detail/") {
+			_, _ = w.Write([]byte(detailPayload(3, 1, false)))
+			return
+		}
+		w.WriteHeader(http.StatusBadGateway)
+		_, _ = w.Write([]byte(`{"error":"页面 fetch 失败"}`))
+	}))
+
+	res := s.doCheckin("a1", "sessionid=x; msToken=m", "")
+	if res.Status != "error" || !strings.Contains(res.Message, "浏览器签到请求失败") {
+		t.Fatalf("status=%q msg=%q", res.Status, res.Message)
 	}
 }

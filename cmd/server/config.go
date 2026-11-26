@@ -59,6 +59,25 @@ type Config struct {
 			BaseURL string `json:"base_url"` // 默认 http://127.0.0.1:8000
 			APIKey  string `json:"api_key"`  // Trae2api 的 RELAY_API_KEYS；留空=本机免鉴权
 		} `json:"trae"`
+		// Relay 中转站（标准 OpenAI 兼容上游）：一个 base_url + 多 key 的号池。
+		// config.json 里只放开关、state 路径与**初始种子**；面板增删改只写 relay.json，
+		// 不回写 config.json（避免重排用户手写的主配置）。
+		Relay struct {
+			Enabled     bool `json:"enabled"`
+			StateFile   string `json:"state_file"`    // 默认 ./data/relay.json
+			KeyCooldown string `json:"key_cooldown"`  // 失败冷却基数，默认 10m
+			MaxCooldown string `json:"max_cooldown"`  // 冷却封顶，默认 2h
+			Endpoints   []struct {
+				Name     string            `json:"name"`
+				BaseURL  string            `json:"base_url"`
+				ModelMap map[string]string `json:"model_map,omitempty"`
+				Keys     []struct {
+					Key      string `json:"key"`
+					Name     string `json:"name,omitempty"`
+					Priority int    `json:"priority,omitempty"`
+				} `json:"keys"`
+			} `json:"endpoints"`
+		} `json:"relay"`
 		// CodeArts 华为云码道（进程内，凭据为 STS 四件套 + DPoP 私钥）。
 		// Accounts 指向凭据 JSON；留空则取默认 codearts/accounts.json。
 		CodeArts struct {
@@ -312,6 +331,10 @@ func Default() *Config {
 	// Global.Enabled 缺省 true（纯 CN 行为不变：CN 账号恒判 cn，global base 不被使用）；
 	// ChatBase/BillingBase 缺省空（回落内置默认）。
 	c.Global.Enabled = true
+	// Relay 中转站默认：state 落在数据目录，冷却基数 10m / 封顶 2h（relay.Options.normalize 再兜底）。
+	c.Providers.Relay.StateFile = "./data/relay.json"
+	c.Providers.Relay.KeyCooldown = "10m"
+	c.Providers.Relay.MaxCooldown = "2h"
 	// 出站指纹默认伪造官方 WorkBuddy 桌面端：UA 三段式 + X-IDE-* 头组
 	// （upstream.Client 的 attributionClientName 空值也回落 WorkBuddy，双保险）；
 	// 显式 client_name="SaaS" 还原旧行为。

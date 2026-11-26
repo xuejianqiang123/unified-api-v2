@@ -21,6 +21,7 @@ import (
 	"unified-api-v2/internal/logfmt"
 	"unified-api-v2/internal/pool"
 	"unified-api-v2/internal/prompt"
+	"unified-api-v2/internal/relay"
 	"unified-api-v2/internal/session"
 	"unified-api-v2/internal/upstream"
 )
@@ -171,6 +172,13 @@ type Config struct {
 	CodeArtsCheckin func(ctx context.Context) (kind string, credit int64, message string, err error)
 	// TraeAdmin Trae 的管理代理（账号列表、启停、删除、签到）。nil 时面板相关端点回 503。
 	TraeAdmin *TraeClient
+
+	// Relay 中转站 provider（标准 OpenAI 兼容，一个 base_url + 多 key 号池）。
+	// 直接注入 *relay.Client：聊天走它的 Chat，面板走它的 Pool 做 key 增删改/启停/测试。
+	// 号池无条件就绪，nil 仅表示初始化失败；面板 CRUD 不依赖 RelayEnabled。
+	Relay *relay.Client
+	// RelayEnabled 是否让 relay 参与请求分发。false 时号池仍可在面板管理，但别名不会命中它。
+	RelayEnabled bool
 
 	// PanelEnabled 统一面板开关。开启后由本进程在单端口提供 /api/panel/* 与 /。
 	PanelEnabled bool

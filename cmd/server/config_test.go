@@ -749,3 +749,50 @@ func TestPromptInvalidModeStillErrors(t *testing.T) {
 		t.Errorf("error should mention (custom / append / passthrough): %v", err)
 	}
 }
+
+// TestRelayConfigDefaults 验证 relay 段默认值（state 路径 + 冷却参数）。
+func TestRelayConfigDefaults(t *testing.T) {
+	c := Default()
+	if c.Providers.Relay.StateFile != "./data/relay.json" {
+		t.Errorf("relay state_file=%q want ./data/relay.json", c.Providers.Relay.StateFile)
+	}
+	if c.Providers.Relay.KeyCooldown != "10m" || c.Providers.Relay.MaxCooldown != "2h" {
+		t.Errorf("relay cooldown defaults wrong: %q / %q", c.Providers.Relay.KeyCooldown, c.Providers.Relay.MaxCooldown)
+	}
+}
+
+// TestRelayConfigParsedFromFile 验证 relay 段（含 endpoints/keys/model_map）能从文件解析。
+func TestRelayConfigParsedFromFile(t *testing.T) {
+	dir := t.TempDir()
+	fp := filepath.Join(dir, "c.json")
+	raw := `{
+	  "providers": { "relay": {
+	    "enabled": true, "state_file": "./data/r.json", "key_cooldown": "5m", "max_cooldown": "1h",
+	    "endpoints": [{
+	      "name": "relay-A", "base_url": "https://api.example.com/v1",
+	      "model_map": {"deepseek-v4-flash": "deepseek-chat"},
+	      "keys": [{"key":"sk-1","name":"k1","priority":2},{"key":"sk-2"}]
+	    }]
+	  }}
+	}`
+	if err := os.WriteFile(fp, []byte(raw), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := Load(fp)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	r := c.Providers.Relay
+	if !r.Enabled || r.StateFile != "./data/r.json" || r.KeyCooldown != "5m" || r.MaxCooldown != "1h" {
+		t.Fatalf("relay 配置解析错误: %+v", r)
+	}
+	if len(r.Endpoints) != 1 || len(r.Endpoints[0].Keys) != 2 {
+		t.Fatalf("endpoints/keys 数量错误: %+v", r.Endpoints)
+	}
+	if r.Endpoints[0].ModelMap["deepseek-v4-flash"] != "deepseek-chat" {
+		t.Fatalf("model_map 解析错误: %+v", r.Endpoints[0].ModelMap)
+	}
+	if r.Endpoints[0].Keys[0].Priority != 2 {
+		t.Fatalf("key priority 解析错误: %+v", r.Endpoints[0].Keys[0])
+	}
+}

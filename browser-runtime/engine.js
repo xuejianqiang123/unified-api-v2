@@ -183,6 +183,35 @@ class Engine {
     });
   }
 
+  // fetchCheckin 在账号专属页面内 POST 签到接口。
+  // 浏览器上下文携带登录态，字节 JS 自动注入 a_bogus / 动态 msToken /
+  // web_id / tea_uuid —— 这正是纯 Go 拼参数链路缺失、导致 710010702 的东西。
+  // 与 fetchChat / fetchQuota 共用 serialize 队列，避免同账号并发触发风控。
+  async fetchCheckin(key, cookie, url, body) {
+    return this.serialize(async () => {
+      await this.start();
+      const slot = await this.pageFor(key, cookie);
+      return await slot.page.evaluate(async ({ u, b }) => {
+        try {
+          const resp = await fetch(u, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              'Accept': 'application/json, text/plain, */*',
+              'agw-js-conv': 'str',
+            },
+            body: b,
+            credentials: 'include',
+          });
+          const text = await resp.text();
+          return { status: resp.status, text };
+        } catch (e) {
+          return { status: 0, text: '', error: String(e) };
+        }
+      }, { u: url, b: body });
+    });
+  }
+
   // fetchChat 在页面内执行 fetch，逐帧回调 onFrame(text)。返回 { status, frames }。
   async fetchChat(key, cookie, url, body, onFrame) {
     return this.serialize(async () => {

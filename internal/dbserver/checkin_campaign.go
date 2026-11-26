@@ -2,6 +2,7 @@ package dbserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -9,6 +10,10 @@ import (
 	"strings"
 	"time"
 )
+
+// checkinBrowserTimeout 浏览器链路签到的超时（冷启动需 launch Edge + 建 context + 导航，
+// 与 quota 同量级；签到是低频操作，给足 30s）。
+const checkinBrowserTimeout = 30 * time.Second
 
 // 豆包签到：POST /alice/ug/campaign/landing/checkin，body 只有 scene。
 //
@@ -22,18 +27,21 @@ import (
 //     不是请求参数。msToken 仍从 Cookie 透传，但不再把它当成万能解释。
 const landingCheckinPath = "/alice/ug/campaign/landing/checkin"
 
-// landingResp 是 landing/checkin 的响应体。
+// checkinPayload 是 landing/checkin 的 data 段（纯 Go 与 browser 两条链路共用）。
+type checkinPayload struct {
+	CheckedIn      bool   `json:"checked_in"`
+	CheckinDate    string `json:"checkin_date"`
+	ContinuousDays int    `json:"continuous_days"`
+	Idempotent     bool   `json:"idempotent"`
+	RewardAmount   int    `json:"reward_amount"`
+	RewardCode     string `json:"reward_code"`
+}
+
+// landingResp 是纯 HTTP 直连时 landing/checkin 的响应体。
 type landingResp struct {
-	Code int    `json:"code"`
-	Msg  string `json:"msg"`
-	Data *struct {
-		CheckedIn      bool   `json:"checked_in"`
-		CheckinDate    string `json:"checkin_date"`
-		ContinuousDays int    `json:"continuous_days"`
-		Idempotent     bool   `json:"idempotent"`
-		RewardAmount   int    `json:"reward_amount"`
-		RewardCode     string `json:"reward_code"`
-	} `json:"data"`
+	Code int             `json:"code"`
+	Msg  string          `json:"msg"`
+	Data *checkinPayload `json:"data"`
 }
 
 // checkinState 是从活动详情解析出的领取资格。
@@ -181,50 +189,91 @@ func (s *Server) doCheckin(name, cookie, dev string) checkinResult {
 	// daily_signin.task_status=1 就是「今天未签」的正常状态。两者都不是签到前置条件，
 	// 社区实现也只看 checked_in_today。这里不得再加任何 task_status 守卫。
 
-	body, _ := json.Marshal(map[string]any{"scene": scene})
-	u := "https://www.doubao.com" + landingCheckinPath + "?" + checkinQuery(cm).Encode()
-
-	req, err := http.NewRequest(http.MethodPost, u, bytes.NewReader(body))
-	if err != nil {
-		res.Status, res.Message = "error", err.Error()
-		return res
-	}
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Accept", "application/json, text/plain, */*")
-	req.Header.Set("Referer", "https://www.doubao.com/pc/agent-explore")
-	req.Header.Set("Origin", "https://www.doubao.com")
-	req.Header.Set("User-Agent", checkinDesktopUA)
-	req.Header.Set("Cookie", cookie)
-
-	resp, err := s.http.Do(req)
-	if err != nil {
-		res.Status, res.Message = "error", err.Error()
-		return res
-	}
-	defer resp.Body.Close()
-	raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
-
-	var payload landingResp
-	_ = json.Unmarshal(raw, &payload)
-
-	if payload.Data == nil || payload.Code != 0 {
-		code := payload.Code
-		msg := payload.Msg
-		if msg == "" {
-			msg = truncate(string(raw), 160)
-		}
-		if code == 710010702 {
-			// 实测（2026-11-26）：带原生 a_bogus 签名的真实豆包客户端点击「立即签到」
-			// 同样返回 710010702，页面显示"失败"——不是反代缺签名，也不是 Cookie 来源问题。
-			// 该码是服务端对该账号/活动态的通用拒绝，网关不伪造签名、不重试，避免消耗当天资格。
-			res.Status, res.Message = "error", "签到被拒（710010702）：服务端拒绝领取，实测真实豆包客户端点击同样失败（与账号活动状态有关，非签名可解）；网关不重试，后续只读回读状态"
+	// 写请求：BrowserOnly transport 走 sidecar 页面内 fetch（字节 JS 注入签名），
+	// 其余情况保留纯 Go 直连（transport=http / 单测）。
+	// 只读守卫 campaignDetail 仍走纯 Go：它是只读接口，实测能稳定回读 checked_in_today，
+	// 且保持原有守卫判据不变（已签/无任务一律不写）。
+	var d *checkinPayload
+	if s.browser != nil {
+		ctx, cancel := context.WithTimeout(context.Background(), checkinBrowserTimeout)
+		defer cancel()
+		raw, berr := s.browser.Checkin(ctx, name, cookie, dev, scene)
+		if berr != nil {
+			res.Status, res.Message = "error", "浏览器签到请求失败: "+berr.Error()
 			return res
 		}
-		res.Status, res.Message = "error", strings.TrimSpace(msg+" (code "+itoaSimple(code)+")")
-		return res
+		var env struct {
+			Status int             `json:"status"`
+			Data   *checkinPayload `json:"data"`
+			Error  string          `json:"error"`
+		}
+		if jerr := json.Unmarshal(raw, &env); jerr != nil {
+			res.Status, res.Message = "error", "解析浏览器签到响应失败: "+jerr.Error()
+			return res
+		}
+		if env.Error != "" {
+			if strings.Contains(env.Error, "710010702") {
+				res.Status, res.Message = "error", "签到被拒（710010702）：浏览器页面内 fetch 已带原生签名与动态参数仍被拒；网关不重试，避免消耗当天领取资格"
+			} else {
+				res.Status, res.Message = "error", "浏览器签到失败: "+env.Error
+			}
+			return res
+		}
+		if env.Status != 0 && env.Status != http.StatusOK {
+			res.Status, res.Message = "error", "签到上游 HTTP "+itoaSimple(env.Status)
+			return res
+		}
+		if env.Data == nil {
+			res.Status, res.Message = "error", "签到上游 data 为空"
+			return res
+		}
+		d = env.Data
+	} else {
+		body, _ := json.Marshal(map[string]any{"scene": scene})
+		u := "https://www.doubao.com" + landingCheckinPath + "?" + checkinQuery(cm).Encode()
+
+		req, err := http.NewRequest(http.MethodPost, u, bytes.NewReader(body))
+		if err != nil {
+			res.Status, res.Message = "error", err.Error()
+			return res
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/plain, */*")
+		req.Header.Set("Referer", "https://www.doubao.com/pc/agent-explore")
+		req.Header.Set("Origin", "https://www.doubao.com")
+		req.Header.Set("User-Agent", checkinDesktopUA)
+		req.Header.Set("Cookie", cookie)
+
+		resp, err := s.http.Do(req)
+		if err != nil {
+			res.Status, res.Message = "error", err.Error()
+			return res
+		}
+		defer resp.Body.Close()
+		raw, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+
+		var payload landingResp
+		_ = json.Unmarshal(raw, &payload)
+
+		if payload.Data == nil || payload.Code != 0 {
+			code := payload.Code
+			msg := payload.Msg
+			if msg == "" {
+				msg = truncate(string(raw), 160)
+			}
+			if code == 710010702 {
+				// 2026-11-26 夜间抓包推翻旧结论：同账号真实客户端点击 code=0 签到成功，
+				// 710010702 不是账号活动态问题，而是纯 Go 链路缺 a_bogus / 动态 msToken /
+				// web_id / tea_uuid 且版本落后两代。改用 transport=browser（页面内 fetch）。
+				res.Status, res.Message = "error", "签到被拒（710010702）：纯 HTTP 链路缺页面原生签名参数；请启用 BrowserOnly transport 后重试，网关不盲重试以免消耗当天资格"
+				return res
+			}
+			res.Status, res.Message = "error", strings.TrimSpace(msg+" (code "+itoaSimple(code)+")")
+			return res
+		}
+		d = payload.Data
 	}
 
-	d := payload.Data
 	res.Days = d.ContinuousDays
 	if d.Idempotent {
 		res.Status, res.Message = "already", "今日已签到（服务端幂等）"

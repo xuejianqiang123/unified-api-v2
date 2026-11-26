@@ -93,6 +93,24 @@ func (c Config) buildProviderTable() map[string]*ProviderEntry {
 		Panel:       c.CodeArtsPanel,
 		Reason:      "检查 providers.codearts.enabled 与 codearts/accounts.json",
 	}
+	// Relay 中转站：一个 base_url + 多 key 号池，账单/会话由中转站自己管，
+	// 网关只做标准 OpenAI 反代 + 内部换 key。无签到能力。
+	var relayChat func(http.ResponseWriter, *http.Request)
+	var relayHealth func() (int, int)
+	// 号池已就绪但分发未启用时：保留表条目（白名单/优先序可见），Chat 留 nil 表示未接线。
+	// 面板 CRUD 走 c.Relay 本身，不经过这里，所以未启用也能增删站点/key。
+	if c.Relay != nil && c.RelayEnabled {
+		relayChat = c.Relay.Chat
+		relayHealth = c.Relay.Pool().Health
+	}
+	t["relay"] = &ProviderEntry{
+		Name:        "relay",
+		Chat:        relayChat,
+		AliasHeader: true,
+		Order:       60,
+		Healthy:     relayHealth,
+		Reason:      "检查 providers.relay.enabled 与 relay.json 是否配置了 key",
+	}
 
 	return t
 }
