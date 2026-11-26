@@ -133,12 +133,9 @@ if ($RegisterTasks) {
         Register-ScheduledTask -TaskName 'Trae2API' -Action $traeAction -Trigger $trigger -Settings $settings -Force | Out-Null
         Info 'Trae2API 已注册（经 trae\run.cmd 包装）'
     }
-    if ($browserEnabled) {
-        $brAction = New-ScheduledTaskAction -Execute $sh `
-            -Argument ('/c "' + (Join-Path $root 'run-browser-runtime.cmd') + '"') -WorkingDirectory $root
-        Register-ScheduledTask -TaskName 'BrowserRuntime' -Action $brAction -Trigger $trigger -Settings $settings -Force | Out-Null
-        Info 'BrowserRuntime 已注册（经 run-browser-runtime.cmd 包装）'
-    }
+    # BrowserOnly sidecar 不注册独立登录任务：UnifiedAPIV2-Watchdog 每分钟
+    # 检查 8909 并通过 start-hidden.vbs 无窗口拉起，既覆盖登录后自启，也能
+    # 自愈崩溃。再注册一个 AtLogOn 任务会与 watchdog 重复启动、抢 8909。
 } else {
     Step '3/4' '跳过计划任务（如需开机自启请加 -RegisterTasks）'
 }
@@ -190,14 +187,16 @@ if (-not $SkipTrae -and (Get-ScheduledTask -TaskName 'Trae2API' -ErrorAction Sil
 }
 
 if ($browserEnabled) {
-    if (Get-ScheduledTask -TaskName 'BrowserRuntime' -ErrorAction SilentlyContinue) {
-        Restart-Task 'BrowserRuntime' 8909
+    # 由 watchdog 负责拉起与自愈；部署后主动触发一次，避免等下一分钟。
+    $wd = Get-ScheduledTask -TaskName 'UnifiedAPIV2-Watchdog' -ErrorAction SilentlyContinue
+    if ($wd) {
+        Start-ScheduledTask -TaskName 'UnifiedAPIV2-Watchdog'
         Start-Sleep -Seconds 5
         $hB = Get-Health 8909
-        if ($hB -eq '200') { Info 'BrowserRuntime healthz: 200' }
+        if ($hB -eq '200') { Info 'BrowserRuntime healthz: 200（watchdog 守护中）' }
         else { Info ("BrowserRuntime healthz: $hB（看 browser-runtime\sidecar.err.log）") }
     } else {
-        Info 'BrowserOnly 已启用但未注册 BrowserRuntime 计划任务；请手动运行 run-browser-runtime.cmd'
+        Info 'BrowserOnly 已启用但未找到 UnifiedAPIV2-Watchdog；请注册 watchdog 或手动运行 run-browser-runtime.cmd'
     }
 }
 
