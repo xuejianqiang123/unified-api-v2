@@ -58,6 +58,9 @@ keys.json
 # accounts.json 含完整登录 Cookie，两者都绝不能入库
 /doubao2api/
 
+# BrowserOnly 运行时的 Node 依赖（npm install 生成，体积大且可重建）
+/browser-runtime/node_modules/
+
 # 网关二进制与 Windows 编辑器备份文件
 *.exe
 *.exe~

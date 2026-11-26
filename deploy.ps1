@@ -88,6 +88,31 @@ if (-not $SkipTrae) {
     Step '2/4' '跳过 Trae（-SkipTrae）'
 }
 
+# ---------- 2b. 准备 BrowserOnly sidecar（有头隐藏 Edge） ----------
+# 仅当运行配置显式 transport=browser 时才需要；默认 http 模式跳过，
+# 避免给不需要 BrowserOnly 的部署引入常驻 Edge 进程。
+$browserEnabled = $false
+$dbCfgPath = Join-Path $root 'doubao2api\config.json'
+if (Test-Path $dbCfgPath) {
+    try {
+        $dbCfg = Get-Content $dbCfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if ($dbCfg.upstream.transport -eq 'browser') { $browserEnabled = $true }
+    } catch { Info "doubao config 解析失败，按 http 处理: $_" }
+}
+if ($browserEnabled) {
+    Step '2b' '准备 BrowserOnly 运行时'
+    $brDir = Join-Path $root 'browser-runtime'
+    if (-not (Test-Path (Join-Path $brDir 'node_modules\playwright-core'))) {
+        throw 'browser-runtime 依赖缺失：请在 browser-runtime 目录执行 npm install'
+    }
+    $edge = 'C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe'
+    if (-not (Test-Path $edge)) { $edge = 'C:\Program Files\Microsoft\Edge\Application\msedge.exe' }
+    if (-not (Test-Path $edge)) { throw '未找到系统 Edge，BrowserOnly 无法启动' }
+    Info 'playwright-core 与系统 Edge 均已就绪'
+} else {
+    Info 'BrowserOnly 未启用（transport=http），跳过运行时准备'
+}
+
 # ---------- 3. 注册计划任务（可选） ----------
 if ($RegisterTasks) {
     Step '3/4' '注册/更新计划任务'
@@ -107,6 +132,12 @@ if ($RegisterTasks) {
             -Argument ('/c "' + (Join-Path $root 'trae\run.cmd') + '"') -WorkingDirectory (Join-Path $root 'trae')
         Register-ScheduledTask -TaskName 'Trae2API' -Action $traeAction -Trigger $trigger -Settings $settings -Force | Out-Null
         Info 'Trae2API 已注册（经 trae\run.cmd 包装）'
+    }
+    if ($browserEnabled) {
+        $brAction = New-ScheduledTaskAction -Execute $sh `
+            -Argument ('/c "' + (Join-Path $root 'run-browser-runtime.cmd') + '"') -WorkingDirectory $root
+        Register-ScheduledTask -TaskName 'BrowserRuntime' -Action $brAction -Trigger $trigger -Settings $settings -Force | Out-Null
+        Info 'BrowserRuntime 已注册（经 run-browser-runtime.cmd 包装）'
     }
 } else {
     Step '3/4' '跳过计划任务（如需开机自启请加 -RegisterTasks）'
@@ -156,6 +187,18 @@ if (-not $SkipTrae -and (Get-ScheduledTask -TaskName 'Trae2API' -ErrorAction Sil
     $hT = Get-Health 8000
     if ($hT -eq '200') { Info 'Trae healthz: 200' }
     else { Info ("Trae healthz: $hT（看 trae\data\server.err.log）") }
+}
+
+if ($browserEnabled) {
+    if (Get-ScheduledTask -TaskName 'BrowserRuntime' -ErrorAction SilentlyContinue) {
+        Restart-Task 'BrowserRuntime' 8909
+        Start-Sleep -Seconds 5
+        $hB = Get-Health 8909
+        if ($hB -eq '200') { Info 'BrowserRuntime healthz: 200' }
+        else { Info ("BrowserRuntime healthz: $hB（看 browser-runtime\sidecar.err.log）") }
+    } else {
+        Info 'BrowserOnly 已启用但未注册 BrowserRuntime 计划任务；请手动运行 run-browser-runtime.cmd'
+    }
 }
 
 Write-Host ''

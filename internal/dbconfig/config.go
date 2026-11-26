@@ -78,6 +78,12 @@ type Config struct {
 		StallTimeoutSeconds int    `json:"stall_timeout_seconds"`
 		UserAgent           string `json:"user_agent"`
 		FlattenHistory      bool   `json:"flatten_history"`
+
+		// Transport 选号链路："http"（默认，纯 HTTP 逆向）或 "browser"（BrowserOnly）。
+		// BrowserOnly 由系统 Edge 页面内 fetch 注入签名，需先启动 browser-runtime sidecar。
+		Transport   string `json:"transport"`
+		BrowserURL  string `json:"browser_url"`  // sidecar 地址，默认 http://127.0.0.1:8909
+		BrowserMode string `json:"browser_mode"` // "headful-hidden"（默认）| "headful"
 	} `json:"upstream"`
 
 	Accounts []Account `json:"accounts"`
@@ -160,6 +166,17 @@ func (c *Config) applyDefaults() error {
 	// 允许首答挂起；取 120s 留出余量，避免客户端无限等。设为负数可显式禁用。
 	if c.Upstream.StallTimeoutSeconds == 0 {
 		c.Upstream.StallTimeoutSeconds = 120
+	}
+	// BrowserOnly：默认仍走纯 HTTP，显式配置 "browser" 才切换；
+	// 这样升级不会意外引入常驻 Edge 进程。
+	if c.Upstream.Transport == "" {
+		c.Upstream.Transport = "http"
+	}
+	if c.Upstream.BrowserURL == "" {
+		c.Upstream.BrowserURL = "http://127.0.0.1:8909"
+	}
+	if c.Upstream.BrowserMode == "" {
+		c.Upstream.BrowserMode = "headful-hidden"
 	}
 	if c.DefaultModel == "" {
 		c.DefaultModel = "doubao"

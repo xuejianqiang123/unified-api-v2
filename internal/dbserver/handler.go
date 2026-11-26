@@ -20,6 +20,7 @@ import (
 	"sync"
 	"time"
 
+	"unified-api-v2/internal/browserbridge"
 	config "unified-api-v2/internal/dbconfig"
 	pool "unified-api-v2/internal/dbpool"
 	doubao "unified-api-v2/internal/doubaoprotocol"
@@ -41,7 +42,9 @@ type Server struct {
 	mux  *http.ServeMux
 	acl  [][]byte
 	http *http.Client
-	accs map[string]config.Account
+	// browser 是 BrowserOnly sidecar 客户端；仅 transport=browser 时使用。
+	browser *browserbridge.Client
+	accs    map[string]config.Account
 
 	mu    sync.Mutex
 	convs map[string]convState
@@ -57,22 +60,26 @@ func New(cfg *config.Config) *Server {
 		accs:  map[string]config.Account{},
 		convs: map[string]convState{},
 		upAt:  time.Now(),
-		// 出站客户端：Timeout=0，不设「整请求总时长」。
-		// http.Client.Timeout 覆盖 连接+等响应头+读 body 全程，会把超过该时长的
-		// SSE 长流从中间掐断（2026-11-21 实测：5m0.012s 处 context deadline
-		// exceeded，只收到 213 字，会话被截断而上游仍在生成）。
-		//   - 首字节：Transport.ResponseHeaderTimeout（header_timeout_seconds）
-		//   - 流中空闲：upstream.MonitorBody（idle_timeout_seconds，有数据即续命）
-		http: &http.Client{
-			Timeout: 0,
-			Transport: &http.Transport{
-				Proxy:                 http.ProxyFromEnvironment,
-				MaxIdleConns:          50,
-				MaxIdleConnsPerHost:   16,
-				IdleConnTimeout:       90 * time.Second,
-				ForceAttemptHTTP2:     true,
-				ResponseHeaderTimeout: time.Duration(cfg.Upstream.HeaderTimeoutSeconds) * time.Second,
-			},
+	}
+	if cfg.Upstream.Transport == "browser" {
+		s.browser = browserbridge.New(cfg.Upstream.BrowserURL)
+		logf("browser-only transport enabled: sidecar=%s", cfg.Upstream.BrowserURL)
+	}
+	// 出站客户端：Timeout=0，不设「整请求总时长」。
+	// http.Client.Timeout 覆盖 连接+等响应头+读 body 全程，会把超过该时长的
+	// SSE 长流从中间掐断（2026-11-21 实测：5m0.012s 处 context deadline
+	// exceeded，只收到 213 字，会话被截断而上游仍在生成）。
+	//   - 首字节：Transport.ResponseHeaderTimeout（header_timeout_seconds）
+	//   - 流中空闲：upstream.MonitorBody（idle_timeout_seconds，有数据即续命）
+	s.http = &http.Client{
+		Timeout: 0,
+		Transport: &http.Transport{
+			Proxy:                 http.ProxyFromEnvironment,
+			MaxIdleConns:          50,
+			MaxIdleConnsPerHost:   16,
+			IdleConnTimeout:       90 * time.Second,
+			ForceAttemptHTTP2:     true,
+			ResponseHeaderTimeout: time.Duration(cfg.Upstream.HeaderTimeoutSeconds) * time.Second,
 		},
 	}
 	for _, a := range cfg.Accounts {
@@ -311,6 +318,12 @@ func (s *Server) chatCompletions(w http.ResponseWriter, r *http.Request) {
 func (s *Server) forward(w http.ResponseWriter, r *http.Request, req *doubao.ChatRequest,
 	body []byte, acct config.Account, convKey string, started time.Time) (int, bool) {
 
+	// BrowserOnly：走系统 Edge 页面内 fetch，签名由字节 JS 注入。
+	// 返回的流与纯 HTTP 路径格式一致（豆包原始 SSE），下游复用同一套解析。
+	if s.browser != nil {
+		return s.forwardBrowser(w, r, req, body, acct, convKey, started)
+	}
+
 	target, err := s.buildURL(acct)
 	if err != nil {
 		logf("build_url_error acct=%s err=%v", acct.Name, err)
@@ -374,6 +387,74 @@ func (s *Server) forward(w http.ResponseWriter, r *http.Request, req *doubao.Cha
 		})
 	}
 	return s.wholeOut(w, r, resp.Body, convKey, req, acct.Name, started)
+}
+
+// forwardBrowser 走 BrowserOnly sidecar：在系统 Edge 页面内 fetch，
+// 由字节 JS 注入 a_bogus/msToken。返回流与纯 HTTP 路径同为豆包原始 SSE，
+// 因此 streamOut/wholeOut/Pump 完全复用。
+func (s *Server) forwardBrowser(w http.ResponseWriter, r *http.Request, req *doubao.ChatRequest,
+	body []byte, acct config.Account, convKey string, started time.Time) (int, bool) {
+
+	// 从网关已构造的请求体里取文本/会话，避免二次拼装与实际发送内容不一致。
+	var gb struct {
+		ClientMeta struct {
+			ConversationID string `json:"conversation_id"`
+		} `json:"client_meta"`
+		Messages []struct {
+			ContentBlock []struct {
+				Content struct {
+					TextBlock struct {
+						Text string `json:"text"`
+					} `json:"text_block"`
+				} `json:"content"`
+			} `json:"content_block"`
+		} `json:"messages"`
+		Option struct {
+			ConversationInitExt struct {
+				ModelItemKey    string `json:"model_item_key"`
+				ReasoningEffort string `json:"reasoning_effort"`
+			} `json:"conversation_init_ext"`
+		} `json:"option"`
+	}
+	if err := json.Unmarshal(body, &gb); err != nil {
+		logf("browser_body_parse_error acct=%s err=%v", acct.Name, err)
+		return 0, true
+	}
+	text := ""
+	if len(gb.Messages) > 0 && len(gb.Messages[0].ContentBlock) > 0 {
+		text = gb.Messages[0].ContentBlock[0].Content.TextBlock.Text
+	}
+	if text == "" {
+		text = req.Messages[len(req.Messages)-1].Text()
+	}
+	convID := gb.ClientMeta.ConversationID
+	if convID == "" {
+		convID = s.getConv(convKey).ConversationID
+	}
+
+	ctx, cancel := context.WithCancel(r.Context())
+	defer cancel()
+	rc, err := s.browser.Chat(ctx, acct.Name, acct.Cookie, text, convID,
+		gb.Option.ConversationInitExt.ModelItemKey, gb.Option.ConversationInitExt.ReasoningEffort,
+		s.cfg.WorkMode.BotID, s.cfg.WorkMode.Enabled)
+	if err != nil {
+		logf("browser_error acct=%s err=%v", acct.Name, err)
+		s.pool.NoteOverload(acct.Name)
+		return 0, true
+	}
+	defer rc.Close()
+
+	// 客户端离开时主动断流；sidecar 侧会在检测不到读取端后结束页面 fetch。
+	br := upstream.MonitorBody(rc, time.Duration(s.cfg.Upstream.IdleTimeoutSeconds)*time.Second, cancel)
+	defer br.Close()
+
+	if req.Stream {
+		return s.streamOut(w, r, br, convKey, acct.Name, req.Model, started, func() {
+			cancel()
+			_ = rc.Close()
+		})
+	}
+	return s.wholeOut(w, r, br, convKey, req, acct.Name, started)
 }
 
 // sink 把 SSE 事件转发到 channel。

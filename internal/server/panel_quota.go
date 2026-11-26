@@ -10,10 +10,11 @@ import (
 
 // quotaFetchTimeout 单个豆包账号额度查询的上游超时。
 //
-// /admin/quota 会真打豆包 commerce 的 quota/summary，跨公网；面板不能被动等它。
-// 取 8s：实测该接口通常 1-3s 返回，8s 足够覆盖抖动；超时的账号如实标记 error，
-// 不阻塞其它账号，也不影响号池页其它列。
-const quotaFetchTimeout = 8 * time.Second
+// BrowserOnly 下额度查询在 Edge 页面内 fetch：热态约 0.2s，冷启动首次要
+// launch Edge + 建 context + 导航豆包页面（实测 >8s）。取 20s 覆盖冷启动，
+// 与 dbserver.quotaBrowserTimeout 一致；否则面板会在 8s 处先掐断，首次查询
+// 即使 sidecar 能完成也被判超时。超时的账号如实标记 error，不阻塞其它账号。
+const quotaFetchTimeout = 20 * time.Second
 
 // panelQuota 采集豆包账号额度，供号池页「积分」列使用。
 //

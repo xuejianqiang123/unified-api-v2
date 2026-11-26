@@ -2,13 +2,21 @@ package dbserver
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 )
+
+// quotaBrowserTimeout 浏览器链路查询额度的超时。
+// 热态页面内 fetch 约 0.2s，但冷启动首次需 launch Edge + 建 context + 导航豆包页面
+// （实测 >8s，chat 侧 pageFor 导航超时给到 60s）。取 20s 覆盖冷启动，超时如实报错，
+// 不阻塞其它账号；面板侧超时同步放宽，否则仍会在 8s 处掐断。
+const quotaBrowserTimeout = 20 * time.Second
 
 // quotaGroup 一个额度窗口（如「活动赠送额度」）。
 type quotaGroup struct {
@@ -30,7 +38,85 @@ type quotaResult struct {
 	Error     string       `json:"error,omitempty"`
 }
 
-// adminQuota 查询账号额度：POST 豆包 commerce 的 quota/summary。
+// quotaSummary parseQuota* 的公共返回：汇总额度 + 错误。
+type quotaSummary struct {
+	Total  float64
+	Used   float64
+	Groups []quotaGroup
+}
+
+func (s quotaSummary) result(account string) quotaResult {
+	out := quotaResult{Account: account, Total: s.Total, Used: s.Used, Groups: s.Groups}
+	out.Remaining = s.Total - s.Used
+	if out.Remaining < 0 {
+		out.Remaining = 0
+	}
+	if s.Total > 0 {
+		out.Percent = float64(int(s.Used/s.Total*1000)) / 10
+	}
+	return out
+}
+
+// parseQuotaBrowserResponse 解析 sidecar /quota 的响应。
+// 关键守卫：sidecar 透传的 error 非空、或 data 为空，都必须当作失败，
+// 绝不返回 Total=0 冒充成功（那正是面板显示"0"的根因）。
+func parseQuotaBrowserResponse(raw []byte) (quotaSummary, string) {
+	var env struct {
+		Status int             `json:"status"`
+		Data   json.RawMessage `json:"data"`
+		Error  string          `json:"error"`
+	}
+	if err := json.Unmarshal(raw, &env); err != nil {
+		return quotaSummary{}, "解析 sidecar 响应失败: " + err.Error()
+	}
+	if env.Error != "" {
+		return quotaSummary{}, env.Error
+	}
+	if env.Status != 0 && env.Status != http.StatusOK {
+		return quotaSummary{}, "上游 HTTP " + strconv.Itoa(env.Status)
+	}
+	if len(env.Data) == 0 || string(env.Data) == "null" {
+		return quotaSummary{}, "上游 data 为空（额度不可用）"
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(env.Data, &payload); err != nil {
+		return quotaSummary{}, "解析上游 data 失败: " + err.Error()
+	}
+	// data 内部也可能自带业务 code（双保险：sidecar 已检查一层，这里再兜底）。
+	if code := numOf(payload["code"]); code != 0 {
+		msg, _ := payload["msg"].(string)
+		return quotaSummary{}, "上游业务码 " + strconv.FormatFloat(code, 'f', -1, 64) + ": " + msg
+	}
+	var out quotaSummary
+	collectQuota(payload, &out)
+	return out, ""
+}
+
+// parseQuotaDirectResponse 解析纯 HTTP 直连豆包 commerce 的原始响应（旧链路）。
+// 与浏览器链路同口径：业务 code 非 0 / data 为空 → error，不返回 0 额度。
+func parseQuotaDirectResponse(raw []byte) (quotaSummary, string) {
+	var payload map[string]any
+	if err := json.Unmarshal(raw, &payload); err != nil {
+		return quotaSummary{}, "解析失败: " + err.Error()
+	}
+	if code := numOf(payload["code"]); code != 0 {
+		msg, _ := payload["msg"].(string)
+		if msg == "" {
+			msg, _ = payload["message"].(string)
+		}
+		return quotaSummary{}, "上游业务码 " + strconv.FormatFloat(code, 'f', -1, 64) + ": " + msg
+	}
+	data, ok := payload["data"].(map[string]any)
+	if !ok {
+		return quotaSummary{}, "上游 data 为空（额度不可用）"
+	}
+	var out quotaSummary
+	collectQuota(data, &out)
+	return out, ""
+}
+
+// adminQuota 查询账号额度：transport=browser 时在浏览器页面内 fetch，
+// 否则保留纯 HTTP 直连（旧链路）。两条链路都检查业务错误码，如实透传。
 func (s *Server) adminQuota(w http.ResponseWriter, r *http.Request) {
 	wantName := r.URL.Query().Get("name")
 
@@ -56,6 +142,23 @@ func (s *Server) adminQuota(w http.ResponseWriter, r *http.Request) {
 		dev = shortHash(cookie)
 	}
 
+	// BrowserOnly：页面内 fetch，字节 JS 注入签名 + 浏览器登录态（根治纯 HTTP 登录过期）。
+	if s.browser != nil {
+		ctx, cancel := context.WithTimeout(r.Context(), quotaBrowserTimeout)
+		defer cancel()
+		raw, err := s.browser.Quota(ctx, name, cookie, dev)
+		if err != nil {
+			writeJSON(w, http.StatusOK, quotaResult{Account: name, Error: "浏览器额度查询失败: " + err.Error()})
+			return
+		}
+		sum, errMsg := parseQuotaBrowserResponse(raw)
+		out := sum.result(name)
+		out.Error = errMsg
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
+
+	// 纯 HTTP 回退（transport=http 或 sidecar 未启用）。
 	u, err := url.Parse("https://www.doubao.com/alice/commerce/sale/subscription/quota/summary/")
 	if err != nil {
 		writeJSON(w, http.StatusOK, quotaResult{Account: name, Error: err.Error()})
@@ -92,28 +195,14 @@ func (s *Server) adminQuota(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	out := quotaResult{Account: name}
-	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil {
-		out.Error = "解析失败: " + err.Error()
-		writeJSON(w, http.StatusOK, out)
-		return
-	}
-	if data, ok := payload["data"].(map[string]any); ok {
-		collectQuota(data, &out)
-	}
-	out.Remaining = out.Total - out.Used
-	if out.Remaining < 0 {
-		out.Remaining = 0
-	}
-	if out.Total > 0 {
-		out.Percent = float64(int(out.Used/out.Total*1000)) / 10
-	}
+	sum, errMsg := parseQuotaDirectResponse(raw)
+	out := sum.result(name)
+	out.Error = errMsg
 	writeJSON(w, http.StatusOK, out)
 }
 
 // collectQuota 递归找出所有 window_limits 并累加。
-func collectQuota(v any, out *quotaResult) {
+func collectQuota(v any, out *quotaSummary) {
 	switch t := v.(type) {
 	case map[string]any:
 		if limits, ok := t["window_limits"].([]any); ok {
