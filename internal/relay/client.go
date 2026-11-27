@@ -132,8 +132,12 @@ func (c *Client) Chat(w http.ResponseWriter, r *http.Request) {
 			c.pool.NoteFail(lease.Fp, FailTransient, "model_map 改写失败: "+err.Error())
 			continue
 		}
-		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost,
-			strings.TrimRight(lease.BaseURL, "/")+"/v1/chat/completions", bytes.NewReader(upBody))
+		upURL, err := chatCompletionsURL(lease.BaseURL)
+		if err != nil {
+			c.pool.NoteFail(lease.Fp, FailTransient, "base_url 非法: "+err.Error())
+			continue
+		}
+		req, err := http.NewRequestWithContext(r.Context(), http.MethodPost, upURL, bytes.NewReader(upBody))
 		if err != nil {
 			c.pool.NoteFail(lease.Fp, FailTransient, err.Error())
 			continue
@@ -165,13 +169,17 @@ func (c *Client) Chat(w http.ResponseWriter, r *http.Request) {
 				}
 				c.pool.NoteSuccess(lease.Fp)
 				for k, vals := range resp.Header {
-					if isHopByHopRelay(k) {
+					if isHopByHopRelay(k) || isBodyDerivedRelay(k) {
 						continue
 					}
 					for _, v := range vals {
 						w.Header().Add(k, v)
 					}
 				}
+				// body 已在内存重组，长度/编码头必须按实际写出内容重新生成：
+				// 上游 Content-Length 可能含 gzip 压缩前后差异或多级反代残留，
+				// 透传会让客户端等待不存在的字节直到超时（2026-11-27 实测）。
+				// 不设 Content-Length，由 net/http 按 w.Write(full) 的实际字节数生成。
 				w.Header().Set("X-Relay-Key", lease.Fp)
 				w.WriteHeader(resp.StatusCode)
 				_, _ = w.Write(full)
@@ -230,8 +238,11 @@ func (c *Client) TestKey(ctx context.Context, fp string, model string) (int, str
 	if err != nil {
 		return http.StatusBadRequest, "model_map 改写失败: " + err.Error()
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		strings.TrimRight(lease.BaseURL, "/")+"/v1/chat/completions", bytes.NewReader(payload))
+	upURL, err := chatCompletionsURL(lease.BaseURL)
+	if err != nil {
+		return http.StatusBadRequest, "base_url 非法: " + err.Error()
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, upURL, bytes.NewReader(payload))
 	if err != nil {
 		return http.StatusBadRequest, err.Error()
 	}
@@ -304,6 +315,17 @@ func isHopByHopRelay(k string) bool {
 	switch http.CanonicalHeaderKey(k) {
 	case "Connection", "Keep-Alive", "Proxy-Authenticate", "Proxy-Authorization",
 		"Te", "Trailer", "Transfer-Encoding", "Upgrade", "Authorization":
+		return true
+	}
+	return false
+}
+
+// isBodyDerivedRelay body 重组时必须丢弃的上游头：
+//   - Content-Length：字节数可能变化（gzip 解压 / 多级反代残留），透传会误导客户端等待
+//   - Content-Encoding：Go http.Client 已自动解压，透传会让客户端二次解压失败
+func isBodyDerivedRelay(k string) bool {
+	switch http.CanonicalHeaderKey(k) {
+	case "Content-Length", "Content-Encoding":
 		return true
 	}
 	return false

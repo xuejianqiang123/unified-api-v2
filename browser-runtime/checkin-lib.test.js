@@ -9,8 +9,9 @@ test('buildCheckinURL 用页面真实参数、每次换 web_tab_id', () => {
   assert.equal(a.origin + a.pathname, 'https://www.doubao.com/alice/ug/campaign/landing/checkin');
   assert.equal(a.searchParams.get('aid'), '497858');
   assert.equal(a.searchParams.get('version_code'), '20800');
-  assert.equal(a.searchParams.get('web_platform'), 'browser');
-  // 浏览器页面实抓值，不再是旧代码硬编码的 2.32.6 / 5.72.66
+  // 签到专用覆盖：对齐 23:48 桌面客户端成功抓包（desktop）；chat/quota 仍用 browser
+  assert.equal(a.searchParams.get('web_platform'), 'desktop');
+  // pc_version 沿用共享模板值，本次成功抓包片段未给出该项，不擅自改
   assert.equal(a.searchParams.get('pc_version'), '3.47.1');
   assert.notEqual(a.searchParams.get('web_tab_id'), b.searchParams.get('web_tab_id'));
   // 签名参数不在这里拼——由页面内字节 JS 注入

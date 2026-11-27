@@ -67,6 +67,31 @@ func (h *Handler) panelRelayEndpointAdd(w http.ResponseWriter, r *http.Request) 
 	panelJSON(w, st, map[string]any{"ok": err == nil, "err": errText(err), "endpoints": h.cfg.Relay.Pool().Status()})
 }
 
+// panelRelayEndpointUpdate 编辑站点：改名 / base_url / 模型映射，保留该站点全部 key。
+func (h *Handler) panelRelayEndpointUpdate(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.Relay == nil {
+		h.relayNotWired(w)
+		return
+	}
+	var body struct {
+		Name     string            `json:"name"`
+		NewName  string            `json:"new_name"`
+		BaseURL  string            `json:"base_url"`
+		ModelMap map[string]string `json:"model_map"`
+	}
+	if err := decodePanelBody(r, &body); err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_json", "参数错误: "+err.Error())
+		return
+	}
+	err := h.cfg.Relay.Pool().UpdateEndpoint(body.Name, body.NewName, body.BaseURL, body.ModelMap)
+	st := http.StatusOK
+	if err != nil {
+		st = http.StatusBadRequest
+	}
+	h.relayAudit("relay.endpoint.update", body.Name+"->"+body.NewName, st)
+	panelJSON(w, st, map[string]any{"ok": err == nil, "err": errText(err), "endpoints": h.cfg.Relay.Pool().Status()})
+}
+
 // panelRelayEndpointRemove 删除站点（含其全部 key）。
 func (h *Handler) panelRelayEndpointRemove(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.Relay == nil {

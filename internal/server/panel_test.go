@@ -4,10 +4,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"unified-api-v2/internal/pool"
+	"unified-api-v2/internal/relay"
 )
 
 func panelFakeDoubao() http.HandlerFunc {
@@ -312,5 +315,32 @@ func TestProviderStatusSplitsPublicAndOwn(t *testing.T) {
 		if c.m["aliases"] != 3 {
 			t.Errorf("%s aliases=%v want 3", c.name, c.m["aliases"])
 		}
+	}
+}
+
+// 中转站号池可管理但分发未启用时，Provider 与路由表仍需要 relay 行，
+// 并用 enabled 字段让前端显示「未启用分发」而不是「未启用」。
+func TestProviderStatusRelayEnabledFlag(t *testing.T) {
+	rp, err := relay.New(relay.Options{
+		StateFile: filepath.Join(t.TempDir(), "relay.json"), CooldownBase: time.Minute, MaxAttempts: 2,
+		Seed: []relay.EndpointSeed{{Name: "a", BaseURL: "https://x.example/v1", Keys: []relay.KeySeed{{Key: "sk-test"}}}},
+	})
+	if err != nil {
+		t.Fatalf("relay.New: %v", err)
+	}
+	h := NewHandler(Config{
+		Pool: pool.New(""), Relay: relay.NewClient(rp), RelayEnabled: false,
+		Aliases: map[string]UnifiedAlias{"relay-only": {Provider: "relay", Model: "m"}},
+	})
+	st := h.providerStatus()
+	r, ok := st["relay"].(map[string]any)
+	if !ok {
+		t.Fatalf("缺少 relay 状态行: %#v", st)
+	}
+	if r["enabled"] != false {
+		t.Fatalf("relay.enabled=%v，期望 false（未启用分发也要显示）", r["enabled"])
+	}
+	if r["healthy"] != 1 || r["total"] != 1 {
+		t.Fatalf("relay 健康数 %v/%v，期望 1/1", r["healthy"], r["total"])
 	}
 }

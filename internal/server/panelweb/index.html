@@ -267,10 +267,16 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
               <a onclick="closeDD();importCodeArts(null)">从本机 IDE 导入</a>
             </div>
           </span>
+          <span class="dd" id="dd-rl">
+            <button class="ghost" onclick="toggleDD('dd-rl')">中转站 ▾</button>
+            <div class="dd-menu">
+              <a onclick="closeDD();goView('relay')">管理站点与 key</a>
+            </div>
+          </span>
           <button class="ghost" id="acc-mode-btn" onclick="cycleMode(this)">选号：—</button>
         </span></div>
         <div class="panel-b" style="padding:0"><div class="scroll"><table id="acc-all"></table></div>
-          <div class="hint" style="padding:0 16px 10px;margin:0">拖拽限同一 Provider 内，即存顺序；停用只影响选号，不动凭证。请求列最近 500 条落盘保存，重启不清零；豆包积分列为额度（hover 看口径）。</div>
+          <div class="hint" style="padding:0 16px 10px;margin:0">拖拽限同一 Provider 内，即存顺序；停用只影响选号，不动凭证。请求列最近 500 条落盘保存，重启不清零；豆包积分列为额度（hover 看口径）。relay 行只读：站点与 key 在「中转站」页管理，成功/失败取 relay.json 累计值。</div>
         </div></div>
     </section>
 
@@ -488,7 +494,10 @@ async function copyText(btn){
 }
 
 /* ---------- 实时使用 / 请求日志：公共格式化 ---------- */
-function fmtTime(iso){if(!iso)return '—';const d=new Date(iso);if(isNaN(d.getTime()))return String(iso);
+function fmtTime(iso){if(!iso)return '—';const s=String(iso);
+  // Go 的 time.Time 零值序列化为 0001-01-01T00:00:00Z，显示成「01-01 08:00:00」会被误读为真实活动时间。
+  if(s.startsWith('0001-')||s.startsWith('1970-01-01T00:00:00'))return '—';
+  const d=new Date(iso);if(isNaN(d.getTime()))return String(iso);
   const p=n=>String(n).padStart(2,'0');
   return p(d.getMonth()+1)+'-'+p(d.getDate())+' '+p(d.getHours())+':'+p(d.getMinutes())+':'+p(d.getSeconds());}
 // fmtTS 接受秒或毫秒时间戳：豆包签到结果的 ts 是 Unix 秒（后端 time.Now().Unix()）。
@@ -558,13 +567,19 @@ async function loadOverview(){
         +'「选号：'+(mode==='priority'?'优先级':'加权随机')+'」的切换与账号级优先级都在「账号」页。';
     }
     // 路由顺序与 Provider 明细合并为一张表：原「路由优先级」+「Provider 状态」两块重复展示同一批 Provider。
-    const po=d.provider_order||{},order=po.order||['doubao','workbuddy','trae'];
-    const p=d.providers||{},infl=act.in_flight||{};
+    const po=d.provider_order||{},p=d.providers||{},infl=act.in_flight||{};
+    // relay 号池即使分发未启用也能管理，仍要显示一行并标注「未启用分发」，
+    // 否则用户在表中看不到中转站，误以为没接进来。
+    const order=(po.order||['doubao','workbuddy','trae']).slice();
+    if(p.relay&&!order.includes('relay'))order.push('relay');
     const rows=order.map((n,i)=>{
       const x=p[n]||{};
       const healthy=Number(x.healthy||0), total=Number(x.total||0);
       // workbuddy 是本地池，接线即在线；外部 provider 以健康数为准（total>0 但 healthy=0 = 全部不可用）。
       const online=n==='workbuddy'?true:healthy>0;
+      const relayOff=n==='relay'&&x.enabled===false;
+      const statusCell=relayOff?badge('未启用分发','warn')
+        :badge(online?'在线':(total>0?'异常':'未启用'),online?'ok':'bad');
       // Provider 行可拖拽：顺序决定自动路由先试哪一侧，用户要求直接在这里排。
       return '<tr class="prow" draggable="true" data-provider="'+esc(n)+'" style="cursor:move"'+
         ' ondragstart="onProvDragStart(event)" ondragover="onProvDragOver(event)"'+
@@ -572,7 +587,7 @@ async function loadOverview(){
         '<td class="tbl-num mono">'+(i+1)+'</td><td>'+tag(n)+'</td>'+
         '<td>'+badge(String(healthy),'ok')+' <span class="small muted">/ '+esc(total)+'</span></td>'+
         '<td class="tbl-num">'+esc(infl[n]??0)+'</td>'+
-        '<td>'+badge(online?'在线':(total>0?'异常':'未启用'),online?'ok':'bad')+'</td></tr>';
+        '<td>'+statusCell+'</td></tr>';
     }).join('')+
       '<tr><td colspan="5" class="small muted" style="padding:6px 12px">顺序来源：'+
       esc(po.source==='override'?'已保存的运行时偏好':'来自别名配置')+'</td></tr>';
@@ -645,6 +660,7 @@ function renderRelayEndpoints(endpoints){
     const mm=Object.keys(ep.model_map||{}).map(k=>esc(k)+'→'+esc(ep.model_map[k])).join(', ')||'（无映射，别名同名直传）';
     h+='<div class="panel" style="margin-bottom:12px"><div class="panel-h"><span>'+tag('relay')+' <b>'+esc(ep.name)+'</b> <span class="small muted">'+esc(ep.base_url)+'</span></span>'
       +'<span class="row" style="gap:6px"><button class="ghost" onclick="openRelayKey('+ei+')">+ key</button>'
+      +'<button class="ghost" onclick="openRelayEndpoint('+ei+')">编辑</button>'
       +'<button class="ghost" onclick="removeRelayEndpoint('+ei+')">删站点</button></span></div>'
       +'<div class="panel-b" style="padding:8px 16px"><div class="hint" style="margin:0 0 8px">模型映射：'+mm+'</div>'
       +'<div class="scroll"><table><tr><th>#</th><th>Key</th><th>名称</th><th>优先级</th><th>状态</th><th>成功/失败</th><th>最近使用</th><th>操作</th></tr>';
@@ -670,14 +686,22 @@ function renderRelayEndpoints(endpoints){
   });
   return h+'</div>';
 }
-function openRelayEndpoint(){
-  openDlg('添加中转站站点',
-    '<div class="hint" style="margin:0 0 10px">填写 OpenAI 兼容中转站的 Base URL（到 <code>/v1</code> 之前或含 <code>/v1</code> 均可），例如 <code>https://api.example.com/v1</code>。站点内可继续添加多把 key。</div>'
-    +'<div class="row" style="margin-bottom:8px"><label style="width:80px">名称</label><input id="rl-ep-name" class="grow" placeholder="relay-A"></div>'
-    +'<div class="row" style="margin-bottom:8px"><label style="width:80px">Base URL</label><input id="rl-ep-url" class="grow" placeholder="https://api.example.com/v1"></div>'
-    +'<div class="row" style="margin-bottom:8px"><label style="width:80px">模型映射</label><input id="rl-ep-map" class="grow" placeholder="别名=上游名, 别名2=上游名2"></div>'
-    +'<div class="hint">模型映射可留空（别名同名直传）。格式：<code>deepseek-v4-flash=deepseek-chat</code>，多个用逗号分隔。上游模型名与网关别名不一致时才填。</div>',
-    '<button class="ghost" onclick="closeDlg()">取消</button><button onclick="submitRelayEndpoint(this)">添加站点</button>');
+let relayEditingEndpoint=null; // null=新增，否则为 relayData.endpoints 下标
+function relayMapText(ep){
+  return Object.keys((ep&&ep.model_map)||{}).map(k=>k+'='+ep.model_map[k]).join(', ');
+}
+function openRelayEndpoint(ei){
+  const ep=(ei===undefined||ei===null)?null:((relayData&&relayData.endpoints||[])[ei]||null);
+  relayEditingEndpoint=ep?ei:null;
+  const title=ep?('编辑中转站站点 · '+ep.name):'添加中转站站点';
+  const btnText=ep?'保存修改':'添加站点';
+  openDlg(title,
+    '<div class="hint" style="margin:0 0 10px">填写 OpenAI 兼容中转站的 Base URL。含不含 <code>/v1</code> 均可，网关会自动归一（不会拼出 <code>/v1/v1</code>），例如 <code>https://api.example.com/v1</code>。站点内可继续添加多把 key。</div>'
+    +'<div class="row" style="margin-bottom:8px"><label style="width:80px">名称</label><input id="rl-ep-name" class="grow" placeholder="relay-A" value="'+esc(ep?ep.name:'')+'"></div>'
+    +'<div class="row" style="margin-bottom:8px"><label style="width:80px">Base URL</label><input id="rl-ep-url" class="grow" placeholder="https://api.example.com/v1" value="'+esc(ep?ep.base_url:'')+'"></div>'
+    +'<div class="row" style="margin-bottom:8px"><label style="width:80px">模型映射</label><input id="rl-ep-map" class="grow" placeholder="别名=上游名, 别名2=上游名2" value="'+esc(relayMapText(ep))+'"></div>'
+    +'<div class="hint">模型映射可留空（别名同名直传）。格式：<code>deepseek-v4-flash=deepseek-chat</code>，多个用逗号分隔。上游模型名与网关别名不一致时才填。改名会保留该站点全部 key 与统计。</div>',
+    '<button class="ghost" onclick="closeDlg()">取消</button><button onclick="submitRelayEndpoint(this)">'+btnText+'</button>');
 }
 async function submitRelayEndpoint(btn){
   const name=document.getElementById('rl-ep-name').value.trim();
@@ -685,11 +709,15 @@ async function submitRelayEndpoint(btn){
   const mapRaw=document.getElementById('rl-ep-map').value.trim();
   const model_map={};
   if(mapRaw){mapRaw.split(',').forEach(p=>{const i=p.indexOf('=');if(i>0){model_map[p.slice(0,i).trim()]=p.slice(i+1).trim();}});}
+  const editing=relayEditingEndpoint;
+  const oldName=editing===null?'':((relayData&&relayData.endpoints||[])[editing]||{}).name;
+  const path=editing===null?'/relay/endpoint/add':'/relay/endpoint/update';
+  const payload=editing===null?{name,base_url,model_map}:{name:oldName,new_name:name,base_url,model_map};
   btn.disabled=true;
   try{
-    const r=await post('/relay/endpoint/add',{name,base_url,model_map});
-    if(!r.ok)throw new Error(r.err||'添加失败');
-    closeDlg();toast('站点已添加');loadRelay();
+    const r=await post(path,payload);
+    if(!r.ok)throw new Error(r.err||(editing===null?'添加失败':'保存失败'));
+    closeDlg();relayEditingEndpoint=null;toast(editing===null?'站点已添加':'站点已更新');loadRelay();
   }catch(e){toast(e.message,true);btn.disabled=false;}
 }
 function removeRelayEndpoint(ei){
@@ -748,7 +776,7 @@ async function testRelayKey(fp,btn){
 //        + /activity（实时状态、窗口统计、最近活动）；豆包额度由 refreshQuota() 异步回填。
 async function loadAccounts(){
   try{
-    const [d,p,act,tr,lm,ca]=await Promise.all([
+    const [d,p,act,tr,lm,ca,rl]=await Promise.all([
       api('/accounts'),
       api('/pool').catch(()=>({})),
       api('/activity').catch(()=>({})),
@@ -758,6 +786,8 @@ async function loadAccounts(){
       api('/loomy/accounts').catch(()=>({})),
       // CodeArts：额度要现查上游（4s 超时），失败不拖住整页。
       api('/codearts/accounts').catch(()=>({})),
+      // 中转站 key 也是"账号"：只读展示，管理仍在中转站页。
+      api('/relay/status').catch(()=>({})),
     ]);
     // 运行数据按 provider|account 索引（activity.account 与 acctLabel 口径一致）。
     const run={};
@@ -846,6 +876,20 @@ async function loadAccounts(){
         cool:0,cf:null,run:{},
         trae:{checkin:!!a.checked_in,enabled:enabled,valid:valid}});
     });
+    // 中转站 key：每把 key 一行，站点名 + 脱敏 key；额度由中转站自管，
+    // 网关侧没有请求统计，成功/失败取 relay.json 里的 key 计数。
+    ((rl.endpoints)||[]).forEach(ep=>{
+      ((ep.keys)||[]).forEach(k=>{
+        rows.push({provider:'relay',id:k.fingerprint,
+          label:(ep.name||'—')+' / '+(k.masked||'—'),
+          tip:'站点 '+(ep.name||'')+' · '+(ep.base_url||'')+' · 指纹 '+(k.fingerprint||''),
+          priority:Number(k.priority)||0, disabled:!!k.disabled, cooling:!!k.cooling,
+          credit:'<span class="small muted" title="额度由中转站自管">—</span>',
+          cool:Number(k.cool_remaining_sec)||0, cf:Number(k.consec_fails)||0,
+          run:{requests:0,ok:Number(k.success_count)||0,fail:Number(k.err_total)||0,last_at:k.last_used},
+          relay:true});
+      });
+    });
 
     document.getElementById('acc-all').innerHTML=
       '<tr><th>拖拽</th><th>Provider</th><th>账号</th><th class="tbl-num">优先级</th><th class="tbl-num">积分</th>'+
@@ -853,13 +897,14 @@ async function loadAccounts(){
       '<th class="tbl-num">成功</th><th class="tbl-num">失败</th><th class="tbl-num">连续失败</th>'+
       '<th class="tbl-num">平均耗时</th><th>最近活动</th><th>操作</th></tr>'+
       (rows.length?rows.map(r=>{
-        const isTrae=r.provider==='trae';
+        const isTrae=r.provider==='trae',isRelay=r.provider==='relay';
         const st=isTrae
           ? (r.trae.valid===false?badge('凭证失效','bad'):(r.trae.enabled?badge('健康','ok'):badge('已停用','bad')))
           : (r.disabled?badge('已停用','bad'):(r.cooling?badge('冷却中','warn'):badge('健康','ok')));
         const qattr=r.provider==='doubao'?' data-qprov="doubao" data-qacc="'+esc(r.id||'')+'"':'';
-        const trOpen='<tr'+dragRow(r.provider,r.id)+'>';
-        const dragCell='<td><span class="drag-handle">⠿</span></td>';
+        // relay key 的排序与启停在中转站页管理，账号页只展示，不提供拖拽/通用开关。
+        const trOpen=isRelay?'<tr>':('<tr'+dragRow(r.provider,r.id)+'>');
+        const dragCell=isRelay?'<td class="small muted">—</td>':'<td><span class="drag-handle">⠿</span></td>';
         const toggleBtn='<button class="ghost" onclick="toggleAcc(\''+r.provider+'\',\''+esc(r.id||'')+'\',this)">'+(r.disabled?'启用':'停用')+'</button>';
         // 删除能力不对称：Trae 与豆包有后端删除端点，WorkBuddy 目前只能停用。
         // 删除能力：豆包与 Loomy 有后端删除端点；WorkBuddy 只能停用。
@@ -873,11 +918,13 @@ async function loadAccounts(){
           ? ' <button class="ghost" onclick="checkinCodeArts(this)" title="CodeArts 每日签到（与网关定时任务同源）">签到</button>'+
             ' <button class="ghost" onclick="importCodeArts(this)" title="从本机码道 IDE 重新读取凭据（接管模式下会拒绝更旧的凭据）">导入</button>'
           : '';
-        const ops=isTrae
-          ? '<button class="ghost" onclick="toggleTraeAcc(\''+esc(r.id||'')+'\','+(r.trae.enabled?1:0)+',this)">'+(r.trae.enabled?'停用':'启用')+'</button> '+
-            '<button class="ghost" onclick="checkinTrae(\''+esc(r.id||'')+'\',this)">签到</button> '+
-            '<button class="ghost" onclick="removeTraeAcc(\''+esc(r.id||'')+'\',this)">删除</button>'
-          : toggleBtn+delBtn+caImport;
+        const ops=isRelay
+          ? '<button class="ghost" onclick="goView(\'relay\')" title="站点与 key 在中转站页管理">中转站</button>'
+          : (isTrae
+            ? '<button class="ghost" onclick="toggleTraeAcc(\''+esc(r.id||'')+'\','+(r.trae.enabled?1:0)+',this)">'+(r.trae.enabled?'停用':'启用')+'</button> '+
+              '<button class="ghost" onclick="checkinTrae(\''+esc(r.id||'')+'\',this)">签到</button> '+
+              '<button class="ghost" onclick="removeTraeAcc(\''+esc(r.id||'')+'\',this)">删除</button>'
+            : toggleBtn+delBtn+caImport);
         const lastCell=isTrae
           ? '<span class="small '+(r.trae.checkin?'muted':'muted')+'">签到 '+(r.trae.checkin?'已签':'未签')+'</span>'
           : esc(fmtTime(r.run.last_at));
@@ -890,8 +937,8 @@ async function loadAccounts(){
           '<td class="tbl-num"'+qattr+'>'+r.credit+'</td>'+
           '<td>'+st+'</td>'+
           '<td class="tbl-num">'+(r.cool?esc(r.cool)+'s':'—')+'</td>'+
-          numCell(r.run.in_flight?'<span class="pill ok">'+esc(r.run.in_flight)+'</span>':'0')+
-          numCell(esc(r.run.requests||0))+
+          numCell(isRelay?'—':(r.run.in_flight?'<span class="pill ok">'+esc(r.run.in_flight)+'</span>':'0'))+
+          numCell(isRelay?'—':esc(r.run.requests||0))+
           numCell(esc(r.run.ok||0))+
           numCell(esc(r.run.fail||0))+
           '<td class="tbl-num">'+(r.cf?esc(r.cf):'—')+'</td>'+
@@ -1098,7 +1145,9 @@ async function checkinCodeArts(btn){
   try{
     const r=await post('/codearts/checkin',{});
     if(r&&r.ok){
-      toast('签到成功'+(r.credit?('：+' + r.credit + ' 积分'):'')+(r.message?('（'+r.message+'）'):''));
+      // 守卫拦截的重复请求 kind=already-claimed：不能误报「签到成功 +N 积分」。
+      if(r.kind==='already-claimed')toast('今天已签到，未重复请求上游'+(r.message?('（'+r.message+'）'):''));
+      else toast('签到成功'+(r.credit?('：+' + r.credit + ' 积分'):'')+(r.message?('（'+r.message+'）'):''));
       loadAccounts();
     }else{
       toast((r&&(r.message||r.err))||'签到失败',true);
@@ -1369,6 +1418,19 @@ async function loadLogs(){
   }catch(e){toast(e.message,true);}
 }
 
+// checkinHasWorkBuddy 判定落盘批次里是否真的有 workbuddy 账号结果。
+// 纯 CodeArts 单签也写进 data/checkin.json，不能把它画成「workbuddy 全部账号」。
+// 兼容历史数据：新记录带 provider 字段，旧记录只有 uid（codearts: 前缀可识别）。
+function checkinHasWorkBuddy(results){
+  const arr=results||[];
+  if(!arr.length)return true;
+  return arr.some(x=>{
+    const pv=x&&x.provider;
+    if(pv)return pv!=='codearts';
+    return !String((x&&x.uid)||'').startsWith('codearts:');
+  });
+}
+
 // 任务页：签到状态 + 签到历史 + WorkBuddy 专属任务。
 // 原「豆包专属任务」整块只有签到一个动作，与签到块重复，已合并为同一组按钮。
 async function loadTasks(){
@@ -1399,10 +1461,13 @@ async function loadTasks(){
       const st=r.started_at?new Date(r.started_at):null,en=r.finished_at?new Date(r.finished_at):null;
       const okAt=st&&!isNaN(st);
       const dur=(st&&en&&!isNaN(st)&&!isNaN(en))?fmtDur(en-st):'—';
-      rows.push({at:okAt?st.getTime():0,provider:'workbuddy',target:'全部账号',
-        result:'<span class="small">成功 '+esc(r.ok??0)+' · 已签 '+esc(r.already??0)+
-               ' · 失败 '+esc(r.fail??0)+' · 跳过 '+esc(r.skipped??0)+'</span>',
-        detail:'—',dur:dur});
+      // 纯 codearts 批次不冒充 WB 批次；下方仍会为其中的 codearts 结果单独出一行。
+      if(checkinHasWorkBuddy(r.results)){
+        rows.push({at:okAt?st.getTime():0,provider:'workbuddy',target:'全部账号',
+          result:'<span class="small">成功 '+esc(r.ok??0)+' · 已签 '+esc(r.already??0)+
+                 ' · 失败 '+esc(r.fail??0)+' · 跳过 '+esc(r.skipped??0)+'</span>',
+          detail:'—',dur:dur});
+      }
       // 额外 provider（CodeArts）与 workbuddy 共用同一份落盘，但用户要看自己那一行，
       // 否则「签到成功」只能从聚合计数里猜。
       ((r.results)||[]).forEach(x=>{

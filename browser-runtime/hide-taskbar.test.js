@@ -9,7 +9,7 @@ const path = require('path');
 const src = fs.readFileSync(path.join(__dirname, 'engine.js'), 'utf8');
 
 test('goto 之后必须补一次任务栏隐藏（新窗口在导航期间才创建）', () => {
-  const gotoLine = src.indexOf("await page.goto('https://www.doubao.com/chat/'");
+  const gotoLine = src.indexOf('await page.goto(pageURL,');
   assert.ok(gotoLine > 0, '找不到 page.goto');
   const afterGoto = src.slice(gotoLine, gotoLine + 400);
   assert.match(afterGoto, /hideTaskbar\(/, 'goto 之后没有补隐藏，任务栏图标会漏网');

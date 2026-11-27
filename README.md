@@ -119,7 +119,7 @@ openssl rand -hex 24
 | 豆包 | `providers.doubao` | `enabled`、`config`、`accounts` |
 | TRAE | `providers.trae` | `enabled`、`base_url`、`api_key`（对应 `trae2api` 的 `RELAY_API_KEYS`，留空 = 本机免鉴权） |
 | CodeArts | `providers.codearts` | `enabled`、`accounts`、`takeover` |
-| 中转站 | `providers.relay` | `enabled`、`state_file`、`key_cooldown`、`max_cooldown`、`endpoints`（含 `base_url` / `model_map` / `keys`）。详见[中转站接入设计](docs/中转站接入设计.md) |
+| 中转站 | `providers.relay` | `enabled`、`state_file`、`key_cooldown`、`max_cooldown`、`endpoints`（含 `base_url` / `model_map` / `keys`）。`base_url` 填到 `/v1` 或不带 `/v1` 均可，网关自动归一到 `/v1/chat/completions`；面板可增删改站点与 key。详见[中转站接入设计](docs/中转站接入设计.md) |
 
 ### 2.5 别名与路由
 

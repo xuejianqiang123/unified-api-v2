@@ -447,6 +447,40 @@ func (p *Pool) AddEndpoint(name, baseURL string, modelMap map[string]string) err
 	return p.saveLocked()
 }
 
+// UpdateEndpoint 编辑站点（改名 / base_url / 模型映射），保留该站点全部 key 及其运行态。
+func (p *Pool) UpdateEndpoint(name, newName, baseURL string, modelMap map[string]string) error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	newName = strings.TrimSpace(newName)
+	if newName == "" {
+		newName = name
+	}
+	e := EndpointState{
+		Name: newName,
+		BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		ModelMap: modelMap,
+	}
+	if err := validateEndpoint(e); err != nil {
+		return err
+	}
+	for i := range p.state.Endpoints {
+		if p.state.Endpoints[i].Name != name {
+			continue
+		}
+		if newName != name {
+			for _, other := range p.state.Endpoints {
+				if other.Name == newName {
+					return fmt.Errorf("站点 %q 已存在", newName)
+				}
+			}
+		}
+		e.Keys = p.state.Endpoints[i].Keys // 改名只换站点字段，key 与冷却/统计原样跟随
+		p.state.Endpoints[i] = e
+		return p.saveLocked()
+	}
+	return fmt.Errorf("站点 %q 不存在", name)
+}
+
 // RemoveEndpoint 删除站点（含其全部 key）。
 func (p *Pool) RemoveEndpoint(name string) error {
 	p.mu.Lock()

@@ -16,6 +16,13 @@ const { execFileSync, execFile } = require('child_process');
 
 const HIDE_SCRIPT = path.join(__dirname, 'hide-taskbar.ps1');
 
+// 页面选择决定签名参数是否完整（2026-11-27 CDP 实抓对照）：
+// 同一签到请求在 /chat/ 页内 fetch 时，字节 JS 注入 a_bogus 但不注入 msToken；
+// 在 /pc/agent-explore 页内 fetch 时两者都注入（msToken 为动态值，与成功抓包一致）。
+// 因此签到必须有独立活动页 context，chat/quota 继续用 chat 页。
+const CHAT_PAGE_URL = 'https://www.doubao.com/chat/';
+const CHECKIN_PAGE_URL = 'https://www.doubao.com/pc/agent-explore?enter_method=fixed_entry';
+
 // 有头 Edge 的窗口仍会产生任务栏按钮（--window-position 只是把窗口移出屏幕）。
 // 用 Win32 把窗口改为 WS_EX_TOOLWINDOW 并清掉 WS_EX_APPWINDOW，任务栏按钮即消失；
 // 窗口仍保持"可见"，不改页面 visibilityState，页面内 fetch 行为不变。
@@ -123,11 +130,14 @@ class Engine {
     this.pages.clear();
   }
 
-  // 获取/创建账号专属 page（BrowserContext 隔离 Cookie）。
-  async pageFor(key, cookie) {
-    let slot = this.pages.get(key);
+  // 获取/创建账号+页面专属 page（BrowserContext 隔离 Cookie）。
+  // pageURL 进入缓存键：签到的活动页与 chat 页不能共用 context，
+  // 否则页面运行时不同，msToken 注入行为也不同。
+  async pageFor(key, cookie, pageURL = CHAT_PAGE_URL) {
+    const slotKey = key + '|' + pageURL;
+    let slot = this.pages.get(slotKey);
     if (slot && slot.cookie === cookie) return slot;
-    if (slot) { await slot.context.close().catch(() => {}); this.pages.delete(key); }
+    if (slot) { await slot.context.close().catch(() => {}); this.pages.delete(slotKey); }
     if (this.pages.size >= this.maxPages) {
       const oldest = this.pages.keys().next().value;
       const old = this.pages.get(oldest);
@@ -143,12 +153,12 @@ class Engine {
     }).filter(Boolean);
     await context.addCookies(cookies); // 先注入再导航
     const page = await context.newPage();
-    await page.goto('https://www.doubao.com/chat/', { waitUntil: 'domcontentloaded', timeout: 60000 });
+    await page.goto(pageURL, { waitUntil: 'domcontentloaded', timeout: 60000 });
     // goto 期间可能才真正创建顶层窗口——这里必须再隐藏一次（之前只在 newContext 后隐藏导致漏网）。
     hideTaskbar(this.edgePid || findEdgePid());
     await page.waitForTimeout(3500); // 等字节 JS 完成 fetch hook
-    slot = { context, page, cookie };
-    this.pages.set(key, slot);
+    slot = { context, page, cookie, pageURL };
+    this.pages.set(slotKey, slot);
     return slot;
   }
 
@@ -183,14 +193,14 @@ class Engine {
     });
   }
 
-  // fetchCheckin 在账号专属页面内 POST 签到接口。
-  // 浏览器上下文携带登录态，字节 JS 自动注入 a_bogus / 动态 msToken /
-  // web_id / tea_uuid —— 这正是纯 Go 拼参数链路缺失、导致 710010702 的东西。
+  // fetchCheckin 在账号专属**活动页**内 POST 签到接口。
+  // 实测（2026-11-27 CDP 抓包）：chat 页只注入 a_bogus，不注入 msToken；
+  // agent-explore 活动页同时注入 a_bogus 与动态 msToken。签到必须用后者。
   // 与 fetchChat / fetchQuota 共用 serialize 队列，避免同账号并发触发风控。
   async fetchCheckin(key, cookie, url, body) {
     return this.serialize(async () => {
       await this.start();
-      const slot = await this.pageFor(key, cookie);
+      const slot = await this.pageFor(key, cookie, CHECKIN_PAGE_URL);
       return await slot.page.evaluate(async ({ u, b }) => {
         try {
           const resp = await fetch(u, {
@@ -269,4 +279,4 @@ class Engine {
   }
 }
 
-module.exports = { Engine, edgePath };
+module.exports = { Engine, edgePath, CHAT_PAGE_URL, CHECKIN_PAGE_URL };

@@ -616,6 +616,8 @@ func (h *Handler) providerStatus() map[string]any {
 		}
 		item := map[string]any{
 			"aliases": rs.public + rs.own, "aliases_public": rs.public, "aliases_own": rs.own,
+			// 号池可管理但分发未启用时也要在面板显示这一行，并标明状态。
+			"enabled": h.cfg.RelayEnabled,
 		}
 		healthy, total := h.cfg.Relay.Pool().Health()
 		item["healthy"], item["total"] = healthy, total

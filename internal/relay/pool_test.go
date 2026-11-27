@@ -170,6 +170,52 @@ func TestDuplicateKeyRejected(t *testing.T) {
 	}
 }
 
+// 站点编辑：改名后 key 必须归属新站点，base_url/model_map 更新且落盘。
+func TestUpdateEndpoint(t *testing.T) {
+	stateFile := t.TempDir() + "/r.json"
+	p, err := New(Options{
+		StateFile: stateFile, CooldownBase: time.Minute, MaxAttempts: 8,
+		Seed: []EndpointSeed{{Name: "A", BaseURL: "https://x.example/v1", Keys: []KeySeed{{Key: "sk-1"}}}},
+	})
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	if _, err := p.AddKey("A", "sk-2", "k2", 0); err != nil {
+		t.Fatalf("AddKey: %v", err)
+	}
+	if err := p.UpdateEndpoint("A", "B", "https://y.example/v1/", map[string]string{"alias": "upstream"}); err != nil {
+		t.Fatalf("UpdateEndpoint: %v", err)
+	}
+	st := p.Status()
+	if len(st) != 1 || st[0]["name"] != "B" || st[0]["base_url"] != "https://y.example/v1" {
+		t.Fatalf("更新后状态异常: %+v", st)
+	}
+	if st[0]["model_map"].(map[string]string)["alias"] != "upstream" {
+		t.Fatalf("model_map 未更新: %+v", st[0]["model_map"])
+	}
+	keys := st[0]["keys"].([]map[string]any)
+	if len(keys) != 2 {
+		t.Fatalf("改名后 key 数应为 2，实际 %d", len(keys))
+	}
+	// 从磁盘重新加载，确认编辑已持久化。
+	p2, err := New(Options{StateFile: stateFile, CooldownBase: time.Minute, MaxAttempts: 8})
+	if err != nil {
+		t.Fatalf("重新加载 state: %v", err)
+	}
+	if got := p2.Status(); len(got) != 1 || got[0]["name"] != "B" || len(got[0]["keys"].([]map[string]any)) != 2 {
+		t.Fatalf("编辑未落盘: %+v", got)
+	}
+	if err := p2.AddEndpoint("C", "https://z.example/v1", nil); err != nil {
+		t.Fatalf("AddEndpoint C: %v", err)
+	}
+	if err := p2.UpdateEndpoint("B", "C", "https://y.example/v1", nil); err == nil {
+		t.Fatal("改名为已存在站点应报错")
+	}
+	if err := p2.UpdateEndpoint("B", "D", "not-a-url", nil); err == nil {
+		t.Fatal("非法 base_url 应报错")
+	}
+}
+
 func TestInvalidBaseURLRejected(t *testing.T) {
 	_, err := New(Options{
 		StateFile: testOpts(t).StateFile, MaxAttempts: 8,

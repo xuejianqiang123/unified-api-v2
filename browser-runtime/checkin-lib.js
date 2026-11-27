@@ -10,13 +10,28 @@ const { QUERY_TEMPLATE } = require('./build-request');
 const CHECKIN_PATH = 'https://www.doubao.com/alice/ug/campaign/landing/checkin';
 const DEFAULT_SCENE = 'pc_incentive_task_mvp_v3';
 
-// buildCheckinURL 用页面真实 query 模板构造签到 URL。
+// 签到专用 query 覆盖（2026-11-27 成功抓包逐字段对齐）。
+// 只作用于签到 URL，绝不回写 QUERY_TEMPLATE——chat / quota 已实测可用，
+// 它们继续用 browser / 3.47.1 原模板，避免为了签到把可用链路改坏。
+// web_platform=desktop、runtime_version=5.75.94、runtime=web 是 23:48 真实客户端
+// 成功签到请求里带、而共享模板缺失/取错的参数。
+const CHECKIN_QUERY_OVERRIDES = {
+  web_platform: 'desktop',
+  runtime_version: '5.75.94',
+  runtime: 'web',
+};
+
+// buildCheckinURL 用页面真实 query 模板 + 签到专用覆盖构造 URL。
 // web_tab_id 每次换新 UUID，降低豆包侧 is_replay 判定概率（与 chat 一致）。
-// a_bogus / msToken 不在这里拼：页面内 fetch 时字节 JS 自动注入。
-function buildCheckinURL(deviceId) {
-  const q = Object.assign({}, QUERY_TEMPLATE);
+// msToken：调用方传入账号级抓包值时显式拼入（覆盖页面注入的短值）；
+//          不传则留空，由页面 JS 按运行时注入（回退路径）。
+// a_bogus：始终不在这里拼——页面 JS 会基于含 msToken 的最终 URL 重新签名，
+//          构造期硬编码会导致签名与 URL 不匹配（CDP 抓包已确证）。
+function buildCheckinURL(deviceId, msToken) {
+  const q = Object.assign({}, QUERY_TEMPLATE, CHECKIN_QUERY_OVERRIDES);
   q.web_tab_id = crypto.randomUUID();
   if (deviceId) q.device_id = deviceId;
+  if (msToken) q.msToken = msToken;
   const qs = Object.entries(q)
     .map(([k, v]) => encodeURIComponent(k) + '=' + encodeURIComponent(String(v)))
     .join('&');
@@ -49,4 +64,4 @@ function parseCheckinResponse(status, text) {
   return { data: payload.data, error: '' };
 }
 
-module.exports = { buildCheckinURL, buildCheckinBody, parseCheckinResponse, CHECKIN_PATH, DEFAULT_SCENE };
+module.exports = { buildCheckinURL, buildCheckinBody, parseCheckinResponse, CHECKIN_PATH, DEFAULT_SCENE, CHECKIN_QUERY_OVERRIDES };

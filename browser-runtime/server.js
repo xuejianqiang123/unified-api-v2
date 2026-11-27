@@ -10,6 +10,7 @@ const { Engine } = require('./engine');
 const { buildRequest } = require('./build-request');
 const { buildQuotaURL, parseQuotaResponse } = require('./quota-lib');
 const { buildCheckinURL, buildCheckinBody, parseCheckinResponse } = require('./checkin-lib');
+const { loadMsToken } = require('./checkin-ms-store');
 
 const PORT = Number(process.env.BROWSER_RUNTIME_PORT || 8909);
 const engine = new Engine({ maxPages: Number(process.env.BROWSER_POOL_SIZE || 4) });
@@ -118,7 +119,10 @@ async function handleCheckin(req, res) {
 
   const key = String(body.account || 'default');
   try {
-    const url = buildCheckinURL(body.device_id || '');
+    // 账号级成功抓包 msToken（data/checkin-msToken.json，gitignore）；缺失则留空，
+    // 由页面 JS 按运行时注入（活动页会补动态 msToken），保持回退路径可用。
+    const msToken = loadMsToken(key);
+    const url = buildCheckinURL(body.device_id || '', msToken);
     const payload = buildCheckinBody(body.scene || '');
     const out = await engine.fetchCheckin(key, body.cookie, url, payload);
     if (out.error) {

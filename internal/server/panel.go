@@ -27,7 +27,7 @@ var panelIndexHTML []byte
 // 用途：面板反复出现「改了但页面还是旧样子」的沟通成本，根因往往是浏览器/客户端
 // 加载的是旧页面。顶栏显示构建号后，用户一眼就能判断是否已加载新版本；每次整改
 // 面板就递增一次 hi 标记（r28 = 第 28 轮）。
-const panelBuildStamp = "面板 r34 · 2026-11-26 · 中转站"
+const panelBuildStamp = "面板 r39 · 2026-11-27 · relay 分发启用与非流式长度修复"
 
 func (h *Handler) panelRoot(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
@@ -307,11 +307,11 @@ func (h *Handler) panelCheckinPost(w http.ResponseWriter, r *http.Request) {
 	} else {
 		tr = map[string]any{"ok": false, "err": "Trae 未接线"}
 	}
-	// CodeArts：进程内 provider，签到与 workbuddy 同源（都由 scheduler 的
-	// ExtraCheckins 承担），这里给面板一个即时入口。
+	// CodeArts：进程内 provider。面板即时入口与卡片按钮、单 provider 按钮共用
+	// codeArtsCheckinGuarded，避免「全部账号」这条旁路绕过当天幂等与 30s 冷却。
 	var ca any
 	if h.cfg.CodeArtsCheckin != nil {
-		kind, credit, msg, err := h.cfg.CodeArtsCheckin(r.Context())
+		kind, credit, msg, err := h.codeArtsCheckinGuarded(r.Context())
 		ca = map[string]any{
 			"ok": err == nil && kind != "failed", "kind": kind,
 			"credit": credit, "message": msg, "err": errText(err),
@@ -343,7 +343,7 @@ func (h *Handler) panelCheckinProvider(w http.ResponseWriter, r *http.Request, p
 			writeOpenAIError(w, http.StatusServiceUnavailable, "checkin_not_wired", "CodeArts 签到未接线")
 			return
 		}
-		kind, credit, msg, err := h.cfg.CodeArtsCheckin(r.Context())
+		kind, credit, msg, err := h.codeArtsCheckinGuarded(r.Context())
 		panelJSON(w, http.StatusOK, map[string]any{
 			"provider": "codearts", "kind": kind, "credit": credit, "message": msg,
 			"err": errText(err), "ok": err == nil && kind != "failed",
@@ -642,6 +642,8 @@ func (h *Handler) panelAPI(w http.ResponseWriter, r *http.Request) {
 		h.panelRelayStatus(w, r)
 	case p == "/relay/endpoint/add" && method == http.MethodPost:
 		h.panelRelayEndpointAdd(w, r)
+	case p == "/relay/endpoint/update" && method == http.MethodPost:
+		h.panelRelayEndpointUpdate(w, r)
 	case p == "/relay/endpoint/remove" && method == http.MethodPost:
 		h.panelRelayEndpointRemove(w, r)
 	case p == "/relay/key/add" && method == http.MethodPost:

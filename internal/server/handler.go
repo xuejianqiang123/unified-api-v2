@@ -303,6 +303,10 @@ type Handler struct {
 	// 短冷却：一次签到会对每个账号打 2~3 次上游（refresh / daily-checkin / balance），
 	// 被脚本连点会成倍放大上游压力（含住宅代理出口的 WAF 风险）。进程内状态、重启清零。
 	lastCheckinUnix atomic.Int64
+	// lastCodeArtsCheckinUnix CodeArts 面板签到的独立冷却戳（checkin_guard.go）。
+	// 与 lastCheckinUnix 分开：点 CodeArts 卡片不该把「全部账号签到」一起挡住，
+	// 但两处共用 checkinCooldown 常量与当天历史判断，杜绝连点重复领奖。
+	lastCodeArtsCheckinUnix atomic.Int64
 }
 
 // NewHandler 构建 handler。
