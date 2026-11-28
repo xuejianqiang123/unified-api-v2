@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"unified-api-v2/internal/relay"
 )
 
 // relayNotWired 统一返回 relay 未接线提示。面板 relay 区据此显示「未接线」。
@@ -29,7 +31,7 @@ func (h *Handler) panelRelayStatus(w http.ResponseWriter, _ *http.Request) {
 		// enabled=false 时号池仍可管理，只是不参与请求分发；前端据此显示提示，
 		// 不再把"未启用分发"误报成"未接线"。
 		"enabled": h.cfg.RelayEnabled,
-		"ok": true, "checked_at": time.Now().Unix(),
+		"ok":      true, "checked_at": time.Now().Unix(),
 	})
 }
 
@@ -211,6 +213,72 @@ func (h *Handler) panelRelayKeyReorder(w http.ResponseWriter, r *http.Request) {
 	panelJSON(w, st, map[string]any{"ok": err == nil, "err": errText(err), "endpoints": h.cfg.Relay.Pool().Status()})
 }
 
+// panelRelayKeyPriority 改单把 key 的优先级（1 起越小越优先，0 = 未排序）。
+//
+// 与方法 Reorder 的关系：Reorder 表达「完整顺序」（拖拽），本端点表达
+// 「单点提权/降权」（表格里直接填数字），两者都只写 relay.json。
+func (h *Handler) panelRelayKeyPriority(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.Relay == nil {
+		h.relayNotWired(w)
+		return
+	}
+	var body struct {
+		Fingerprint string `json:"fingerprint"`
+		Priority    int    `json:"priority"`
+	}
+	if err := decodePanelBody(r, &body); err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_json", "参数错误: "+err.Error())
+		return
+	}
+	if strings.TrimSpace(body.Fingerprint) == "" {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_request", "fingerprint 不能为空")
+		return
+	}
+	if body.Priority < 0 {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_request", "priority 不能为负（0 表示未排序）")
+		return
+	}
+	err := h.cfg.Relay.Pool().SetKeyPriority(body.Fingerprint, body.Priority)
+	st := http.StatusOK
+	if err != nil {
+		// key 不存在按 404 回，面板据此给出「已被删除，请刷新」而不是「参数错误」。
+		st = http.StatusBadRequest
+		if strings.Contains(err.Error(), "不存在") {
+			st = http.StatusNotFound
+		}
+	}
+	h.relayAudit("relay.key.priority", body.Fingerprint, st)
+	panelJSON(w, st, map[string]any{"ok": err == nil, "err": errText(err), "endpoints": h.cfg.Relay.Pool().Status()})
+}
+
+// panelRelayEndpointReorder 拖拽重排站点（写 1..N 连续优先级）。
+func (h *Handler) panelRelayEndpointReorder(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.Relay == nil {
+		h.relayNotWired(w)
+		return
+	}
+	var body struct {
+		Names []string `json:"names"`
+	}
+	if err := decodePanelBody(r, &body); err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_json", "参数错误: "+err.Error())
+		return
+	}
+	// 空数组必须拒绝：否则会把所有站点优先级洗成同一档，
+	// 用户拖拽结果被静默丢弃，比报错更难排查。
+	if len(body.Names) == 0 {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_request", "names 不能为空")
+		return
+	}
+	err := h.cfg.Relay.Pool().ReorderEndpoints(body.Names)
+	st := http.StatusOK
+	if err != nil {
+		st = http.StatusBadRequest
+	}
+	h.relayAudit("relay.endpoint.reorder", strings.Join(body.Names, ","), st)
+	panelJSON(w, st, map[string]any{"ok": err == nil, "err": errText(err), "endpoints": h.cfg.Relay.Pool().Status()})
+}
+
 // panelRelayKeyTest 单 key 测试：走一次最小 chat 请求，回显状态码与摘要。
 func (h *Handler) panelRelayKeyTest(w http.ResponseWriter, r *http.Request) {
 	if h.cfg.Relay == nil {
@@ -237,4 +305,127 @@ func (h *Handler) panelRelayKeyTest(w http.ResponseWriter, r *http.Request) {
 // decodePanelBody 读取并解析面板 JSON body（限 1MB）。
 func decodePanelBody(r *http.Request, out any) error {
 	return json.NewDecoder(io.LimitReader(r.Body, 1<<20)).Decode(out)
+}
+
+// panelRelayQuotaCredential POST /api/panel/relay/quota/credential
+//
+// body {"name","user","pass"}：设置站点额度查询账号。
+//
+// 密码只进不出：写入 relay.json（0600）后，任何响应都不回显。
+// pass 留空表示"保留原密码"——面板编辑站点时不回传密码，避免明文在页面上往返。
+func (h *Handler) panelRelayQuotaCredential(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.Relay == nil {
+		h.relayNotWired(w)
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+		User string `json:"user"`
+		Pass string `json:"pass"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_json", "参数错误")
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_request", "name 不能为空")
+		return
+	}
+	if strings.TrimSpace(body.User) == "" {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_request", "user 不能为空")
+		return
+	}
+	if err := h.cfg.Relay.Pool().SetQuotaCredential(name, body.User, body.Pass); err != nil {
+		if strings.Contains(err.Error(), "不存在") {
+			writeOpenAIError(w, http.StatusNotFound, "not_found", err.Error())
+			return
+		}
+		writeOpenAIError(w, http.StatusInternalServerError, "save_failed", err.Error())
+		return
+	}
+	panelJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name, "user": strings.TrimSpace(body.User)})
+}
+
+// panelRelayQuotaClear POST /api/panel/relay/quota/clear
+// body {"name"}：清除额度凭据与缓存（不删站点、不删 key）。
+func (h *Handler) panelRelayQuotaClear(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.Relay == nil {
+		h.relayNotWired(w)
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_json", "参数错误")
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_request", "name 不能为空")
+		return
+	}
+	if err := h.cfg.Relay.Pool().ClearQuotaCredential(name); err != nil {
+		if strings.Contains(err.Error(), "不存在") {
+			writeOpenAIError(w, http.StatusNotFound, "not_found", err.Error())
+			return
+		}
+		writeOpenAIError(w, http.StatusInternalServerError, "save_failed", err.Error())
+		return
+	}
+	panelJSON(w, http.StatusOK, map[string]any{"ok": true, "name": name})
+}
+
+// panelRelayQuotaRefresh POST /api/panel/relay/quota/refresh
+// body {"name"}：立即取回一次额度（面板「刷新额度」按钮）。
+//
+// 同步执行：登录 + 查询通常 <3s，比引入异步任务与轮询简单得多；
+// 前端按钮期间禁用即可。超时由 QuotaClient 的 20s 兜底。
+func (h *Handler) panelRelayQuotaRefresh(w http.ResponseWriter, r *http.Request) {
+	if h.cfg.Relay == nil {
+		h.relayNotWired(w)
+		return
+	}
+	var body struct {
+		Name string `json:"name"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_json", "参数错误")
+		return
+	}
+	name := strings.TrimSpace(body.Name)
+	if name == "" {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_request", "name 不能为空")
+		return
+	}
+	// 站点存在性先判，避免「未配置账号」与「站点不存在」混为一谈。
+	if !h.cfg.Relay.Pool().QuotaConfigured(name) {
+		// 区分"站点不存在"和"没配账号"
+		found := false
+		for _, ep := range h.cfg.Relay.Pool().Status() {
+			if ep["name"] == name {
+				found = true
+				break
+			}
+		}
+		if !found {
+			writeOpenAIError(w, http.StatusNotFound, "not_found", "站点不存在: "+name)
+			return
+		}
+		writeOpenAIError(w, http.StatusBadRequest, "quota_not_configured",
+			"站点 "+name+" 未配置额度查询账号（需要该站点的用户账号，不是 sk key）")
+		return
+	}
+	q, err := h.cfg.Relay.Pool().RefreshQuota(r.Context(), name)
+	if err != nil {
+		writeOpenAIError(w, http.StatusBadGateway, "quota_fetch_failed", err.Error())
+		return
+	}
+	// 返回视图而不是裸结构体：面板要靠 exhausted / *_reset_in 实时值渲染，
+	// 裸结构体只有落盘字段（相对秒数），前端还得自己算一遍，容易两边口径不一致。
+	panelJSON(w, http.StatusOK, map[string]any{
+		"ok": true, "name": name,
+		"quota": relay.QuotaViewOf(&q, time.Now()),
+	})
 }

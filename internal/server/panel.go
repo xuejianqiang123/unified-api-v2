@@ -27,7 +27,7 @@ var panelIndexHTML []byte
 // 用途：面板反复出现「改了但页面还是旧样子」的沟通成本，根因往往是浏览器/客户端
 // 加载的是旧页面。顶栏显示构建号后，用户一眼就能判断是否已加载新版本；每次整改
 // 面板就递增一次 hi 标记（r28 = 第 28 轮）。
-const panelBuildStamp = "面板 r47 · 2026-11-28 · relay 日志账号列与账号页对齐"
+const panelBuildStamp = "面板 r49 · 2026-11-28 · 中转站额度自动避让 + 站点/key 两级优先级（修额度区 TDZ）"
 
 func (h *Handler) panelRoot(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
@@ -657,8 +657,20 @@ func (h *Handler) panelAPI(w http.ResponseWriter, r *http.Request) {
 		h.panelRelayKeyToggle(w, r)
 	case p == "/relay/key/reorder" && method == http.MethodPost:
 		h.panelRelayKeyReorder(w, r)
+	case p == "/relay/key/priority" && method == http.MethodPost:
+		h.panelRelayKeyPriority(w, r)
+	// 站点级优先级（拖拽站点顺序 → 1..N）：决定自动选号先试哪个中转站。
+	case p == "/relay/endpoint/reorder" && method == http.MethodPost:
+		h.panelRelayEndpointReorder(w, r)
 	case p == "/relay/key/test" && method == http.MethodPost:
 		h.panelRelayKeyTest(w, r)
+	// 站点额度（new-api 的 free-call 权益窗口）：账号设置 / 立即刷新 / 清除。
+	case p == "/relay/quota/credential" && method == http.MethodPost:
+		h.panelRelayQuotaCredential(w, r)
+	case p == "/relay/quota/refresh" && method == http.MethodPost:
+		h.panelRelayQuotaRefresh(w, r)
+	case p == "/relay/quota/clear" && method == http.MethodPost:
+		h.panelRelayQuotaClear(w, r)
 	case p == "/keys" && method == http.MethodGet:
 		h.panelKeys(w, r)
 	case p == "/models" && method == http.MethodGet:

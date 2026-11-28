@@ -31,6 +31,7 @@ type EndpointSeed struct {
 	Name     string            `json:"name"`
 	BaseURL  string            `json:"base_url"`
 	ModelMap map[string]string `json:"model_map,omitempty"`
+	Priority int               `json:"priority,omitempty"`
 	Keys     []KeySeed         `json:"keys"`
 }
 
@@ -91,6 +92,30 @@ type EndpointState struct {
 	BaseURL  string            `json:"base_url"`
 	ModelMap map[string]string `json:"model_map,omitempty"`
 	Keys     []KeyState        `json:"keys"`
+
+	// Priority 站点级优先级（1 起，越小越优先；0 = 未排序，排在有排序的之后）。
+	//
+	// 语义与 internal/pool 的账号 priority 保持一致，避免两套号池各说各话。
+	// 与 KeyState.Priority 分工：站点级决定「先试哪个中转站」，key 级决定
+	// 「同站内先用哪把 key」。默认全 0（未排序）时退化为列表顺序轮转，
+	// 保证老 relay.json 升级后行为不变。
+	Priority int `json:"priority"`
+
+	// 额度查询凭据（站点用户账号，不是 sk key）。
+	//
+	// 为什么要存密码：new-api 的 /api/user/free-call 只认 access_token，
+	// 而 token 会过期，续期只能重新登录。这里保存账号密码用于自动重登。
+	// 安全问题：relay.json 本就以 0600 存明文 sk key，密码与它同级；
+	// 面板只回显用户名（脱敏）与「是否已配置」，不回传密码。
+	QuotaUser string `json:"quota_user,omitempty"`
+	QuotaPass string `json:"quota_pass,omitempty"`
+	// QuotaToken 上次登录拿到的 access_token。过期会自动重登，无需人工干预；
+	// 存下来是为了避免每次查额度都登录（频繁登录容易触发站点风控）。
+	QuotaToken string `json:"quota_token,omitempty"`
+
+	// Quota 最近一次成功取回的额度（含 FetchedAt），用于展示与耗尽判定。
+	// 取回失败时保留旧值并把原因写进 Quota.Err，不清空。
+	Quota *FreeCallQuota `json:"quota,omitempty"`
 }
 
 // KeyState 一把 key 的配置 + 运行态。

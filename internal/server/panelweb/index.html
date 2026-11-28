@@ -655,14 +655,26 @@ async function loadRelay(){
 }
 function renderRelayEndpoints(endpoints){
   if(!endpoints.length)return '<div class="hint">还没有站点。点右上角「+ 站点」添加第一个 OpenAI 兼容中转站。</div>';
-  let h='<div class="relay-wrap">';
+  let h='<div class="hint" style="margin:0 0 8px">'
+    +'优先级决定自动选号的先后：<b>数字越小越先试</b>（1 最优先，0/空＝未排序、排最后）。'
+    +'站点之间拖动卡片可调整「先试哪个中转站」；同一站点内，只有最高一档优先级的健康 key 会被使用，'
+    +'该档全部冷却或停用后才降级到下一档。'
+    +'</div><div class="relay-wrap">';
   endpoints.forEach((ep,ei)=>{
     const mm=Object.keys(ep.model_map||{}).map(k=>esc(k)+'→'+esc(ep.model_map[k])).join(', ')||'（无映射，别名同名直传）';
-    h+='<div class="panel" style="margin-bottom:12px"><div class="panel-h"><span>'+tag('relay')+' <b>'+esc(ep.name)+'</b> <span class="small muted">'+esc(ep.base_url)+'</span></span>'
-      +'<span class="row" style="gap:6px"><button class="ghost" onclick="openRelayKey('+ei+')">+ key</button>'
+    // 站点卡片整体可拖：顺序＝站点级优先级，落点由 onRelayEpDrop 写回 1..N。
+    h+='<div class="panel relay-ep" draggable="true" data-ep-name="'+esc(ep.name)+'" data-ep-prio="'+(Number(ep.priority)||0)+'"'
+      +' ondragstart="onRelayEpDragStart(event)" ondragover="onRelayEpDragOver(event)"'
+      +' ondragleave="onRelayEpDragLeave(event)" ondrop="onRelayEpDrop(event)" ondragend="onRelayEpDragEnd(event)"'
+      +' style="margin-bottom:12px">'
+      +'<div class="panel-h"><span class="drag-handle" title="拖动调整站点优先级" style="cursor:move">⠿</span>'
+      +'<span>'+tag('relay')+' <b>'+esc(ep.name)+'</b> <span class="small muted">'+esc(ep.base_url)+'</span></span>'
+      +'<span class="row" style="gap:6px">'+prioBadge(ep.priority)
+      +'<button class="ghost" onclick="openRelayKey('+ei+')">+ key</button>'
+      +'<button class="ghost" onclick="openRelayQuota('+ei+')">额度账号</button>'
       +'<button class="ghost" onclick="openRelayEndpoint('+ei+')">编辑</button>'
       +'<button class="ghost" onclick="removeRelayEndpoint('+ei+')">删站点</button></span></div>'
-      +'<div class="panel-b" style="padding:8px 16px"><div class="hint" style="margin:0 0 8px">模型映射：'+mm+'</div>'
+      +'<div class="panel-b" style="padding:8px 16px">'+renderRelayQuota(ep)+'<div class="hint" style="margin:0 0 8px">模型映射：'+mm+'</div>'
       +'<div class="scroll"><table><tr><th>#</th><th>Key</th><th>名称</th><th>优先级</th><th>状态</th><th>成功/失败</th><th>最近使用</th><th>操作</th></tr>';
     if(!ep.keys.length){h+='<tr><td colspan="8" class="empty">该站点还没有 key</td></tr>';}
     ep.keys.forEach((k,ki)=>{
@@ -672,7 +684,9 @@ function renderRelayEndpoints(endpoints){
         +'<td class="mono">'+(ki+1)+'</td>'
         +'<td class="mono" title="'+esc(k.fingerprint)+'">'+esc(k.masked)+'</td>'
         +'<td>'+esc(k.name||'—')+'</td>'
-        +'<td class="mono">'+k.priority+'</td>'
+        +'<td><input type="number" min="0" value="'+(Number(k.priority)||0)+'" style="width:64px"'
+        +' onchange="setRelayKeyPriority(\''+esc(k.fingerprint)+'\',this)"'
+        +' title="1 起越小越优先；0 = 未排序（排在有优先级的之后）"></td>'
         +'<td>'+st+lastErr+'</td>'
         +'<td class="mono">'+(k.success_count||0)+'/'+(k.err_total||0)+'</td>'
         +'<td class="small muted">'+fmtTime(k.last_used)+'</td>'
@@ -686,7 +700,171 @@ function renderRelayEndpoints(endpoints){
   });
   return h+'</div>';
 }
+let relayEpDragSrc=null;
+function onRelayEpDragStart(e){
+  // 只认卡片本身：卡片里还有 table/input，事件会冒泡上来，
+  // 不加这层过滤会出现「拖 key 行把整个站点卡片拖动」的怪象。
+  const card=e.target.closest&&e.target.closest('.relay-ep');
+  if(!card||card!==e.currentTarget){e.preventDefault&&e.preventDefault();return;}
+  relayEpDragSrc=card;card.classList.add('dragging');
+  if(e.dataTransfer){e.dataTransfer.effectAllowed='move';try{e.dataTransfer.setData('text/plain',card.dataset.epName||'');}catch(_){}}
+}
+function onRelayEpDragOver(e){
+  e.preventDefault();
+  const card=e.currentTarget;
+  if(card!==relayEpDragSrc)card.classList.add('drag-over');
+}
+function onRelayEpDragLeave(e){e.currentTarget.classList.remove('drag-over');}
+function onRelayEpDragEnd(e){
+  e.currentTarget.classList.remove('dragging');
+  document.querySelectorAll('.relay-ep').forEach(c=>c.classList.remove('drag-over'));
+  relayEpDragSrc=null;
+}
+async function onRelayEpDrop(e){
+  e.preventDefault();
+  const target=e.currentTarget;
+  target.classList.remove('drag-over');
+  if(!relayEpDragSrc||relayEpDragSrc===target)return;
+  const wrap=target.parentNode;
+  const cards=Array.from(wrap.querySelectorAll('.relay-ep'));
+  const fromIdx=cards.indexOf(relayEpDragSrc),toIdx=cards.indexOf(target);
+  if(fromIdx<0||toIdx<0)return;
+  // 先本地移动，用户立刻看到结果；失败时 loadRelay 会重新拉真值。
+  if(fromIdx<toIdx)wrap.insertBefore(relayEpDragSrc,target.nextSibling);
+  else wrap.insertBefore(relayEpDragSrc,target);
+  const names=Array.from(wrap.querySelectorAll('.relay-ep')).map(c=>c.dataset.epName);
+  try{
+    const r=await post('/relay/endpoint/reorder',{names:names});
+    if(!r.ok)throw new Error(r.err||'排序失败');
+    toast('站点优先级已更新');
+    loadRelay();
+  }catch(err){toast(err.message,true);loadRelay();}
+}
+// setRelayKeyPriority 改单把 key 的优先级。
+// 不做本地乐观更新：一改就可能改变「哪把 key 在被使用」，必须让后端返回真值再重绘。
+function setRelayKeyPriority(fp,input){
+  const v=parseInt(input&&input.value||'0',10);
+  if(!Number.isFinite(v)||v<0){toast('优先级必须是 0 或正整数',true);loadRelay();return;}
+  if(input)input.disabled=true;
+  post('/relay/key/priority',{fingerprint:fp,priority:v}).then(r=>{
+    if(!r.ok){toast(r.err||'设置失败',true);loadRelay();return;}
+    toast(v>0?'优先级已设为 '+v:'已取消排序');
+    loadRelay();
+  }).catch(e=>{toast(e.message,true);loadRelay();});
+}
+
 let relayEditingEndpoint=null; // null=新增，否则为 relayData.endpoints 下标
+
+/* ---------- 站点额度（new-api free-call 权益窗口） ---------- */
+// 单位说明：上游 window_used/weekly_used 是"已用次数"，amount 模式下站点按
+// 「每次折算 N 元」展示成金额。网关不猜单价，直接展示次数比，避免算出错误金额。
+function fmtQuota(v){
+  const n=Number(v);
+  if(!Number.isFinite(n))return '—';
+  return (Math.round(n*1000)/1000).toString();
+}
+function fmtReset(sec){
+  const n=Number(sec);
+  if(!Number.isFinite(n)||n<=0)return '已重置';
+  const h=Math.floor(n/3600),m=Math.floor((n%3600)/60);
+  if(h>0)return h+' 小时 '+m+' 分后重置';
+  if(m>0)return m+' 分后重置';
+  return Math.ceil(n)+' 秒后重置';
+}
+function renderRelayQuota(ep){
+  const q=ep.quota;
+  if(!ep.quota_configured && !q){
+    return '<div class="hint" style="margin:0 0 8px">未配置额度查询账号。'
+      +'点「额度账号」填入该站点的**用户账号**（不是 sk key），即可显示「近 '
+      +'N 小时 / 本周」用量，并在额度耗尽时自动避让。</div>';
+  }
+  if(!q){
+    return '<div class="hint" style="margin:0 0 8px">已配置账号（'+esc(ep.quota_user||'')+'），尚未取回额度。点「刷新额度」。</div>';
+  }
+  if(q.enabled===false){
+    return '<div class="hint" style="margin:0 0 8px">该站点未启用免费额度窗口（enabled=false），不参与自动避让。</div>';
+  }
+  const winPct=Math.min(100,Math.round((Number(q.window_used)/Math.max(Number(q.window_limit)||1,1e-9))*100));
+  const wkPct=Math.min(100,Math.round((Number(q.weekly_used)/Math.max(Number(q.weekly_limit)||1,1e-9))*100));
+  // 变量不能叫 badge：会遮蔽外层 badge() 并触发 const 的 TDZ
+  // （「Cannot access 'badge' before initialization」整块加载失败）。
+  const statePill=q.exhausted?badge('已耗尽','bad'):badge('可用','ok');
+  const winTxt=fmtQuota(q.window_used)+' / '+fmtQuota(q.window_limit);
+  const wkTxt=fmtQuota(q.weekly_used)+' / '+fmtQuota(q.weekly_limit);
+  let h='<div class="row" style="gap:14px;flex-wrap:wrap;align-items:center;margin:0 0 8px">'
+    +'<span>'+statePill+' <b>'+esc(q.level_name||'—')+'</b></span>'
+    +'<span class="small">近 '+(q.window_hours||5)+' 小时 <b>'+winTxt+'</b>（'+winPct+'%）'
+    +'<span class="muted"> · '+esc(fmtReset(q.window_reset_in))+'</span></span>'
+    +'<span class="small">本周 <b>'+wkTxt+'</b>（'+wkPct+'%）'
+    +'<span class="muted"> · '+esc(fmtReset(q.week_reset_in))+'</span></span>'
+    +'<button class="ghost" style="padding:3px 9px;font-size:12px" onclick="refreshRelayQuota(\''+esc(ep.name)+'\',this)">刷新额度</button>'
+    +(ep.quota_configured?'<button class="ghost" style="padding:3px 9px;font-size:12px" onclick="openRelayQuota('+relayEndpointIndex(ep.name)+')">改账号</button>':'')
+    +'</div>';
+  if(q.err){
+    h+='<div class="hint" style="margin:0 0 8px;color:var(--bad)">上次取回失败：'+esc(q.err)
+      +'（下面显示的是上次成功的值）</div>';
+  }
+  if(q.exhausted){
+    h+='<div class="hint" style="margin:0 0 8px;color:var(--bad)">额度已耗尽：该站点已从选号中自动排除，'
+      +'重置后自动恢复；期间请求会切到其它站点或其它 provider。</div>';
+  }
+  return h;
+}
+function relayEndpointIndex(name){
+  const eps=(relayData&&relayData.endpoints)||[];
+  for(let i=0;i<eps.length;i++)if(eps[i].name===name)return i;
+  return -1;
+}
+function openRelayQuota(ei){
+  const ep=(relayData&&relayData.endpoints||[])[ei];
+  if(!ep)return;
+  const configured=!!ep.quota_configured;
+  openDlg('额度查询账号 · '+ep.name,
+    '<div class="hint" style="margin:0 0 10px">用于读取该站点的「近 N 小时 / 本周」免费额度。'
+    +'这里要填**站点登录账号**（邮箱/用户名），不是 <code>sk-</code> 开头的 API key —— '
+    +'额度接口只认登录会话。</div>'
+    +'<div class="row" style="margin-bottom:8px"><label style="width:80px">账号</label>'
+    +'<input id="rl-quota-user" class="grow" placeholder="you@example.com" value="'+esc(ep.quota_user||'')+'"></div>'
+    +'<div class="row" style="margin-bottom:8px"><label style="width:80px">密码</label>'
+    +'<input id="rl-quota-pass" class="grow" type="password" placeholder="'+(configured?'留空表示不修改':'站点登录密码')+'"></div>'
+    +'<div class="hint">账号密码写入 <code>relay.json</code>（0600，与 sk key 同级保护）；'
+    +'面板只回显账号，不回显密码。密码变更后会自动重新登录。</div>',
+    '<button class="ghost" onclick="closeDlg()">取消</button>'
+    +(configured?'<button class="ghost" onclick="clearRelayQuota(\''+esc(ep.name)+'\')">清除</button>':'')
+    +'<button onclick="submitRelayQuota(\''+esc(ep.name)+'\',this)">保存并刷新</button>');
+}
+async function submitRelayQuota(name,btn){
+  const user=(document.getElementById('rl-quota-user').value||'').trim();
+  const pass=document.getElementById('rl-quota-pass').value||'';
+  if(!user){toast('账号不能为空',true);return;}
+  btn.disabled=true;
+  try{
+    const r=await post('/relay/quota/credential',{name:name,user:user,pass:pass});
+    if(!r.ok)throw new Error(r.err||'保存失败');
+    closeDlg();
+    // 保存后立刻取一次：让用户马上看到额度，而不是等下一次轮询。
+    try{
+      const q=await post('/relay/quota/refresh',{name:name});
+      if(q.ok)toast('额度已更新');else toast(q.err||'额度取回失败，账号已保存',true);
+    }catch(e){toast('账号已保存，额度取回失败：'+e.message,true);}
+    loadRelay();
+  }catch(e){toast(e.message,true);btn.disabled=false;}
+}
+async function refreshRelayQuota(name,btn){
+  if(btn)btn.disabled=true;
+  try{
+    const r=await post('/relay/quota/refresh',{name:name});
+    if(!r.ok)throw new Error(r.err||'取回失败');
+    toast('额度已更新');loadRelay();
+  }catch(e){toast(e.message,true);}finally{if(btn)btn.disabled=false;}
+}
+function clearRelayQuota(name){
+  if(!confirm('确认清除「'+name+'」的额度查询账号？\n\n只删凭据与缓存，不影响站点和 key；清除后不再显示额度、也不做额度避让。'))return;
+  post('/relay/quota/clear',{name:name}).then(r=>{
+    if(!r.ok){toast(r.err||'清除失败',true);return;}
+    closeDlg();toast('额度账号已清除');loadRelay();
+  }).catch(e=>toast(e.message,true));
+}
 function relayMapText(ep){
   return Object.keys((ep&&ep.model_map)||{}).map(k=>k+'='+ep.model_map[k]).join(', ');
 }

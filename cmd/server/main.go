@@ -841,6 +841,12 @@ func runServer() {
 	defer stop()
 	go sch.Run(ctx)
 
+	// 中转站额度后台刷新：没有它，「额度耗尽自动避让」会一直基于过期快照
+	// （用光了还继续发、窗口重置了还不敢用）。未配置凭据的站点自动跳过。
+	go rp.RunQuotaAutoRefresh(ctx, relay.DefaultQuotaRefreshInterval)
+	log.Printf("中转站额度自动刷新已启用：每 %s 取回一次（仅限已配置额度账号的站点）",
+		relay.DefaultQuotaRefreshInterval)
+
 	// 可用性阈值告警（config alerting.enabled，默认关闭）：独立 ticker 评估只读健康
 	// 快照，越界时 POST 到运维自备的 webhook。与请求路径完全隔离，且从不调用上游。
 	alertMon := alert.New(alert.Config{
