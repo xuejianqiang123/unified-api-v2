@@ -22,8 +22,8 @@ import (
 	"unified-api-v2/internal/dbserver"
 	"unified-api-v2/internal/loominative"
 	"unified-api-v2/internal/pool"
-	"unified-api-v2/internal/relay"
 	"unified-api-v2/internal/redisstore"
+	"unified-api-v2/internal/relay"
 	"unified-api-v2/internal/scheduler"
 	"unified-api-v2/internal/server"
 	"unified-api-v2/internal/session"
@@ -590,10 +590,11 @@ func runServer() {
 		seed = append(seed, es)
 	}
 	rp, err := relay.New(relay.Options{
-		StateFile:    stateFile,
-		CooldownBase: cdBase,
-		CooldownMax:  cdMax,
-		Seed:         seed,
+		StateFile:     stateFile,
+		CooldownBase:  cdBase,
+		CooldownMax:   cdMax,
+		SelectionMode: cfg.Providers.Relay.SelectionMode,
+		Seed:          seed,
 	})
 	if err != nil {
 		log.Fatalf("relay 号池初始化失败: %v", err)
@@ -601,7 +602,7 @@ func runServer() {
 	relayClient := relay.NewClient(rp)
 	hn, ht := rp.Health()
 	if cfg.Providers.Relay.Enabled {
-		log.Printf("relay provider 已接线并参与分发（state=%s，healthy=%d/%d）", stateFile, hn, ht)
+		log.Printf("relay provider 已接线并参与分发（state=%s，healthy=%d/%d，选号=%s）", stateFile, hn, ht, cfg.Providers.Relay.SelectionMode)
 	} else {
 		log.Printf("relay 号池已就绪但分发未启用（state=%s，healthy=%d/%d）；可在面板先配置，再设 providers.relay.enabled=true 重启", stateFile, hn, ht)
 	}

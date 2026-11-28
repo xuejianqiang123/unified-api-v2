@@ -199,7 +199,7 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
       <!-- 原「测试台」页并入概览 -->
       <div class="panel"><div class="panel-h">对话测试台
         <div class="row"><select id="test-model" class="grow" style="width:180px"></select>
-          <label><input type="checkbox" id="test-stream" style="width:auto"> 流式</label>
+          <label><input type="checkbox" id="test-stream" style="width:auto" checked> 流式</label>
           <button class="ghost" style="padding:5px 10px;font-size:12px" onclick="clearChat()">清空会话</button></div></div>
         <div class="panel-b">
           <div class="chat" id="chat"></div>
@@ -749,9 +749,12 @@ async function submitRelayKey(endpoint,btn){
   }catch(e){toast(e.message,true);btn.disabled=false;}
 }
 function toggleRelayKey(fp,disabled,btn){
-  post('/relay/key/toggle',{fingerprint:fp,disabled:disabled==='1'||disabled===true}).then(r=>{
+  // 按钮 onclick 传 number 1/0（1=停用），兼容历史字符串 '1' 与 true。
+  // 必须用数值归一后再发请求：number 1 既 !== '1' 也 !== true，旧判断会误发「启用」。
+  const want = Number(disabled) === 1 || disabled === true;
+  post('/relay/key/toggle',{fingerprint:fp,disabled:want}).then(r=>{
     if(!r.ok){toast(r.err||'操作失败',true);return;}
-    toast(disabled?'已启用':'已停用');loadRelay();
+    toast(want?'已停用':'已启用');loadRelay();
   }).catch(e=>toast(e.message,true));
 }
 function removeRelayKey(fp,btn){
@@ -906,13 +909,14 @@ async function loadAccounts(){
         const trOpen=isRelay?'<tr>':('<tr'+dragRow(r.provider,r.id)+'>');
         const dragCell=isRelay?'<td class="small muted">—</td>':'<td><span class="drag-handle">⠿</span></td>';
         const toggleBtn='<button class="ghost" onclick="toggleAcc(\''+r.provider+'\',\''+esc(r.id||'')+'\',this)">'+(r.disabled?'启用':'停用')+'</button>';
-        // 删除能力不对称：Trae 与豆包有后端删除端点，WorkBuddy 目前只能停用。
-        // 删除能力：豆包与 Loomy 有后端删除端点；WorkBuddy 只能停用。
+        // 删除能力：豆包 / Loomy / WorkBuddy 有后端删除端点（WorkBuddy 会先备份凭证到 auths/.trash/）。
         const delBtn=(r.provider==='doubao')
           ? ' <button class="ghost" onclick="removeDoubaoAcc(\''+esc(r.id||'')+'\',this)">删除</button>'
           : (r.provider==='loomy'
               ? ' <button class="ghost" onclick="removeLoomyAcc(\''+esc(r.id||'')+'\',this)">删除</button>'
-              : '');
+              : (r.provider==='workbuddy'
+                  ? ' <button class="ghost" onclick="removeWBAcc(\''+esc(r.id||'')+'\',this)">删除</button>'
+                  : ''));
         // CodeArts 的「添加账号」= 从本机 IDE 重读凭据（没有用户名密码可填）。
         const caImport=r.provider==='codearts'
           ? ' <button class="ghost" onclick="checkinCodeArts(this)" title="CodeArts 每日签到（与网关定时任务同源）">签到</button>'+
@@ -983,6 +987,18 @@ async function removeLoomyAcc(name,btn){
   try{
     const r=await post('/loomy/remove',{name:name});
     toast('已删除：'+r.removed+'（剩余 '+r.total+' 个）');
+    loadAccounts();
+  }catch(e){toast(e.message,true);}finally{if(btn)btn.disabled=false;}
+}
+
+// removeWBAcc 彻底删除 WorkBuddy 账号：删 auths/workbuddy-<uid>.json + 从池中剔除。
+// 凭证会先备份到 auths/.trash/，误删可从那里取回后重新导入，不必重走 OAuth。
+async function removeWBAcc(uid,btn){
+  if(!confirm('确认彻底删除 WorkBuddy 账号「'+uid+'」？\n\n会删除 auths 下的凭证并从号池剔除，重启后不会回来。\n凭证会先备份到 auths/.trash/，需要恢复时从备份重新导入即可。\n\n只想去掉不删：请用「停用」。'))return;
+  if(btn)btn.disabled=true;
+  try{
+    const r=await post('/workbuddy/remove',{uid:uid});
+    toast('已删除：'+r.removed+'（剩余 '+r.total+' 个，备份在 auths/.trash/）');
     loadAccounts();
   }catch(e){toast(e.message,true);}finally{if(btn)btn.disabled=false;}
 }

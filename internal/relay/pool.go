@@ -150,9 +150,14 @@ func (p *Pool) Pick() (Lease, bool) {
 	if len(cands) == 0 {
 		return Lease{}, false
 	}
-	// 全局游标取模：每次请求换下一个；失败 key 已被冷却剔除，天然不会重复选中。
+	// 游标取模定位健康 key：
+	//   - round_robin：每次 Pick 都推进，跨请求轮流使用（原行为）；
+	//   - sticky：游标不动，成功请求持续用同一把；NoteFail 才推进换 key。
+	// 冷却/停用的 key 已被 cands 剔除，取模天然跳过。
 	idx := int(p.seq % uint64(len(cands)))
-	p.seq++
+	if p.opts.SelectionMode == "round_robin" {
+		p.seq++
+	}
 	chosen := cands[idx]
 	e := p.state.Endpoints[chosen.ep]
 	k := e.Keys[chosen.ki]
@@ -229,7 +234,25 @@ func (p *Pool) NoteFail(fp string, kind FailKind, errMsg string) {
 		cd = p.opts.CooldownBase
 	}
 	k.CoolUntil = now.Add(cd)
+	// sticky 模式下失败才推进游标：本次请求内若还有重试机会，下一次 Pick
+	// 会取下一把健康 key；成功路径不推进，保证长任务不跨站点切换。
+	if p.opts.SelectionMode == "sticky" {
+		p.seq++
+	}
 	_ = p.saveLocked()
+}
+
+// NoteNonRetryable 参数/模型类失败（400/404/422）：不罚 key、不打冷却，
+// 但 sticky 模式要推进游标，避免后续请求反复撞同一家不支持该模型的站点。
+func (p *Pool) NoteNonRetryable(fp string) {
+	if p.opts.SelectionMode != "sticky" {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, _, ok := p.findLocked(fp); ok {
+		p.seq++
+	}
 }
 
 // findLocked 按指纹定位 (endpoint 下标, key 下标)。调用方持锁。
@@ -275,6 +298,32 @@ func (p *Pool) Status() []map[string]any {
 		})
 	}
 	return out
+}
+
+// LabelOf 把 key 指纹翻译成与面板账号页一致的可读标签「站点名 / 脱敏key」。
+//
+// 为什么需要：请求日志此前只记 sha256 指纹（如 relay:fc89db99637031db），而账号页
+// 显示「智能网关 / sk-***kz0n」，两套标识无法互相对应，用户看不出是哪个站点在跑
+// （2026-11-28 实测反馈）。这里提供唯一的翻译入口，日志与账号页共用同一套命名。
+//
+// 查不到（key 已被删/被替换）时返回空串，由调用方决定降级形式——本方法不猜。
+func (p *Pool) LabelOf(fp string) string {
+	if p == nil || fp == "" {
+		return ""
+	}
+	p.mu.RLock()
+	defer p.mu.RUnlock()
+	for _, e := range p.state.Endpoints {
+		for _, k := range e.Keys {
+			if k.Fingerprint == fp {
+				if e.Name == "" {
+					return maskKey(k.Key)
+				}
+				return e.Name + " / " + maskKey(k.Key)
+			}
+		}
+	}
+	return ""
 }
 
 // Health 返回 (健康 key 数, 总 key 数)，供 provider 状态表展示。
@@ -456,8 +505,8 @@ func (p *Pool) UpdateEndpoint(name, newName, baseURL string, modelMap map[string
 		newName = name
 	}
 	e := EndpointState{
-		Name: newName,
-		BaseURL: strings.TrimRight(strings.TrimSpace(baseURL), "/"),
+		Name:     newName,
+		BaseURL:  strings.TrimRight(strings.TrimSpace(baseURL), "/"),
 		ModelMap: modelMap,
 	}
 	if err := validateEndpoint(e); err != nil {

@@ -63,11 +63,12 @@ type Config struct {
 		// config.json 里只放开关、state 路径与**初始种子**；面板增删改只写 relay.json，
 		// 不回写 config.json（避免重排用户手写的主配置）。
 		Relay struct {
-			Enabled     bool `json:"enabled"`
-			StateFile   string `json:"state_file"`    // 默认 ./data/relay.json
-			KeyCooldown string `json:"key_cooldown"`  // 失败冷却基数，默认 10m
-			MaxCooldown string `json:"max_cooldown"`  // 冷却封顶，默认 2h
-			Endpoints   []struct {
+			Enabled       bool   `json:"enabled"`
+			StateFile     string `json:"state_file"`     // 默认 ./data/relay.json
+			SelectionMode string `json:"selection_mode"` // sticky（默认，失败才换）/ round_robin（每次请求轮换）
+			KeyCooldown   string `json:"key_cooldown"`   // 失败冷却基数，默认 10m
+			MaxCooldown   string `json:"max_cooldown"`   // 冷却封顶，默认 2h
+			Endpoints     []struct {
 				Name     string            `json:"name"`
 				BaseURL  string            `json:"base_url"`
 				ModelMap map[string]string `json:"model_map,omitempty"`
@@ -333,6 +334,8 @@ func Default() *Config {
 	c.Global.Enabled = true
 	// Relay 中转站默认：state 落在数据目录，冷却基数 10m / 封顶 2h（relay.Options.normalize 再兜底）。
 	c.Providers.Relay.StateFile = "./data/relay.json"
+	// 生产默认粘性选号：长流式任务不跨站点切换，失败/冷却才换 key。
+	c.Providers.Relay.SelectionMode = "sticky"
 	c.Providers.Relay.KeyCooldown = "10m"
 	c.Providers.Relay.MaxCooldown = "2h"
 	// 出站指纹默认伪造官方 WorkBuddy 桌面端：UA 三段式 + X-IDE-* 头组
@@ -651,6 +654,14 @@ func (c *Config) normalize() error {
 		return fmt.Errorf("pool.selection_mode: must be weighted or priority, got %q", c.Pool.SelectionMode)
 	} else {
 		c.Pool.SelectionMode = v
+	}
+	// relay 选号：生产默认 sticky，显式 round_robin 可切回原轮换行为。
+	if v := strings.ToLower(strings.TrimSpace(c.Providers.Relay.SelectionMode)); v == "" {
+		c.Providers.Relay.SelectionMode = "sticky"
+	} else if v != "sticky" && v != "round_robin" {
+		return fmt.Errorf("providers.relay.selection_mode: must be sticky or round_robin, got %q", c.Providers.Relay.SelectionMode)
+	} else {
+		c.Providers.Relay.SelectionMode = v
 	}
 	if c.Upstream.TimeoutSeconds <= 0 {
 		c.Upstream.TimeoutSeconds = 120

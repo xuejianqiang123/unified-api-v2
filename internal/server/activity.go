@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"os"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -411,11 +412,47 @@ func activitySnapshotMerged(h *Handler) []activityEntry {
 			}
 		}
 	}
+	// relay 账号列落地时存的是「站点名 / 脱敏key」，但历史行（以及池里 key 被删后
+	// 的残留行）可能是早前写入的裸指纹 `relay:<fp>`。这里统一翻译一次：
+	// 写入口已翻译新记录，读出口兜底历史记录，两处都改才能让整窗口都对应得上。
+	for i := range recent {
+		recent[i].Account = h.labelRelayAccount(recent[i].Provider, recent[i].Account)
+	}
 	sort.Slice(recent, func(i, j int) bool { return recent[i].At.After(recent[j].At) })
 	if len(recent) > activityCap {
 		recent = recent[:activityCap]
 	}
 	return recent
+}
+
+// labelRelayAccount 把 relay 的裸指纹账号标签翻译成「站点名 / 脱敏key」。
+//
+// 只处理 `relay:<16位hex>` 这一种形态；已经是可读标签、或非 relay provider 的记录
+// 原样返回。池里查不到该指纹（key 已被删/被替换）时保留原样——宁可显示指纹，
+// 也不要变成空串让人以为「这条记录没有账号」。
+func (h *Handler) labelRelayAccount(provider, account string) string {
+	if provider != "relay" || account == "" {
+		return account
+	}
+	const prefix = "relay:"
+	if !strings.HasPrefix(account, prefix) {
+		return account // 已是可读标签
+	}
+	fp := strings.TrimPrefix(account, prefix)
+	if len(fp) != 16 {
+		return account
+	}
+	for _, c := range fp {
+		if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) {
+			return account
+		}
+	}
+	if rp := h.relayPool(); rp != nil {
+		if label := rp.LabelOf(fp); label != "" {
+			return label
+		}
+	}
+	return account
 }
 
 // modelAgg 单模型（provider+上游模型名）的请求汇总。

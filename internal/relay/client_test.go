@@ -159,6 +159,38 @@ func TestNonRetryableStopsImmediately(t *testing.T) {
 	}
 }
 
+// 失败响应也必须带 X-Relay-Key：分发层靠它把失败尝试写进面板请求日志，
+// 否则被 failover 替换的那条 relay 记录没有账号标签，无从判断是哪把 key 挂了。
+func TestFailureResponseCarriesKeyFingerprint(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		status  int
+		body    string
+		attempt int
+	}{
+		{"non_retryable", 400, `{"error":{"message":"model_not_found"}}`, 1},
+		{"exhausted", 401, `{"error":{"message":"invalid key"}}`, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv, _, _ := fakeUpstream([]int{tc.status}, []string{tc.body})
+			defer srv.Close()
+			p, _ := New(Options{
+				StateFile: t.TempDir() + "/r.json", CooldownBase: time.Minute, MaxAttempts: tc.attempt,
+				Seed: []EndpointSeed{{Name: "a", BaseURL: srv.URL, Keys: []KeySeed{{Key: "sk-fp"}}}},
+			})
+			rec := httptest.NewRecorder()
+			NewClient(p).Chat(rec, httptest.NewRequest(http.MethodPost, "/v1/chat/completions",
+				strings.NewReader(string(chatBody("m")))))
+			if rec.Code != tc.status {
+				t.Fatalf("status=%d want %d", rec.Code, tc.status)
+			}
+			if got, want := rec.Header().Get("X-Relay-Key"), fingerprint("sk-fp"); got != want {
+				t.Fatalf("X-Relay-Key=%q want %q（失败尝试无法进面板账号列）", got, want)
+			}
+		})
+	}
+}
+
 func TestTestKey(t *testing.T) {
 	srv, _, _ := fakeUpstream([]int{200}, []string{`{"choices":[{"message":{"content":"pong"}}]}`})
 	defer srv.Close()

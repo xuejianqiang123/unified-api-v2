@@ -27,7 +27,7 @@ var panelIndexHTML []byte
 // 用途：面板反复出现「改了但页面还是旧样子」的沟通成本，根因往往是浏览器/客户端
 // 加载的是旧页面。顶栏显示构建号后，用户一眼就能判断是否已加载新版本；每次整改
 // 面板就递增一次 hi 标记（r28 = 第 28 轮）。
-const panelBuildStamp = "面板 r39 · 2026-11-27 · relay 分发启用与非流式长度修复"
+const panelBuildStamp = "面板 r47 · 2026-11-28 · relay 日志账号列与账号页对齐"
 
 func (h *Handler) panelRoot(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {
@@ -582,6 +582,9 @@ func (h *Handler) panelAPI(w http.ResponseWriter, r *http.Request) {
 		h.panelProviderOrder(w, r)
 	case p == "/accounts" && method == http.MethodGet:
 		h.panelAccounts(w, r)
+	// WorkBuddy 账号彻底删除（文件 + 池 + state.json 三处一起，见 panel_accounts.go）。
+	case p == "/workbuddy/remove" && method == http.MethodPost:
+		h.panelWBRemove(w, r)
 	case p == "/pool" && method == http.MethodGet:
 		h.panelPool(w, r)
 	case p == "/quota" && method == http.MethodGet:

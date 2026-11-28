@@ -47,7 +47,11 @@ type Options struct {
 	CooldownBase time.Duration
 	CooldownMax  time.Duration
 	MaxAttempts  int
-	Seed         []EndpointSeed
+	// SelectionMode 选号策略：
+	//   - "sticky"（生产默认）：成功请求连续用同一把 key，失败/冷却才换；
+	//   - "round_robin"：每次请求换下一把健康 key（原行为，配置可切回）。
+	SelectionMode string
+	Seed          []EndpointSeed
 }
 
 // normalize 归一：空值回落默认，非法值报错（fail-fast，风格同 cmd/server config.normalize）。
@@ -64,6 +68,14 @@ func (o Options) normalize() (Options, error) {
 	}
 	if o.MaxAttempts <= 0 {
 		o.MaxAttempts = DefaultMaxAttempts
+	}
+	o.SelectionMode = strings.ToLower(strings.TrimSpace(o.SelectionMode))
+	if o.SelectionMode == "" {
+		// 包级默认保持 round_robin（库调用方零回归）；生产默认由 cmd/server 显式设 sticky。
+		o.SelectionMode = "round_robin"
+	}
+	if o.SelectionMode != "round_robin" && o.SelectionMode != "sticky" {
+		return o, fmt.Errorf("selection_mode: must be sticky or round_robin, got %q", o.SelectionMode)
 	}
 	return o, nil
 }

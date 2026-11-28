@@ -190,26 +190,49 @@ func (h *Handler) aliasModelList() []map[string]any {
 
 // recordDispatchAttempt 为分发层的单次 provider 尝试补一条活动记录。
 //
-// 只补 codearts / loomy：workbuddy 走 chatStat.done、trae 走 TraeClient.Chat、
+// 补 codearts / loomy / relay：workbuddy 走 chatStat.done、trae 走 TraeClient.Chat、
 // 豆包走 dbserver.recordDBActivity，三家已在各自出口埋点，这里再记就会双计。
+// relay 内部换 key 对分发层透明（Client.Chat 只在最终成功/失败时写一次响应），
+// 所以分发层记一条 provider 级尝试既不漏也不双计。
 // 对已经有埋点的 provider，被 failover 替换时只调 wbActivity.markSuperseded 打标，
 // 不新增记录。
-func recordDispatchAttempt(p string, rewritten []byte, aliasName string, cap *streamCaptureWriter,
+func (h *Handler) recordDispatchAttempt(p string, rewritten []byte, aliasName string, cap *streamCaptureWriter,
 	start time.Time, superseded bool) {
 
-	if p != "codearts" && p != "loomy" {
+	if p != "codearts" && p != "loomy" && p != "relay" {
 		return
 	}
 	status := cap.status
 	if status == 0 {
 		status = http.StatusOK // fallbackReplay 的兜底状态（未显式 WriteHeader）
 	}
-	// 账号标签由 provider 通过 per-request probe 写入；分发层不猜。
+	// 账号标签优先用 provider 通过 per-request probe 写入的值；
+	// relay 没有自己的埋点，改由它写出的 X-Relay-Key 指纹标识本次使用的 key
+	// （只记指纹，不落明文 key）。
 	account := cap.account.get()
+	if p == "relay" && account == "" {
+		if fp := cap.hdr.Get("X-Relay-Key"); fp != "" {
+			// 指纹 → 「站点名 / 脱敏key」：与账号页、中转站页同一套标签。
+			// 只用指纹会让人对不上是哪个站点在跑（2026-11-28 实测反馈）；
+			// 池里查不到就退回指纹形式，保留可辨识性而不是留空。
+			account = "relay:" + fp
+			if rp := h.relayPool(); rp != nil {
+				if label := rp.LabelOf(fp); label != "" {
+					account = label
+				}
+			}
+		}
+	}
+	// 流式标记必须取自本次请求体：此前写死 false，长流式任务在面板上
+	// 被显示成非流式，掩盖了真实链路形态（2026-11-28 用户实测反馈）。
+	var reqShape struct {
+		Stream bool `json:"stream"`
+	}
+	_ = json.Unmarshal(rewritten, &reqShape)
 	if superseded {
 		recordActivity(activityEntry{
 			At: time.Now(), Provider: p, Model: parseModelFromBody(rewritten), Alias: aliasName,
-			Account: account, Status: status, MS: time.Since(start).Milliseconds(), Stream: false,
+			Account: account, Status: status, MS: time.Since(start).Milliseconds(), Stream: reqShape.Stream,
 			Tokens: -1, Superseded: true,
 		})
 		return
@@ -217,14 +240,14 @@ func recordDispatchAttempt(p string, rewritten []byte, aliasName string, cap *st
 	// 成功/最终失败：正常记一条。
 	recordActivity(activityEntry{
 		At: time.Now(), Provider: p, Model: parseModelFromBody(rewritten), Alias: aliasName,
-		Account: account, Status: status, MS: time.Since(start).Milliseconds(), Stream: false, Tokens: -1,
+		Account: account, Status: status, MS: time.Since(start).Milliseconds(), Stream: reqShape.Stream, Tokens: -1,
 	})
 }
 
 // markAttemptSuperseded 给已有埋点的 provider 打「被替换」标记（不新增记录）。
 func (h *Handler) markAttemptSuperseded(p string, start time.Time) {
-	if p == "codearts" || p == "loomy" {
-		return // 这两家由 recordDispatchAttempt 直接写 Superseded，不重复打标
+	if p == "codearts" || p == "loomy" || p == "relay" {
+		return // 这几家由 recordDispatchAttempt 直接写 Superseded，不重复打标
 	}
 	if p == "doubao" {
 		if h.cfg.DoubaoMarkSuperseded != nil {
@@ -292,7 +315,7 @@ func (h *Handler) dispatchUnifiedAlias(w http.ResponseWriter, r *http.Request, b
 				if p == "codearts" {
 					h.codeartsCool.noteSuccess()
 				}
-				recordDispatchAttempt(p, rewritten, model, cap, start, false)
+				h.recordDispatchAttempt(p, rewritten, model, cap, start, false)
 				if !cap.committed {
 					// 理论上 2xx 会触发 commit；兜底回放（如 mock 只 WriteHeader 无 body）。
 					cap.fallbackReplay()
@@ -307,7 +330,7 @@ func (h *Handler) dispatchUnifiedAlias(w http.ResponseWriter, r *http.Request, b
 			cls := cap.failClass()
 			if !cls.Retryable() {
 				// 不可重试的失败是本次请求的最终响应，不算「被替换」。
-				recordDispatchAttempt(p, rewritten, model, cap, start, false)
+				h.recordDispatchAttempt(p, rewritten, model, cap, start, false)
 				log.Printf("failover 停止：provider=%s class=%s（%s，换家无用）", p, cls, cls.explain())
 				cap.fallbackReplay()
 				return newBody, true, model
@@ -318,7 +341,7 @@ func (h *Handler) dispatchUnifiedAlias(w http.ResponseWriter, r *http.Request, b
 				h.codeartsCool.noteRateLimit(time.Now(), codeartsCoolBase)
 			}
 			// 可重试失败：记一条被替换的尝试（已有埋点的 provider 只打标，不双计）。
-			recordDispatchAttempt(p, rewritten, model, cap, start, true)
+			h.recordDispatchAttempt(p, rewritten, model, cap, start, true)
 			h.markAttemptSuperseded(p, start)
 			log.Printf("failover：provider=%s class=%s（%s）→ 尝试下一候选", p, cls, cls.explain())
 		}
@@ -384,7 +407,7 @@ func (h *Handler) dispatchUnifiedAlias(w http.ResponseWriter, r *http.Request, b
 			h.codeartsCool.noteRateLimit(time.Now(), codeartsCoolBase)
 		}
 	}
-	recordDispatchAttempt(name, rewritten, model, cap, start, false)
+	h.recordDispatchAttempt(name, rewritten, model, cap, start, false)
 	if !cap.committed {
 		cap.fallbackReplay()
 	}

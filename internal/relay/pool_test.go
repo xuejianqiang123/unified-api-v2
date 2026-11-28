@@ -77,6 +77,56 @@ func TestRoundRobin(t *testing.T) {
 	}
 }
 
+// 粘性优先：成功请求连续使用同一把 key，只有失败（NoteFail 推进游标）
+// 或该 key 被冷却/停用才切到下一把。round_robin 仍保留为显式可选项。
+func TestStickySelectionKeepsKeyUntilFailure(t *testing.T) {
+	seed := []EndpointSeed{{Name: "relay-A", BaseURL: "https://api.example.com/v1",
+		Keys: []KeySeed{{Key: "sk-sticky-a"}, {Key: "sk-sticky-b"}}}}
+	newPool := func(mode string) *Pool {
+		t.Helper()
+		p, err := New(Options{
+			StateFile: filepath.Join(t.TempDir(), "relay.json"), CooldownBase: time.Hour,
+			MaxAttempts: 4, SelectionMode: mode, Seed: seed,
+		})
+		if err != nil {
+			t.Fatalf("New(%s): %v", mode, err)
+		}
+		return p
+	}
+
+	sticky := newPool("sticky")
+	a, _ := sticky.Pick()
+	b, _ := sticky.Pick()
+	if a.Fp != b.Fp {
+		t.Fatalf("sticky 连续两次选号不同（%s → %s），长任务会跨站点切换", a.Fp, b.Fp)
+	}
+	sticky.NoteSuccess(a.Fp)
+	c, _ := sticky.Pick()
+	if c.Fp != a.Fp {
+		t.Fatalf("sticky 成功后不应换 key：%s → %s", a.Fp, c.Fp)
+	}
+	sticky.NoteFail(a.Fp, FailAuth, "key 失效")
+	d, _ := sticky.Pick()
+	if d.Fp == a.Fp {
+		t.Fatalf("sticky 失败后应切到下一把，仍选中 %s", d.Fp)
+	}
+	// 400/404 这类不罚 key 的失败也要推进游标，否则会一直撞同一家不支持的模型。
+	// 先把 a 从冷却恢复，保证有两把健康 key 可选（否则只有 b 一把，换不动）。
+	sticky.NoteSuccess(a.Fp)
+	sticky.NoteNonRetryable(d.Fp)
+	e, _ := sticky.Pick()
+	if e.Fp == d.Fp {
+		t.Fatalf("sticky 不可重试失败后应换 key，仍选中 %s", e.Fp)
+	}
+
+	rr := newPool("round_robin")
+	x, _ := rr.Pick()
+	y, _ := rr.Pick()
+	if x.Fp == y.Fp {
+		t.Fatalf("显式 round_robin 仍应每次换 key，实际连续选中 %s", x.Fp)
+	}
+}
+
 func TestCooldownAndRecover(t *testing.T) {
 	p := seedPool(t, 2)
 	l1, _ := p.Pick()

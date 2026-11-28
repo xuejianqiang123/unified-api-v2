@@ -118,6 +118,7 @@ func (c *Client) Chat(w http.ResponseWriter, r *http.Request) {
 	var lastStatus int
 	var lastHeader http.Header
 	var lastBody []byte
+	var lastFp string
 	maxAttempts := c.pool.opts.MaxAttempts
 
 	for attempts < maxAttempts {
@@ -164,7 +165,7 @@ func (c *Client) Chat(w http.ResponseWriter, r *http.Request) {
 				resp.Body.Close()
 				if relayEmptyCompletion(full) {
 					c.pool.NoteFail(lease.Fp, FailTransient, "200 空 choices（假成功）")
-					lastStatus, lastHeader, lastBody = resp.StatusCode, resp.Header.Clone(), full
+					lastStatus, lastHeader, lastBody, lastFp = resp.StatusCode, resp.Header.Clone(), full, lease.Fp
 					continue
 				}
 				c.pool.NoteSuccess(lease.Fp)
@@ -187,7 +188,9 @@ func (c *Client) Chat(w http.ResponseWriter, r *http.Request) {
 			}
 			c.pool.NoteSuccess(lease.Fp)
 			for k, vals := range resp.Header {
-				if isHopByHopRelay(k) {
+				// 流式 body 逐块写出，声明长度同样不可信；Go http.Client 已按
+				// 自动解压后的内容处理编码头，透传会误导下游二次解压。
+				if isHopByHopRelay(k) || isBodyDerivedRelay(k) {
 					continue
 				}
 				for _, v := range vals {
@@ -203,12 +206,15 @@ func (c *Client) Chat(w http.ResponseWriter, r *http.Request) {
 
 		// 失败：读一点错误正文做分类，然后冷却这把 key 换下一把。
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, relayErrBodyCap))
-		lastStatus, lastHeader, lastBody = resp.StatusCode, resp.Header.Clone(), errBody
+		lastStatus, lastHeader, lastBody, lastFp = resp.StatusCode, resp.Header.Clone(), errBody, lease.Fp
 		resp.Body.Close()
 		kind := classifyResponse(resp.StatusCode, errBody)
 		if nonRetryable(resp.StatusCode) {
 			// 参数/模型问题：不罚 key，立即把最终失败写回，避免白烧其它 key。
-			writeRelayResponse(w, lastStatus, lastHeader, lastBody, "")
+			// sticky 模式下仍推进游标，防止后续请求反复撞同一家不支持该模型的站点。
+			c.pool.NoteNonRetryable(lease.Fp)
+			// 指纹头让分发层日志能标出是哪把 key 被上游拒绝（成功分支也已写此头）。
+			writeRelayResponse(w, lastStatus, lastHeader, lastBody, "", lease.Fp)
 			return
 		}
 		c.pool.NoteFail(lease.Fp, kind, string(errBody))
@@ -220,7 +226,7 @@ func (c *Client) Chat(w http.ResponseWriter, r *http.Request) {
 			"relay 无健康 key：请检查站点的 key 是否全部失效或被冷却")
 		return
 	}
-	writeRelayResponse(w, lastStatus, lastHeader, lastBody, "")
+	writeRelayResponse(w, lastStatus, lastHeader, lastBody, "", lastFp)
 }
 
 // TestKey 面板「测试」用：用指定 key 发一个最小 chat 请求，返回状态码与摘要。
@@ -264,9 +270,11 @@ func (c *Client) TestKey(ctx context.Context, fp string, model string) (int, str
 }
 
 // writeRelayResponse 把上游失败响应原样写回（脱敏：不透传可能含 key 的头）。
-func writeRelayResponse(w http.ResponseWriter, status int, hdr http.Header, body []byte, extra string) {
+func writeRelayResponse(w http.ResponseWriter, status int, hdr http.Header, body []byte, extra, fp string) {
 	for k, vals := range hdr {
-		if isHopByHopRelay(k) || strings.EqualFold(k, "Authorization") {
+		// 错误正文被 relayErrBodyCap 截断后写出，长度必然与上游声明不同；
+		// 沿用 r39 的同口径：丢弃 body 派生头，由 net/http 按实际 body 生成。
+		if isHopByHopRelay(k) || isBodyDerivedRelay(k) || strings.EqualFold(k, "Authorization") {
 			continue
 		}
 		for _, v := range vals {
@@ -275,6 +283,9 @@ func writeRelayResponse(w http.ResponseWriter, status int, hdr http.Header, body
 	}
 	if extra != "" {
 		w.Header().Set("X-Relay-Note", extra)
+	}
+	if fp != "" {
+		w.Header().Set("X-Relay-Key", fp)
 	}
 	w.WriteHeader(status)
 	_, _ = w.Write(body)

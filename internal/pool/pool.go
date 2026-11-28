@@ -309,6 +309,24 @@ func (p *Pool) Add(a *auth.Auth) {
 	p.upsertLocked(a)
 }
 
+// Remove 从池中剔除单个账号并立即落盘，返回该账号是否存在。
+//
+// 与 SyncToDir 的区别：SyncToDir 是"按目录全量对齐"，适合热加载；这里是
+// "用户明确删掉某一个号"的意图，必须立刻生效且持久化——否则凭证文件删了、
+// 进程内仍能用（假删除），或重启后从 state.json 复活。
+//
+// 调用方负责先删/备份凭证文件；本方法只动内存与 state.json，不碰 auths 目录。
+func (p *Pool) Remove(uid string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if _, ok := p.byUID[uid]; !ok {
+		return false
+	}
+	delete(p.byUID, uid)
+	p.saveLocked()
+	return true
+}
+
 // SyncToDir 用最新扫描结果对齐池：新账号加入、消失的账号剔除（状态保留）。
 // 剔除结果持久化回 state.json，避免已删账号在下次启动时被 load() 复活。
 func (p *Pool) SyncToDir(auths []*auth.Auth) {

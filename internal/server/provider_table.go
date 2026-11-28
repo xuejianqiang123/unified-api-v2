@@ -13,6 +13,8 @@ import (
 	"context"
 	"io"
 	"net/http"
+
+	"unified-api-v2/internal/relay"
 )
 
 // ProviderEntry 是一个 provider 的接线描述。
@@ -40,6 +42,11 @@ type ProviderEntry struct {
 	Panel func(ctx context.Context) CodeArtsPanelInfo
 	// Reason 未接线时给用户的提示（指向该检查什么）。
 	Reason string
+	// Relay 指向 relay 号池（仅 relay 条目非 nil）。分发层用它把 X-Relay-Key
+	// 回传的指纹翻译成「站点名 / 脱敏 key」，否则请求日志的账号列只有裸指纹，
+	// 用户无法与账号页对应（2026-11-28 实测反馈）。
+	// 注意：面板 CRUD 直接用 Config.Relay，不依赖本字段；这里只服务展示翻译。
+	Relay *relay.Pool
 }
 
 // buildProviderTable 把 Config 里的扁平字段装配成注册表。
@@ -97,11 +104,17 @@ func (c Config) buildProviderTable() map[string]*ProviderEntry {
 	// 网关只做标准 OpenAI 反代 + 内部换 key。无签到能力。
 	var relayChat func(http.ResponseWriter, *http.Request)
 	var relayHealth func() (int, int)
+	var relayPool *relay.Pool
 	// 号池已就绪但分发未启用时：保留表条目（白名单/优先序可见），Chat 留 nil 表示未接线。
 	// 面板 CRUD 走 c.Relay 本身，不经过这里，所以未启用也能增删站点/key。
-	if c.Relay != nil && c.RelayEnabled {
-		relayChat = c.Relay.Chat
-		relayHealth = c.Relay.Pool().Health
+	if c.Relay != nil {
+		// 号池与分发开关解耦：即使未启用分发，日志翻译仍需要池子（历史记录里
+		// 可能有该池 key 的尝试）。Chat 才受 RelayEnabled 约束。
+		relayPool = c.Relay.Pool()
+		if c.RelayEnabled {
+			relayChat = c.Relay.Chat
+			relayHealth = relayPool.Health
+		}
 	}
 	t["relay"] = &ProviderEntry{
 		Name:        "relay",
@@ -109,6 +122,7 @@ func (c Config) buildProviderTable() map[string]*ProviderEntry {
 		AliasHeader: true,
 		Order:       60,
 		Healthy:     relayHealth,
+		Relay:       relayPool,
 		Reason:      "检查 providers.relay.enabled 与 relay.json 是否配置了 key",
 	}
 
@@ -121,6 +135,15 @@ func (h *Handler) provider(name string) *ProviderEntry {
 		return nil
 	}
 	return h.providers[name]
+}
+
+// relayPool 返回 relay 号池（未接线/未装配时为 nil）。
+// 分发层用它把 X-Relay-Key 指纹翻译成可读账号标签。
+func (h *Handler) relayPool() *relay.Pool {
+	if e := h.provider("relay"); e != nil {
+		return e.Relay
+	}
+	return nil
 }
 
 // invokeProvider 是**唯一**知道「怎么调用一家 provider」的函数。

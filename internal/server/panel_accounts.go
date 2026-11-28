@@ -15,6 +15,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"os/exec"
@@ -434,4 +435,90 @@ func (h *Handler) panelDBRemove(w http.ResponseWriter, r *http.Request) {
 	}
 	out, status := h.doubaoAdmin(http.MethodPost, "/admin/accounts/remove", body)
 	panelJSON(w, status, out)
+}
+
+// panelWBRemove POST /api/panel/workbuddy/remove
+//
+// body {"uid":"<uid>"}：彻底删除一个 WorkBuddy 账号。
+//
+// 与其它 provider 删除的差别：WorkBuddy 的账号唯一真源是 auths/workbuddy-<uid>.json，
+// 进程内池子只是它的投影。所以删除必须三件事都做，缺一个就是「假删除」：
+//  1. 备份凭证到 <auth_dir>/.trash/ —— 文件里有 refresh token，直接 os.Remove
+//     等于让用户重走 OAuth 设备流，代价远高于多留一份备份；
+//  2. 删除原文件；
+//  3. 从池中剔除（Pool.Remove 会立即落 state.json，否则重启后从 state.json 复活）。
+//
+// 安全边界：
+//   - uid 只做文件名拼接，必须校验不含路径分隔符/点段，避免穿越到 auths 之外；
+//   - 实际删除的路径来自池中记录的 FilePath（AuthByUID），不信任请求体里的路径；
+//   - 请求体里没有 uid 对应的池内账号 → 404，不去猜文件名。
+func (h *Handler) panelWBRemove(w http.ResponseWriter, r *http.Request) {
+	var body struct {
+		UID string `json:"uid"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<16)).Decode(&body); err != nil {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_json", "参数错误")
+		return
+	}
+	uid := strings.TrimSpace(body.UID)
+	if uid == "" {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_request", "uid 不能为空")
+		return
+	}
+	// 路径穿越防护：uid 会参与文件名拼接，绝不能含分隔符或点段。
+	if strings.ContainsAny(uid, `/\`) || uid == "." || uid == ".." ||
+		strings.Contains(uid, "..") {
+		writeOpenAIError(w, http.StatusBadRequest, "bad_request", "uid 含非法字符")
+		return
+	}
+
+	if h.cfg.Pool == nil {
+		writeOpenAIError(w, http.StatusServiceUnavailable, "provider_unavailable", "号池未初始化")
+		return
+	}
+	a := h.cfg.Pool.AuthByUID(uid)
+	if a == nil {
+		writeOpenAIError(w, http.StatusNotFound, "not_found", "账号不存在: "+uid)
+		return
+	}
+
+	dir := h.cfg.AuthDir
+	if dir == "" {
+		dir = "./auths"
+	}
+	// 以池内记录的 FilePath 为准；为空时按惯例拼一个（老文件可能没填）。
+	src := a.FilePath
+	if src == "" {
+		src = filepath.Join(dir, "workbuddy-"+uid+".json")
+	}
+
+	// 1) 备份。备份失败就中止——宁可不删，也不能让凭证无处可寻。
+	trash := filepath.Join(dir, ".trash")
+	if err := os.MkdirAll(trash, 0o700); err != nil {
+		writeOpenAIError(w, http.StatusInternalServerError, "backup_failed", "创建备份目录失败: "+err.Error())
+		return
+	}
+	raw, err := os.ReadFile(src)
+	if err != nil {
+		// 文件已不存在（可能被手工删过）：仍继续移除池内残留，这才是用户要的结果。
+		log.Printf("WARN: [panel] workbuddy remove uid=%s: 读凭证失败（按已删除处理）: %v", uid, err)
+	} else {
+		backup := filepath.Join(trash, filepath.Base(src)+"."+time.Now().Format("20060102-150405"))
+		if err := os.WriteFile(backup, raw, 0o600); err != nil {
+			writeOpenAIError(w, http.StatusInternalServerError, "backup_failed", "备份凭证失败: "+err.Error())
+			return
+		}
+	}
+
+	// 2) 删除原文件。
+	if err := os.Remove(src); err != nil && !os.IsNotExist(err) {
+		writeOpenAIError(w, http.StatusInternalServerError, "remove_failed", "删除凭证文件失败: "+err.Error())
+		return
+	}
+
+	// 3) 从池中剔除并落盘。
+	h.cfg.Pool.Remove(uid)
+	total := len(h.cfg.Pool.List())
+	log.Printf("[panel] workbuddy 账号已删除 uid=%s（剩余 %d 个，备份在 %s）", uid, total, trash)
+	panelJSON(w, http.StatusOK, map[string]any{"ok": true, "removed": uid, "total": total})
 }
