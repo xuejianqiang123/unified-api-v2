@@ -678,8 +678,16 @@ function renderRelayEndpoints(endpoints){
       +'<div class="scroll"><table><tr><th>#</th><th>Key</th><th>名称</th><th>优先级</th><th>状态</th><th>成功/失败</th><th>最近使用</th><th>操作</th></tr>';
     if(!ep.keys.length){h+='<tr><td colspan="8" class="empty">该站点还没有 key</td></tr>';}
     ep.keys.forEach((k,ki)=>{
-      const st=k.disabled?badge('已停用','bad'):(k.cooling?badge('冷却 '+k.cool_remaining_sec+'s','warn'):badge('健康','ok'));
-      const lastErr=k.last_err?('<span title="'+esc(k.last_err)+'"> ·</span>'):'';
+      // 冷却原因要分得清：欠费冷却充值后自动恢复；key 失效必须换 key。
+      // 只显示「冷却 Ns」时用户不知道该充值还是该换 key，是本轮遗留问题的
+      // 另一半（智能网关欠费被当成「key 有问题」）。
+      const coolTxt=k.cool_kind==='quota'?'欠费冷却 '+k.cool_remaining_sec+'s'
+        :(k.cooling?'冷却 '+k.cool_remaining_sec+'s':'健康');
+      const st=k.disabled?badge('已停用','bad'):badge(coolTxt,k.cooling?'warn':'ok');
+      // 失败原因直接展示（不再只给一个 "·"）：这正是「woken 报 model_not_found
+      // 却看不出到底哪里错」的根源 —— 错误藏在 title 里，没人会去 hover。
+      // 长文案由后端 summarizeUpstreamErr 压成可读一行，不会撑破表格。
+      const lastErr=k.last_err?('<div class="small" style="color:var(--bad);margin-top:3px;max-width:420px;overflow-wrap:anywhere" title="'+esc(k.last_err)+'">'+esc(k.last_err)+'</div>'):'';
       h+='<tr>'
         +'<td class="mono">'+(ki+1)+'</td>'
         +'<td class="mono" title="'+esc(k.fingerprint)+'">'+esc(k.masked)+'</td>'

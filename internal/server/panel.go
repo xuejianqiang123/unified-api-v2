@@ -27,7 +27,7 @@ var panelIndexHTML []byte
 // 用途：面板反复出现「改了但页面还是旧样子」的沟通成本，根因往往是浏览器/客户端
 // 加载的是旧页面。顶栏显示构建号后，用户一眼就能判断是否已加载新版本；每次整改
 // 面板就递增一次 hi 标记（r28 = 第 28 轮）。
-const panelBuildStamp = "面板 r49 · 2026-11-28 · 中转站额度自动避让 + 站点/key 两级优先级（修额度区 TDZ）"
+const panelBuildStamp = "面板 r50 · 2026-11-28 · 额度冷却自愈 + 错误可诊断（失败原因直接可见）"
 
 func (h *Handler) panelRoot(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path != "/" {

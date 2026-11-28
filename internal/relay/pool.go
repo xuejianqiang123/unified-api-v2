@@ -250,6 +250,7 @@ func (p *Pool) NoteSuccess(fp string) {
 	}
 	k := &p.state.Endpoints[eidx].Keys[kidx]
 	k.CoolUntil = time.Time{}
+	k.CoolKind = ""
 	k.ConsecFails = 0
 	k.ErrTotal = 0
 	k.LastErr = ""
@@ -259,6 +260,81 @@ func (p *Pool) NoteSuccess(fp string) {
 		rt.rateStreak = 0
 	}
 	_ = p.saveLocked()
+}
+
+// HealQuotaCooldown 额度恢复后解除「额度类」冷却，让 key 立刻回到选号池。
+//
+// 要解决的问题（2026-11-28 排查智能网关时发现的死锁）：账户余额为负时上游回
+// 「用户额度不足」，被归为 FailQuota 并冷却 CooldownMax/2（1 小时）。而冷却
+// 只能由成功请求的 NoteSuccess 清除，key 冷却中又不会被 Pick 选中 —— 用户
+// 充值后仍要干等 1 小时，或手动「停用→启用」走 ToggleKey 才能恢复。
+//
+// 只解除确知额度已恢复的站点上的额度类冷却：
+//   - Quota 为空或仍耗尽 → 不动（不知道就别乱动，也避免白撞上游）；
+//   - CoolKind 不是 quota → 不动（401 失效 key 放回来只会白撞；
+//     429 的指数退避是防封号手段，不能被额度刷新顺手清掉）。
+// looksLikeQuotaErr 判断一条错误文案是否属于「额度/余额耗尽」。
+// 仅用于兼容没有 CoolKind 的历史冷却记录；新记录一律以 CoolKind 为准。
+// 必须同时排除认证类字样：new-api 的 401 文案里也可能出现「额度」二字。
+func looksLikeQuotaErr(msg string) bool {
+	lower := strings.ToLower(msg)
+	if lower == "" {
+		return false
+	}
+	for _, bad := range []string{"401", "403", "unauthorized", "invalid token", "invalid api key", "令牌", "无效的 key", "无效key"} {
+		if strings.Contains(lower, bad) {
+			return false
+		}
+	}
+	for _, kw := range []string{"insufficient_quota", "quota", "balance", "余额", "额度不足", "额度已用", "exhausted", "credit"} {
+		if strings.Contains(lower, kw) {
+			return true
+		}
+	}
+	return false
+}
+
+func (p *Pool) HealQuotaCooldown() {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	now := time.Now()
+	changed := false
+	for ei := range p.state.Endpoints {
+		e := &p.state.Endpoints[ei]
+		// 只处理「确知额度已恢复」的站点：Quota 为空（没配凭据/从未取回）
+		// 时不能动，否则一次网络抖动就顺手把冷却清了，又会去撞上游。
+		if e.Quota == nil || e.Quota.Exhausted() {
+			continue
+		}
+		for ki := range e.Keys {
+			k := &e.Keys[ki]
+			if !now.Before(k.CoolUntil) {
+				continue
+			}
+			// 只解除额度类冷却：401 失效 key 被放回池子会白撞，
+			// 429 的指数退避也要保留（那是防封号的手段）。
+			//
+			// CoolKind 为空的历史数据（该字段 r50 才加）：冷却时长相同但不能
+			// 直接当额度类处理——升级后若不解，用户充值了仍要干等 1 小时，
+			// 等于修复无效。这里退一步用错误文案判定额度类（与
+			// classifyResponse 同一批关键词），并且要求**不含**认证类字样，
+			// 避免把 401 老记录误放回池子。
+			if k.CoolKind != "" && k.CoolKind != string(FailQuota) {
+				continue
+			}
+			if k.CoolKind == "" && !looksLikeQuotaErr(k.LastErr) {
+				continue
+			}
+			k.CoolUntil = time.Time{}
+			k.CoolKind = ""
+			k.ConsecFails = 0
+			k.LastErr = ""
+			changed = true
+		}
+	}
+	if changed {
+		_ = p.saveLocked()
+	}
 }
 
 // NoteFail 失败回写：按类别打冷却。auth 长冷却、rate 指数退避、quota 中长、transient 短。
@@ -273,7 +349,7 @@ func (p *Pool) NoteFail(fp string, kind FailKind, errMsg string) {
 	k := &p.state.Endpoints[eidx].Keys[kidx]
 	k.ConsecFails++
 	k.ErrTotal++
-	k.LastErr = truncate(errMsg, 120)
+	k.LastErr = summarizeUpstreamErr(errMsg, 240)
 	rt := p.states[fp]
 	if rt == nil {
 		rt = &keyRuntime{}
@@ -303,6 +379,7 @@ func (p *Pool) NoteFail(fp string, kind FailKind, errMsg string) {
 		cd = p.opts.CooldownBase
 	}
 	k.CoolUntil = now.Add(cd)
+	k.CoolKind = string(kind)
 	// sticky 模式下失败才推进游标：本次请求内若还有重试机会，下一次 Pick
 	// 会取下一把健康 key；成功路径不推进，保证长任务不跨站点切换。
 	if p.opts.SelectionMode == "sticky" {
@@ -345,7 +422,10 @@ func viewOf(k KeyState, now time.Time) map[string]any {
 	return map[string]any{
 		"fingerprint": k.Fingerprint, "name": k.Name, "masked": maskKey(k.Key),
 		"disabled": k.Disabled, "cooling": cool > 0, "cool_remaining_sec": cool,
-		"priority": k.Priority, "consec_fails": k.ConsecFails, "err_total": k.ErrTotal,
+		// cool_kind 让面板区分「因欠费冷却」与「因 key 失效冷却」——
+		// 前者充值后可自愈，后者必须换 key，处理方式完全不同。
+		"cool_kind": k.CoolKind,
+		"priority":  k.Priority, "consec_fails": k.ConsecFails, "err_total": k.ErrTotal,
 		"success_count": k.SuccessCount, "last_err": k.LastErr,
 		"last_success": k.LastSuccess, "last_used": k.LastUsed,
 	}
@@ -666,6 +746,9 @@ func (p *Pool) refreshAllQuotas(ctx context.Context) {
 		_, _ = p.RefreshQuota(c, name)
 		cancel()
 	}
+	// 刷新后立刻尝试解除额度类冷却：这是「用户充值 → 自动恢复」的唯一通路。
+	// 放在整轮末尾而不是每个站点后，避免中途解除后又有站点把游标推走。
+	p.HealQuotaCooldown()
 }
 
 // quotaCredentialSites 返回当前配了账号密码的站点名。
@@ -1034,4 +1117,59 @@ func truncate(s string, n int) string {
 		return s
 	}
 	return string(r[:n]) + "…"
+}
+
+// summarizeUpstreamErr 把上游错误压成「可诊断」的一行。
+//
+// 为什么不直接 truncate：new-api/中转站的错误是整段 JSON，真正有用的信息
+// （哪个模型不存在、该线路下有哪些模型、余额多少）都在 error.message 末尾。
+// 按字符硬切会把 message 切掉一半，用户只剩 "model_not_found" 和
+// "你启用的线路 GPT 标准,国产模型,…" —— 完全不知道该怎么改。
+// （2026-11-28 woken 站点的 last_err 就是这样被截成半截的。）
+//
+// 策略：
+//   - 是 JSON 且带 error.message → 提取 code + message，丢掉无关字段；
+//   - message 仍过长时保留**头部**（通常含「为什么」）并注明已省略；
+//   - 非 JSON 原样，只在超长时保留头部。
+func summarizeUpstreamErr(s string, n int) string {
+	s = strings.TrimSpace(s)
+	if s == "" {
+		return ""
+	}
+	var env struct {
+		Error struct {
+			Code    string `json:"code"`
+			Type    string `json:"type"`
+			Message string `json:"message"`
+		} `json:"error"`
+		Message string `json:"message"`
+	}
+	if err := json.Unmarshal([]byte(s), &env); err == nil {
+		code := env.Error.Code
+		if code == "" {
+			code = env.Error.Type
+		}
+		msg := env.Error.Message
+		if msg == "" {
+			msg = env.Message
+		}
+		if msg != "" || code != "" {
+			out := msg
+			if code != "" && !strings.Contains(msg, code) {
+				out = "[" + code + "] " + msg
+			}
+			return clip(out, n)
+		}
+	}
+	return clip(s, n)
+}
+
+// clip 保留头部，超长时补省略标记。
+func clip(s string, n int) string {
+	s = strings.TrimSpace(s)
+	r := []rune(s)
+	if len(r) <= n {
+		return s
+	}
+	return string(r[:n]) + "…(已截断)"
 }

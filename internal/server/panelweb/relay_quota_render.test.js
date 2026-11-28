@@ -14,13 +14,44 @@ const path = require('node:path');
 
 const html = fs.readFileSync(path.join(__dirname, 'index.html'), 'utf8');
 
-// 抽取一个顶层函数（到下一个行首 function 为止；避免被内嵌 `\n}` 截断）。
+// 按大括号配对抽取一个顶层函数。
+//
+// 不能用「找下一个 \nfunction」：函数之间有空行、函数体内也可能出现
+// `function` 文本，两种都会截错。这里做够用的词法扫描，跳过字符串、
+// 模板串、注释与**正则字面量**（`esc` 里有 /[&<>"']/，不识别正则会把
+// 字符类里的引号当字符串开头，一路吃到函数外）。
 function grab(name) {
   const start = html.indexOf('function ' + name + '(');
   assert.ok(start >= 0, 'index.html 缺少 ' + name);
-  const rest = html.slice(start); // 保留 `function ` 前缀，否则拼出来是语法错误
-  const next = rest.indexOf('\nfunction ');
-  return next >= 0 ? rest.slice(0, next) : rest;
+  let i = html.indexOf('{', start);
+  assert.ok(i > 0, name + ' 缺少函数体');
+  let depth = 0, inStr = null, inCmt = null;
+  const regexPrev = /[([{,;:=!&|?+\-*%<>~^]/;
+  for (; i < html.length; i++) {
+    const c = html[i], prev = html[i - 1];
+    if (inCmt === 'line') { if (c === '\n') inCmt = null; continue; }
+    if (inCmt === 'block') { if (prev === '*' && c === '/') { inCmt = null; } continue; }
+    if (inStr) { if (c === '\\') { i++; continue; } if (c === inStr) inStr = null; continue; }
+    if (c === '/' && html[i + 1] === '/') { inCmt = 'line'; continue; }
+    if (c === '/' && html[i + 1] === '*') { inCmt = 'block'; i++; continue; }
+    if (c === '"' || c === "'" || c === '`') { inStr = c; continue; }
+    if (c === '/' && regexPrev.test(prev || '')) {
+      let j = i + 1, inClass = false;
+      for (; j < html.length; j++) {
+        const d = html[j];
+        if (d === '\\') { j++; continue; }
+        if (d === '[') { inClass = true; continue; }
+        if (d === ']') { inClass = false; continue; }
+        if (d === '/' && !inClass) break;
+        if (d === '\n') break;
+      }
+      i = j;
+      continue;
+    }
+    if (c === '{') depth++;
+    else if (c === '}') { depth--; if (depth === 0) return html.slice(start, i + 1); }
+  }
+  throw new Error('未能配对 ' + name + ' 的大括号');
 }
 
 // 真实渲染环境：把 esc / badge / fmtQuota / fmtReset / relayEndpointIndex / renderRelayQuota
@@ -105,4 +136,50 @@ test('重置倒计时的三种粒度都正常（秒/分/小时）', () => {
   assert.match(mk(300), /5 分后重置/);
   assert.match(mk(7200), /2 小时 0 分后重置/);
   assert.match(mk(0), /已重置/);
+});
+test('key 的失败原因必须直接可见，不能只藏在 title 里', () => {
+  // 现象：woken 的 last_err 明明写着 model_not_found，面板却只渲染一个「·」，
+  // 必须 hover 才看得到 —— 用户反馈「看不出哪里错」的直接原因。
+  const sandbox2 = new Function(
+    '"use strict";let relayData=null;'
+    + grab('esc') + grab('badge') + grab('fmtQuota') + grab('fmtReset')
+    + grab('fmtTime') + grab('tag') + grab('prioBadge') + grab('relayEndpointIndex')
+    + grab('renderRelayQuota') + grab('renderRelayEndpoints')
+    + '; return { renderRelayEndpoints };'
+  )();
+  const out = sandbox2.renderRelayEndpoints([{
+    name: 'A', base_url: 'https://a/v1', priority: 1, quota_configured: false,
+    keys: [{
+      fingerprint: 'fp-x', masked: 'sk-***x', priority: 0, disabled: false,
+      cooling: true, cool_remaining_sec: 100, success_count: 0, err_total: 1,
+      last_err: '[model_not_found] deepseek-v4.1-flash 不存在',
+    }],
+  }]);
+  // 错误正文必须以文本节点出现（不只是 title 属性）
+  const textOnly = out.replace(/<[^>]*>/g, '');
+  assert.match(textOnly, /model_not_found/, '错误原因没有作为可见文本出现（只藏进 title）');
+  assert.match(textOnly, /deepseek-v4\.1-flash/, '错误正文被丢掉');
+});
+
+test('欠费冷却与 key 失效冷却在面板上要能区分', () => {
+  const sb = new Function(
+    '"use strict";let relayData=null;'
+    + grab('esc') + grab('badge') + grab('fmtQuota') + grab('fmtReset')
+    + grab('fmtTime') + grab('tag') + grab('prioBadge') + grab('relayEndpointIndex')
+    + grab('renderRelayQuota') + grab('renderRelayEndpoints')
+    + '; return { renderRelayEndpoints };'
+  )();
+  const mkKey = (kind) => ({
+    fingerprint: 'fp-' + kind, masked: 'sk-***' + kind, priority: 0, disabled: false,
+    cooling: true, cool_remaining_sec: 600, cool_kind: kind,
+    success_count: 0, err_total: 1, last_err: '',
+  });
+  const out = sb.renderRelayEndpoints([{
+    name: 'A', base_url: 'https://a/v1', priority: 1, quota_configured: false,
+    keys: [mkKey('quota'), mkKey('auth')],
+  }]);
+  const text = out.replace(/<[^>]*>/g, '');
+  assert.match(text, /欠费/, '额度类冷却没有明确标成「欠费」，用户不知道该充值');
+  assert.ok(!/欠费/.test(text.split(/sk-\*\*\*/)[2] || ''),
+    'auth 类冷却被误标成欠费（会引导用户去充值，但实际要换 key）');
 });

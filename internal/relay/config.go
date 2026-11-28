@@ -128,6 +128,13 @@ type KeyState struct {
 	Priority     int       `json:"priority"`
 	Disabled     bool      `json:"disabled"`
 	CoolUntil    time.Time `json:"cool_until,omitempty"`
+	// CoolKind 本次冷却的失败类别（auth/rate/quota/transient）。
+	//
+	// 为什么必须落盘：额度/余额耗尽要冷却 1 小时，而冷却只能由成功请求清除，
+	// key 冷却中又不会被选中 → 死锁。用户充值后唯一出路是「额度恢复就主动解除
+	// 额度类冷却」，但这需要知道「这把 key 是因为额度被冷却的」，不能靠
+	// last_err 文本模糊匹配（文案随站点变，且 401 的文案里也可能出现「额度」）。
+	CoolKind     string    `json:"cool_kind,omitempty"`
 	ConsecFails  int       `json:"consec_fails,omitempty"`
 	SuccessCount int64     `json:"success_count,omitempty"`
 	ErrTotal     int64     `json:"err_total,omitempty"`

@@ -266,7 +266,9 @@ func (c *Client) TestKey(ctx context.Context, fp string, model string) (int, str
 		return resp.StatusCode, "OK"
 	}
 	c.pool.NoteFail(fp, classifyResponse(resp.StatusCode, raw), string(raw))
-	return resp.StatusCode, truncate(string(raw), 200)
+	// 与 last_err 用同一套摘要：面板「测试」看到的文案要和落盘的错误一致，
+	// 否则用户按测试结果去站点改配置、却和 last_err 对不上。
+	return resp.StatusCode, summarizeUpstreamErr(string(raw), 240)
 }
 
 // writeRelayResponse 把上游失败响应原样写回（脱敏：不透传可能含 key 的头）。
