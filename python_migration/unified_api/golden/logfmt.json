@@ -1,0 +1,284 @@
+{
+  "schema_version": 1,
+  "title": "阶段 1 logfmt 金向量（Go 录流）",
+  "source_document": "docs/_draft_stage1_basic_pkgs.md §1.6",
+  "language_neutral": true,
+  "cases": [
+    {
+      "case_id": "LOGFMT-T01",
+      "behavior": "ASCII 按字节截断到 10",
+      "input": {
+        "args": {
+          "n": 10,
+          "s": "abcdefghijklmnopqrstuvwxyz"
+        },
+        "fn": "truncate"
+      },
+      "expected": {
+        "result": "abcdefghij"
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestTruncate",
+        "case": "ASCII"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "LOGFMT-T02",
+      "behavior": "CJK 切点落在 rune 中间回退到边界，无 U+FFFD",
+      "input": {
+        "args": {
+          "n": 4,
+          "s": "将在 24 小时后重置限额"
+        },
+        "fn": "truncate"
+      },
+      "expected": {
+        "result": "将"
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestTruncate",
+        "case": "CJK rune 边界回退"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "LOGFMT-T03",
+      "behavior": "纯中文按字节上限截断（9 字节=3 个中文字）",
+      "input": {
+        "args": {
+          "n": 9,
+          "s": "中中中中中"
+        },
+        "fn": "truncate"
+      },
+      "expected": {
+        "result": "中中中"
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestTruncate",
+        "case": "精确字节边界"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "LOGFMT-T04",
+      "behavior": "先 TrimSpace 再截断",
+      "input": {
+        "args": {
+          "n": 20,
+          "s": "  error body  "
+        },
+        "fn": "truncate"
+      },
+      "expected": {
+        "result": "error body"
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestTruncate",
+        "case": "TrimSpace 前置"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "LOGFMT-T05",
+      "behavior": "n\u003c=0 返回空串",
+      "input": {
+        "args": {
+          "n": -1,
+          "s": "abcdefghij"
+        },
+        "fn": "truncate"
+      },
+      "expected": {
+        "result": ""
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestTruncate",
+        "case": "负 n"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "LOGFMT-U01",
+      "behavior": "uid 取前 8 字节",
+      "input": {
+        "args": {
+          "uid": "5895a56c-449f-49e7-8a11-0123456789ab"
+        },
+        "fn": "uid8"
+      },
+      "expected": {
+        "result": "5895a56c"
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestUID8",
+        "case": "完整 UUID"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "LOGFMT-U02",
+      "behavior": "空 uid 返回占位符",
+      "input": {
+        "args": {
+          "uid": ""
+        },
+        "fn": "uid8"
+      },
+      "expected": {
+        "result": "-"
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestUID8",
+        "case": "空 uid"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "LOGFMT-L01",
+      "behavior": "nick(uid8) 标签",
+      "input": {
+        "args": {
+          "nick": "示例昵称甲",
+          "uid": "a1b2c3d4-0000-0000-0000-000000000000"
+        },
+        "fn": "label"
+      },
+      "expected": {
+        "result": "示例昵称甲(a1b2c3d4)"
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestLabel",
+        "case": "昵称非空"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "LOGFMT-L02",
+      "behavior": "nick 为空白时退回 uid8",
+      "input": {
+        "args": {
+          "nick": "   ",
+          "uid": "e5f60718-b"
+        },
+        "fn": "label"
+      },
+      "expected": {
+        "result": "e5f60718"
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestLabel",
+        "case": "昵称空白"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "LOGFMT-L03",
+      "behavior": "uid 与 nick 皆空返回占位符",
+      "input": {
+        "args": {
+          "nick": "",
+          "uid": ""
+        },
+        "fn": "label"
+      },
+      "expected": {
+        "result": "-"
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestLabel",
+        "case": "皆空"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "LOGFMT-W01",
+      "behavior": "显示列宽（CJK 2 列 + ASCII 1 列）",
+      "input": {
+        "args": {
+          "s": "示例昵称甲(a1b2c3d4)"
+        },
+        "fn": "display_width"
+      },
+      "expected": {
+        "result": 20
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestDisplayWidth",
+        "case": "混合"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "LOGFMT-W02",
+      "behavior": "全角括号记 2 列",
+      "input": {
+        "args": {
+          "s": "（全角括号）"
+        },
+        "fn": "display_width"
+      },
+      "expected": {
+        "result": 12
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestDisplayWidth",
+        "case": "全角"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "LOGFMT-P01",
+      "behavior": "右补 ASCII 空格到 6 列",
+      "input": {
+        "args": {
+          "s": "猫",
+          "width": 6
+        },
+        "fn": "pad"
+      },
+      "expected": {
+        "result": "猫    "
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestPad",
+        "case": "中文补空格"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "LOGFMT-P02",
+      "behavior": "已超宽不截断",
+      "input": {
+        "args": {
+          "s": "示例昵称甲(a1b2c3d4)",
+          "width": 8
+        },
+        "fn": "pad"
+      },
+      "expected": {
+        "result": "示例昵称甲(a1b2c3d4)"
+      },
+      "source_go_test": {
+        "file": "internal/logfmt/logfmt_test.go",
+        "test": "TestPad",
+        "case": "超宽不截"
+      },
+      "requires_virtual_clock": false
+    }
+  ]
+}

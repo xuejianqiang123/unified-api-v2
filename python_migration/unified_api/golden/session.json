@@ -1,0 +1,433 @@
+{
+  "schema_version": 1,
+  "title": "阶段 2 session A 岛金向量（Go 真实 ids.go/session.go 调用）",
+  "source_document": "docs/_draft_stage2_data_pkgs.md §4 + docs/阶段2实施计划.md §4 G3c",
+  "language_neutral": true,
+  "cases": [
+    {
+      "case_id": "SESSION-G01",
+      "behavior": "metadata.conversation_id 优先",
+      "input": {
+        "body_b64": "eyJtZXRhZGF0YSI6eyJjb252ZXJzYXRpb25faWQiOiJjb252LTEiLCJ1c2VyX2lkIjoidTEifX0=",
+        "fn": "resolve_conversation_id"
+      },
+      "expected": {
+        "value": "conv-1"
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_test.go",
+        "test": "TestResolveConversationID",
+        "case": "metadata snake_case"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G02",
+      "behavior": "snake 优先于 camel",
+      "input": {
+        "body_b64": "eyJjb252ZXJzYXRpb25faWQiOiJjb252LXMiLCJjb252ZXJzYXRpb25JZCI6ImNvbnYtYyJ9",
+        "fn": "resolve_conversation_id"
+      },
+      "expected": {
+        "value": "conv-s"
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_test.go",
+        "test": "TestResolveConversationID",
+        "case": "snake wins over camel"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G03",
+      "behavior": "只有 user_id → 空串（绝不回落）",
+      "input": {
+        "body_b64": "eyJtZXRhZGF0YSI6eyJ1c2VyX2lkIjoidS00MiJ9fQ==",
+        "fn": "resolve_conversation_id"
+      },
+      "expected": {
+        "value": ""
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_test.go",
+        "test": "TestResolveConversationID",
+        "case": "metadata user_id only"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G04",
+      "behavior": "非字符串 → 空串",
+      "input": {
+        "body_b64": "eyJjb252ZXJzYXRpb25JZCI6MTIzfQ==",
+        "fn": "resolve_conversation_id"
+      },
+      "expected": {
+        "value": ""
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_test.go",
+        "test": "TestResolveConversationID",
+        "case": "non-string value"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G05",
+      "behavior": "metadata 优先于顶层",
+      "input": {
+        "body_b64": "eyJtZXRhZGF0YSI6eyJjb252ZXJzYXRpb25JZCI6ImNvbnYtbWV0YSJ9LCJjb252ZXJzYXRpb25faWQiOiJjb252LXRvcCJ9",
+        "fn": "extract_key"
+      },
+      "expected": {
+        "value": "conv-meta"
+      },
+      "source_go_test": {
+        "file": "internal/session/session_test.go",
+        "test": "TestExtractKeyPriority",
+        "case": "metadata wins"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G06",
+      "behavior": "顶层 conversation_id 优先于 prompt_cache_key",
+      "input": {
+        "body_b64": "eyJjb252ZXJzYXRpb25faWQiOiJjb252LXRvcCIsInByb21wdF9jYWNoZV9rZXkiOiJjYWNoZS0xIn0=",
+        "fn": "extract_key"
+      },
+      "expected": {
+        "value": "conv-top"
+      },
+      "source_go_test": {
+        "file": "internal/session/session_test.go",
+        "test": "TestExtractKeyPriority",
+        "case": "top wins over cache"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G07",
+      "behavior": "prompt_cache_key 兜底",
+      "input": {
+        "body_b64": "eyJwcm9tcHRfY2FjaGVfa2V5IjoiY2FjaGUtb25seSJ9",
+        "fn": "extract_key"
+      },
+      "expected": {
+        "value": "cache-only"
+      },
+      "source_go_test": {
+        "file": "internal/session/session_test.go",
+        "test": "TestExtractKeyPromptCacheKey",
+        "case": "cache fallback"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G08",
+      "behavior": "只有 user_id → 空串（反垄断闸门）",
+      "input": {
+        "body_b64": "eyJ1c2VyX2lkIjoidS00MiJ9",
+        "fn": "extract_key"
+      },
+      "expected": {
+        "value": ""
+      },
+      "source_go_test": {
+        "file": "internal/session/session_test.go",
+        "test": "TestUserIdNoLongerSticky",
+        "case": "no fallback to user_id"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G09",
+      "behavior": "单条中文 user 消息",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50Ijoi5L2g5aW9In1dfQ==",
+        "fn": "turn_key"
+      },
+      "expected": {
+        "value": "u0:你好"
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_test.go",
+        "test": "TestTurnKeyExtraction",
+        "case": "single user"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G10",
+      "behavior": "取最后一条 user（序号区分轮）",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50Ijoi56ys5LiA6ZeuIn0seyJyb2xlIjoiYXNzaXN0YW50IiwiY29udGVudCI6IuetlCJ9LHsicm9sZSI6InVzZXIiLCJjb250ZW50Ijoi56ys5LqM6ZeuIn1dfQ==",
+        "fn": "turn_key"
+      },
+      "expected": {
+        "value": "u2:第二问"
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_test.go",
+        "test": "TestTurnKeyExtraction",
+        "case": "last user wins"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G11",
+      "behavior": "多模态 text+image part 原文摘要",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50IjpbeyJ0eXBlIjoidGV4dCIsInRleHQiOiLnnIvlm74ifSx7InR5cGUiOiJpbWFnZV91cmwiLCJpbWFnZV91cmwiOnsidXJsIjoiZGF0YTp4In19XX1dfQ==",
+        "fn": "turn_key"
+      },
+      "expected": {
+        "value": "u0:看图\n[image_url:d249ba0d]"
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_test.go",
+        "test": "TestTurnKeyExtraction",
+        "case": "multimodal parts text joined"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G12",
+      "behavior": "纯图片 part 非空签名（G1 修复）",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50IjpbeyJ0eXBlIjoiaW1hZ2VfdXJsIiwiaW1hZ2VfdXJsIjp7InVybCI6IngifX1dfV19",
+        "fn": "turn_key"
+      },
+      "expected": {
+        "value": "u0:[image_url:2efaefeb]"
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_signature_test.go",
+        "test": "TestTurnKeyImageOnlyStable",
+        "case": "image only content"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G13",
+      "behavior": "P0: part 内部空白保留原始字节签名",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50IjpbeyJ0eXBlIjogImltYWdlX3VybCIsICJpbWFnZV91cmwiOiB7InVybCI6ICJ4In19XX1dfQ==",
+        "fn": "turn_key"
+      },
+      "expected": {
+        "value": "u0:[image_url:60fb9cf4]"
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_signature_test.go",
+        "test": "TestContentSignatureBounds",
+        "case": "raw bytes with inner spaces"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G14",
+      "behavior": "P0: 首尾空白不影响签名（Go RawMessage strip）",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50IjpbIHsidHlwZSI6ImltYWdlX3VybCIsImltYWdlX3VybCI6eyJ1cmwiOiJ4In19IF19XX0=",
+        "fn": "turn_key"
+      },
+      "expected": {
+        "value": "u0:[image_url:2efaefeb]"
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_signature_test.go",
+        "test": "TestContentSignatureBounds",
+        "case": "raw bytes with outer spaces"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G15",
+      "behavior": "空/null content → 空串",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50IjpudWxsfV19",
+        "fn": "turn_key"
+      },
+      "expected": {
+        "value": ""
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_test.go",
+        "test": "TestTurnKeyExtraction",
+        "case": "null content"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G16",
+      "behavior": "带 user_id → 空串（反垄断闸门）",
+      "input": {
+        "body_b64": "eyJtZXRhZGF0YSI6eyJ1c2VyX2lkIjoidS00MiJ9LCJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50Ijoi6aaW5p2h5raI5oGvIn1dfQ==",
+        "fn": "sticky_fallback_key"
+      },
+      "expected": {
+        "value": ""
+      },
+      "source_go_test": {
+        "file": "internal/session/session_test.go",
+        "test": "TestStickyFallbackKeySuppressedByUserID",
+        "case": "suppressed by user_id"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G17",
+      "behavior": "纯文本首条 + 历史追加同键",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50Ijoi5byA5Zy655m9In0seyJyb2xlIjoiYXNzaXN0YW50IiwiY29udGVudCI6IuWlveeahCJ9LHsicm9sZSI6InVzZXIiLCJjb250ZW50Ijoi57un57utIn1dfQ==",
+        "fn": "sticky_fallback_key"
+      },
+      "expected": {
+        "value": "fb:4a83accbad2c11e13f3418cde3487e83"
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_signature_test.go",
+        "test": "TestStickyFallbackKeyStableWithSignature",
+        "case": "stable with signature"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G18",
+      "behavior": "P0: 首条纯图片非空粘性键",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50IjpbeyJ0eXBlIjoiaW1hZ2VfdXJsIiwiaW1hZ2VfdXJsIjp7InVybCI6Imh0dHBzOi8vaW1nLmV4YW1wbGUvY2F0LnBuZyJ9fV19XX0=",
+        "fn": "sticky_fallback_key"
+      },
+      "expected": {
+        "value": "fb:3e5a765b480067e24728f34524b4b94c"
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_signature_test.go",
+        "test": "TestStickyFallbackKeyFirstImage",
+        "case": "first image fallback"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G19",
+      "behavior": "P0: FNV-1a 按 UTF-8 字节 + uint32 溢出",
+      "input": {
+        "fn": "hash_index",
+        "key": "中文会话键",
+        "n": 9
+      },
+      "expected": {
+        "index": 8
+      },
+      "source_go_test": {
+        "file": "internal/session/session.go",
+        "test": "TestSameKeySameAccount",
+        "case": "中文会话键"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G20",
+      "behavior": "P0: FNV-1a 按 UTF-8 字节 + uint32 溢出",
+      "input": {
+        "fn": "hash_index",
+        "key": "会话键-conv-42",
+        "n": 7
+      },
+      "expected": {
+        "index": 0
+      },
+      "source_go_test": {
+        "file": "internal/session/session.go",
+        "test": "TestSameKeySameAccount",
+        "case": "会话键-conv-42"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G21",
+      "behavior": "P0: FNV-1a 按 UTF-8 字节 + uint32 溢出",
+      "input": {
+        "fn": "hash_index",
+        "key": "😀emoji-key",
+        "n": 5
+      },
+      "expected": {
+        "index": 4
+      },
+      "source_go_test": {
+        "file": "internal/session/session.go",
+        "test": "TestSameKeySameAccount",
+        "case": "😀emoji-key"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G22",
+      "behavior": "会话级 ID：同 key 稳定/异 key 不同（盐只做关系断言）",
+      "input": {
+        "fn": "request_id_relations",
+        "keys": [
+          "conv-a",
+          "conv-b",
+          "conv-c"
+        ]
+      },
+      "expected": {
+        "distinct_ab": true,
+        "distinct_ac": true,
+        "len": 32,
+        "stable": true
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_test.go",
+        "test": "TestRequestIDForKeyDerivation",
+        "case": "relations"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G23",
+      "behavior": "轮级 ID：同轮键稳定/文本或序号不同则不同",
+      "input": {
+        "fn": "turn_request_id_relations",
+        "keys": [
+          "u0:同一个问题",
+          "u0:另一个问题",
+          "u2:同一个问题"
+        ]
+      },
+      "expected": {
+        "distinct_ab": true,
+        "distinct_ac": true,
+        "len": 32,
+        "stable": true
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_test.go",
+        "test": "TestTurnRequestIDDerivation",
+        "case": "relations"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SESSION-G24",
+      "behavior": "空 key：每次新值（无会话内稳定语义）",
+      "input": {
+        "fn": "empty_key_relations"
+      },
+      "expected": {
+        "fresh": true,
+        "len": 32
+      },
+      "source_go_test": {
+        "file": "internal/session/ids_test.go",
+        "test": "TestRequestIDForKeyDerivation",
+        "case": "empty key"
+      },
+      "requires_virtual_clock": false
+    }
+  ]
+}

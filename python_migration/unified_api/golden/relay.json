@@ -1,0 +1,1463 @@
+{
+  "schema_version": 1,
+  "title": "阶段 3 relay 金向量（Go 录流，整包）",
+  "source_document": "docs/阶段3实施计划.md §3.1",
+  "language_neutral": true,
+  "cases": [
+    {
+      "case_id": "RLY-H06",
+      "behavior": "历史 cool_kind=\"\" 欠费文案可自愈",
+      "input": {
+        "ops": [
+          {
+            "op": "set_quota",
+            "name": "s1",
+            "quota": {
+              "enabled": true,
+              "window_used": 0.2,
+              "weekly_used": 1,
+              "window_reset_in": 0,
+              "week_reset_in": 0,
+              "window_limit": 1,
+              "weekly_limit": 5,
+              "fetched_at": "2026-11-29T13:30:51.4865905+08:00"
+            }
+          },
+          {
+            "op": "heal"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "status"
+          }
+        ],
+        "opts": {},
+        "seed": null,
+        "state": {
+          "endpoints": [
+            {
+              "name": "s1",
+              "base_url": "https://s1.example.com/v1",
+              "keys": [
+                {
+                  "fingerprint": "c3fd5bde1456160b",
+                  "key": "sk-1111111111111111",
+                  "priority": 0,
+                  "disabled": false,
+                  "cool_until": "2099-01-01T00:00:00Z",
+                  "last_err": "余额不足",
+                  "last_success": "0001-01-01T00:00:00Z",
+                  "last_used": "0001-01-01T00:00:00Z"
+                }
+              ],
+              "priority": 0
+            }
+          ]
+        }
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          {
+            "endpoint": "s1",
+            "fp": "c3fd5bde1456160b",
+            "ok": true
+          },
+          [
+            {
+              "keys": [
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 0,
+                  "fingerprint": "c3fd5bde1456160b",
+                  "last_err": "",
+                  "masked": "sk-***1111",
+                  "name": "",
+                  "priority": 0,
+                  "success_count": 0
+                }
+              ],
+              "name": "s1",
+              "priority": 0,
+              "quota": {
+                "enabled": true,
+                "err": "",
+                "exhausted": false,
+                "weekly_exhausted": false,
+                "weekly_limit": 5,
+                "weekly_used": 1,
+                "window_exhausted": false,
+                "window_limit": 1,
+                "window_used": 0.2
+              },
+              "quota_configured": false,
+              "quota_user": ""
+            }
+          ]
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestQuotaHealHandlesLegacyCoolWithoutKind.go",
+        "test": "TestQuotaHealHandlesLegacyCoolWithoutKind",
+        "case": "legacy quota"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-H07-A",
+      "behavior": "无 cool_kind 的 401 老数据不可误解除（中文令牌）",
+      "input": {
+        "ops": [
+          {
+            "op": "set_quota",
+            "name": "s1",
+            "quota": {
+              "enabled": true,
+              "window_used": 0.1,
+              "weekly_used": 1,
+              "window_reset_in": 0,
+              "week_reset_in": 0,
+              "window_limit": 1,
+              "weekly_limit": 5,
+              "fetched_at": "2026-11-29T13:30:51.4865905+08:00"
+            }
+          },
+          {
+            "op": "heal"
+          },
+          {
+            "op": "pick"
+          }
+        ],
+        "opts": {},
+        "seed": null,
+        "state": {
+          "endpoints": [
+            {
+              "name": "s1",
+              "base_url": "https://s1.example.com/v1",
+              "keys": [
+                {
+                  "fingerprint": "c3fd5bde1456160b",
+                  "key": "sk-1111111111111111",
+                  "priority": 0,
+                  "disabled": false,
+                  "cool_until": "2099-01-01T00:00:00Z",
+                  "last_err": "无效的令牌",
+                  "last_success": "0001-01-01T00:00:00Z",
+                  "last_used": "0001-01-01T00:00:00Z"
+                }
+              ],
+              "priority": 0
+            }
+          ]
+        }
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          {
+            "ok": false
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestQuotaHealLegacyDoesNotHealAuthError.go",
+        "test": "TestQuotaHealLegacyDoesNotHealAuthError",
+        "case": "token"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-H07-B",
+      "behavior": "无 cool_kind 的 401 老数据不可误解除（英文）",
+      "input": {
+        "ops": [
+          {
+            "op": "set_quota",
+            "name": "s1",
+            "quota": {
+              "enabled": true,
+              "window_used": 0.1,
+              "weekly_used": 1,
+              "window_reset_in": 0,
+              "week_reset_in": 0,
+              "window_limit": 1,
+              "weekly_limit": 5,
+              "fetched_at": "2026-11-29T13:30:51.4865905+08:00"
+            }
+          },
+          {
+            "op": "heal"
+          },
+          {
+            "op": "pick"
+          }
+        ],
+        "opts": {},
+        "seed": null,
+        "state": {
+          "endpoints": [
+            {
+              "name": "s1",
+              "base_url": "https://s1.example.com/v1",
+              "keys": [
+                {
+                  "fingerprint": "c3fd5bde1456160b",
+                  "key": "sk-1111111111111111",
+                  "priority": 0,
+                  "disabled": false,
+                  "cool_until": "2099-01-01T00:00:00Z",
+                  "last_err": "401 unauthorized",
+                  "last_success": "0001-01-01T00:00:00Z",
+                  "last_used": "0001-01-01T00:00:00Z"
+                }
+              ],
+              "priority": 0
+            }
+          ]
+        }
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          {
+            "ok": false
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestQuotaHealLegacyDoesNotHealAuthError.go",
+        "test": "TestQuotaHealLegacyDoesNotHealAuthError",
+        "case": "401 unauthorized"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-H07-C",
+      "behavior": "无 cool_kind 但含额度关键词+认证黑名单：认证优先",
+      "input": {
+        "ops": [
+          {
+            "op": "set_quota",
+            "name": "s1",
+            "quota": {
+              "enabled": true,
+              "window_used": 0.1,
+              "weekly_used": 1,
+              "window_reset_in": 0,
+              "week_reset_in": 0,
+              "window_limit": 1,
+              "weekly_limit": 5,
+              "fetched_at": "2026-11-29T13:30:51.4865905+08:00"
+            }
+          },
+          {
+            "op": "heal"
+          },
+          {
+            "op": "pick"
+          }
+        ],
+        "opts": {},
+        "seed": null,
+        "state": {
+          "endpoints": [
+            {
+              "name": "s1",
+              "base_url": "https://s1.example.com/v1",
+              "keys": [
+                {
+                  "fingerprint": "c3fd5bde1456160b",
+                  "key": "sk-1111111111111111",
+                  "priority": 0,
+                  "disabled": false,
+                  "cool_until": "2099-01-01T00:00:00Z",
+                  "last_err": "invalid api key quota exceeded",
+                  "last_success": "0001-01-01T00:00:00Z",
+                  "last_used": "0001-01-01T00:00:00Z"
+                }
+              ],
+              "priority": 0
+            }
+          ]
+        }
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          {
+            "ok": false
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestQuotaHealLegacyDoesNotHealAuthError.go",
+        "test": "TestQuotaHealLegacyDoesNotHealAuthError",
+        "case": "invalid api key + quota"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-Q04",
+      "behavior": "额度未知（取回失败仅记 Err）不避让，8 次必出 s1",
+      "input": {
+        "ops": [
+          {
+            "op": "set_quota",
+            "name": "s1",
+            "quota": {
+              "enabled": true,
+              "window_used": 0.1,
+              "weekly_used": 1,
+              "window_reset_in": 0,
+              "week_reset_in": 0,
+              "window_limit": 1,
+              "weekly_limit": 5,
+              "fetched_at": "2026-11-29T13:30:51.4865905+08:00",
+              "err": "网络超时"
+            }
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          }
+        ],
+        "opts": {},
+        "seed": [
+          {
+            "name": "s1",
+            "base_url": "https://s1.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-1111111111111111"
+              }
+            ]
+          },
+          {
+            "name": "s2",
+            "base_url": "https://s2.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-2222222222222222"
+              }
+            ]
+          }
+        ],
+        "state": null
+      },
+      "expected": {
+        "results": [
+          null,
+          {
+            "endpoint": "s1",
+            "fp": "c3fd5bde1456160b",
+            "ok": true
+          },
+          {
+            "endpoint": "s2",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          {
+            "endpoint": "s1",
+            "fp": "c3fd5bde1456160b",
+            "ok": true
+          },
+          {
+            "endpoint": "s2",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          {
+            "endpoint": "s1",
+            "fp": "c3fd5bde1456160b",
+            "ok": true
+          },
+          {
+            "endpoint": "s2",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          {
+            "endpoint": "s1",
+            "fp": "c3fd5bde1456160b",
+            "ok": true
+          },
+          {
+            "endpoint": "s2",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestPickDoesNotSkipWhenQuotaUnknown.go",
+        "test": "TestPickDoesNotSkipWhenQuotaUnknown",
+        "case": "unknown"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-Q07-EXHAUST",
+      "behavior": "0.999998 浮点容差判耗尽 → 整站跳过",
+      "input": {
+        "ops": [
+          {
+            "op": "set_quota",
+            "name": "s1",
+            "quota": {
+              "enabled": true,
+              "window_used": 0.999998,
+              "weekly_used": 1.0003,
+              "window_reset_in": 0,
+              "week_reset_in": 0,
+              "window_limit": 1,
+              "weekly_limit": 5,
+              "fetched_at": "2026-11-29T13:30:51.4865905+08:00"
+            }
+          },
+          {
+            "op": "status"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          }
+        ],
+        "opts": {},
+        "seed": [
+          {
+            "name": "s1",
+            "base_url": "https://s1.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-1111111111111111"
+              }
+            ]
+          },
+          {
+            "name": "s2",
+            "base_url": "https://s2.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-2222222222222222"
+              }
+            ]
+          }
+        ],
+        "state": null
+      },
+      "expected": {
+        "results": [
+          null,
+          [
+            {
+              "keys": [
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 0,
+                  "fingerprint": "c3fd5bde1456160b",
+                  "last_err": "",
+                  "masked": "sk-***1111",
+                  "name": "",
+                  "priority": 0,
+                  "success_count": 0
+                }
+              ],
+              "name": "s1",
+              "priority": 0,
+              "quota": {
+                "enabled": true,
+                "err": "",
+                "exhausted": true,
+                "weekly_exhausted": false,
+                "weekly_limit": 5,
+                "weekly_used": 1.0003,
+                "window_exhausted": true,
+                "window_limit": 1,
+                "window_used": 0.999998
+              },
+              "quota_configured": false,
+              "quota_user": ""
+            },
+            {
+              "keys": [
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 0,
+                  "fingerprint": "744e2b64dbc95442",
+                  "last_err": "",
+                  "masked": "sk-***2222",
+                  "name": "",
+                  "priority": 0,
+                  "success_count": 0
+                }
+              ],
+              "name": "s2",
+              "priority": 0,
+              "quota": null,
+              "quota_configured": false,
+              "quota_user": ""
+            }
+          ],
+          {
+            "endpoint": "s2",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          {
+            "endpoint": "s2",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestFreeCallExhaustedVerdict.go",
+        "test": "TestFreeCallExhaustedVerdict",
+        "case": "0.999998"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-Q07-REMAIN",
+      "behavior": "0.998 未耗尽 → 站点仍参与",
+      "input": {
+        "ops": [
+          {
+            "op": "set_quota",
+            "name": "s1",
+            "quota": {
+              "enabled": true,
+              "window_used": 0.998,
+              "weekly_used": 1,
+              "window_reset_in": 0,
+              "week_reset_in": 0,
+              "window_limit": 1,
+              "weekly_limit": 5,
+              "fetched_at": "2026-11-29T13:30:51.4865905+08:00"
+            }
+          },
+          {
+            "op": "status"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          }
+        ],
+        "opts": {},
+        "seed": [
+          {
+            "name": "s1",
+            "base_url": "https://s1.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-1111111111111111"
+              }
+            ]
+          },
+          {
+            "name": "s2",
+            "base_url": "https://s2.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-2222222222222222"
+              }
+            ]
+          }
+        ],
+        "state": null
+      },
+      "expected": {
+        "results": [
+          null,
+          [
+            {
+              "keys": [
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 0,
+                  "fingerprint": "c3fd5bde1456160b",
+                  "last_err": "",
+                  "masked": "sk-***1111",
+                  "name": "",
+                  "priority": 0,
+                  "success_count": 0
+                }
+              ],
+              "name": "s1",
+              "priority": 0,
+              "quota": {
+                "enabled": true,
+                "err": "",
+                "exhausted": false,
+                "weekly_exhausted": false,
+                "weekly_limit": 5,
+                "weekly_used": 1,
+                "window_exhausted": false,
+                "window_limit": 1,
+                "window_used": 0.998
+              },
+              "quota_configured": false,
+              "quota_user": ""
+            },
+            {
+              "keys": [
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 0,
+                  "fingerprint": "744e2b64dbc95442",
+                  "last_err": "",
+                  "masked": "sk-***2222",
+                  "name": "",
+                  "priority": 0,
+                  "success_count": 0
+                }
+              ],
+              "name": "s2",
+              "priority": 0,
+              "quota": null,
+              "quota_configured": false,
+              "quota_user": ""
+            }
+          ],
+          {
+            "endpoint": "s1",
+            "fp": "c3fd5bde1456160b",
+            "ok": true
+          },
+          {
+            "endpoint": "s2",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestFreeCallExhaustedVerdict.go",
+        "test": "TestFreeCallExhaustedVerdict",
+        "case": "0.998"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-P03",
+      "behavior": "站内只选最高 priority 档；停用后降级",
+      "input": {
+        "ops": [
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "toggle",
+            "fp": "744e2b64dbc95442",
+            "disabled": true
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          }
+        ],
+        "opts": {},
+        "seed": [
+          {
+            "name": "s1",
+            "base_url": "https://s1.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-1111111111111111",
+                "priority": 2
+              },
+              {
+                "key": "sk-2222222222222222",
+                "priority": 1
+              },
+              {
+                "key": "sk-3333333333333333",
+                "priority": 3
+              }
+            ]
+          }
+        ],
+        "state": null
+      },
+      "expected": {
+        "results": [
+          {
+            "endpoint": "s1",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          {
+            "endpoint": "s1",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          {
+            "endpoint": "s1",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          {
+            "endpoint": "s1",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          {
+            "endpoint": "s1",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          {
+            "endpoint": "s1",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          {
+            "endpoint": "s1",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          {
+            "endpoint": "s1",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          null,
+          {
+            "endpoint": "s1",
+            "fp": "c3fd5bde1456160b",
+            "ok": true
+          },
+          {
+            "endpoint": "s1",
+            "fp": "c3fd5bde1456160b",
+            "ok": true
+          },
+          {
+            "endpoint": "s1",
+            "fp": "c3fd5bde1456160b",
+            "ok": true
+          },
+          {
+            "endpoint": "s1",
+            "fp": "c3fd5bde1456160b",
+            "ok": true
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestPickPrefersLowerKeyPriorityWithinEndpoint.go",
+        "test": "TestPickPrefersLowerKeyPriorityWithinEndpoint",
+        "case": "2/1/3"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-H01",
+      "behavior": "NoteFail(quota)→SetQuota→Heal→Pick 选中",
+      "input": {
+        "ops": [
+          {
+            "op": "note_fail",
+            "fp": "c3fd5bde1456160b",
+            "kind": "quota",
+            "err": "余额不足"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "set_quota",
+            "name": "s1",
+            "quota": {
+              "enabled": true,
+              "window_used": 0.2,
+              "weekly_used": 1,
+              "window_reset_in": 0,
+              "week_reset_in": 0,
+              "window_limit": 1,
+              "weekly_limit": 5,
+              "fetched_at": "2026-11-29T13:30:51.4865905+08:00"
+            }
+          },
+          {
+            "op": "heal"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "status"
+          }
+        ],
+        "opts": {},
+        "seed": [
+          {
+            "name": "s1",
+            "base_url": "https://s1.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-1111111111111111",
+                "priority": 2
+              },
+              {
+                "key": "sk-2222222222222222",
+                "priority": 1
+              },
+              {
+                "key": "sk-3333333333333333",
+                "priority": 3
+              }
+            ]
+          }
+        ],
+        "state": null
+      },
+      "expected": {
+        "results": [
+          null,
+          {
+            "endpoint": "s1",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          null,
+          null,
+          {
+            "endpoint": "s1",
+            "fp": "744e2b64dbc95442",
+            "ok": true
+          },
+          [
+            {
+              "keys": [
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 1,
+                  "fingerprint": "c3fd5bde1456160b",
+                  "last_err": "",
+                  "masked": "sk-***1111",
+                  "name": "",
+                  "priority": 2,
+                  "success_count": 0
+                },
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 0,
+                  "fingerprint": "744e2b64dbc95442",
+                  "last_err": "",
+                  "masked": "sk-***2222",
+                  "name": "",
+                  "priority": 1,
+                  "success_count": 0
+                },
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 0,
+                  "fingerprint": "b75c0c53cdcfbbf1",
+                  "last_err": "",
+                  "masked": "sk-***3333",
+                  "name": "",
+                  "priority": 3,
+                  "success_count": 0
+                }
+              ],
+              "name": "s1",
+              "priority": 0,
+              "quota": {
+                "enabled": true,
+                "err": "",
+                "exhausted": false,
+                "weekly_exhausted": false,
+                "weekly_limit": 5,
+                "weekly_used": 1,
+                "window_exhausted": false,
+                "window_limit": 1,
+                "window_used": 0.2
+              },
+              "quota_configured": false,
+              "quota_user": ""
+            }
+          ]
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestQuotaHealRecoversAfterRefill.go",
+        "test": "TestQuotaHealRecoversAfterRefill",
+        "case": "H01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-HEALTH-01",
+      "behavior": "Health 三态：全冷却",
+      "input": {
+        "ops": [
+          {
+            "op": "note_fail",
+            "fp": "c3fd5bde1456160b",
+            "kind": "auth",
+            "err": "invalid"
+          },
+          {
+            "op": "note_fail",
+            "fp": "744e2b64dbc95442",
+            "kind": "auth",
+            "err": "invalid"
+          },
+          {
+            "op": "health"
+          }
+        ],
+        "opts": {},
+        "seed": [
+          {
+            "name": "s1",
+            "base_url": "https://s1.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-1111111111111111"
+              }
+            ]
+          },
+          {
+            "name": "s2",
+            "base_url": "https://s2.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-2222222222222222"
+              }
+            ]
+          }
+        ],
+        "state": null
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          [
+            0,
+            2
+          ]
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestHealth.go",
+        "test": "TestHealth",
+        "case": "all-cooling"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-HEALTH-02",
+      "behavior": "Health 三态：全停用",
+      "input": {
+        "ops": [
+          {
+            "op": "toggle",
+            "fp": "c3fd5bde1456160b",
+            "disabled": true
+          },
+          {
+            "op": "toggle",
+            "fp": "744e2b64dbc95442",
+            "disabled": true
+          },
+          {
+            "op": "health"
+          }
+        ],
+        "opts": {},
+        "seed": [
+          {
+            "name": "s1",
+            "base_url": "https://s1.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-1111111111111111"
+              }
+            ]
+          },
+          {
+            "name": "s2",
+            "base_url": "https://s2.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-2222222222222222"
+              }
+            ]
+          }
+        ],
+        "state": null
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          [
+            0,
+            2
+          ]
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestHealth.go",
+        "test": "TestHealth",
+        "case": "all-disabled"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-HEALTH-03",
+      "behavior": "Health 三态：恢复",
+      "input": {
+        "ops": [
+          {
+            "op": "note_fail",
+            "fp": "c3fd5bde1456160b",
+            "kind": "auth",
+            "err": "invalid"
+          },
+          {
+            "op": "health"
+          },
+          {
+            "op": "toggle",
+            "fp": "c3fd5bde1456160b"
+          },
+          {
+            "op": "health"
+          }
+        ],
+        "opts": {},
+        "seed": [
+          {
+            "name": "s1",
+            "base_url": "https://s1.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-1111111111111111"
+              }
+            ]
+          },
+          {
+            "name": "s2",
+            "base_url": "https://s2.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-2222222222222222"
+              }
+            ]
+          }
+        ],
+        "state": null
+      },
+      "expected": {
+        "results": [
+          null,
+          [
+            1,
+            2
+          ],
+          null,
+          [
+            2,
+            2
+          ]
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestHealth.go",
+        "test": "TestHealth",
+        "case": "recovered"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-CRUD-01",
+      "behavior": "面板 CRUD：增删/优先级/重排/状态",
+      "input": {
+        "ops": [
+          {
+            "op": "add_key",
+            "name": "s1",
+            "key": "sk-4444444444444444",
+            "priority": 4
+          },
+          {
+            "op": "set_key_priority",
+            "fp": "c3fd5bde1456160b"
+          },
+          {
+            "op": "reorder_keys",
+            "name": "s1",
+            "fps": [
+              "b75c0c53cdcfbbf1",
+              "c3fd5bde1456160b"
+            ]
+          },
+          {
+            "op": "endpoint_priorities"
+          },
+          {
+            "op": "set_endpoint_priority",
+            "name": "s1",
+            "priority": 1
+          },
+          {
+            "op": "reorder_endpoints",
+            "names": [
+              "s1"
+            ]
+          },
+          {
+            "op": "remove_key",
+            "fp": "b75c0c53cdcfbbf1"
+          },
+          {
+            "op": "status"
+          },
+          {
+            "op": "health"
+          },
+          {
+            "op": "enabled"
+          }
+        ],
+        "opts": {},
+        "seed": [
+          {
+            "name": "s1",
+            "base_url": "https://s1.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-1111111111111111",
+                "priority": 2
+              },
+              {
+                "key": "sk-2222222222222222",
+                "priority": 1
+              },
+              {
+                "key": "sk-3333333333333333",
+                "priority": 3
+              }
+            ]
+          }
+        ],
+        "state": null
+      },
+      "expected": {
+        "results": [
+          {
+            "fp": "d327ed5a1807a609"
+          },
+          null,
+          null,
+          [
+            {
+              "name": "s1",
+              "priority": 0
+            }
+          ],
+          null,
+          null,
+          null,
+          [
+            {
+              "keys": [
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 0,
+                  "fingerprint": "c3fd5bde1456160b",
+                  "last_err": "",
+                  "masked": "sk-***1111",
+                  "name": "",
+                  "priority": 0,
+                  "success_count": 0
+                },
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 0,
+                  "fingerprint": "744e2b64dbc95442",
+                  "last_err": "",
+                  "masked": "sk-***2222",
+                  "name": "",
+                  "priority": 1,
+                  "success_count": 0
+                },
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 0,
+                  "fingerprint": "d327ed5a1807a609",
+                  "last_err": "",
+                  "masked": "sk-***4444",
+                  "name": "",
+                  "priority": 4,
+                  "success_count": 0
+                }
+              ],
+              "name": "s1",
+              "priority": 1,
+              "quota": null,
+              "quota_configured": false,
+              "quota_user": ""
+            }
+          ],
+          [
+            3,
+            3
+          ],
+          true
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestPanelCRUD.go",
+        "test": "TestPanelCRUD",
+        "case": "crud"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-MASK-01",
+      "behavior": "maskKey 字节切片：ASCII + 非 ASCII（经 Status 观察）",
+      "input": {
+        "ops": [
+          {
+            "op": "status"
+          }
+        ],
+        "opts": {},
+        "seed": [
+          {
+            "name": "s1",
+            "base_url": "https://s1.example.com/v1",
+            "keys": [
+              {
+                "key": "sk-abcdefgh"
+              },
+              {
+                "key": "短key"
+              },
+              {
+                "key": "密钥abcdefgh中文"
+              }
+            ]
+          }
+        ],
+        "state": null
+      },
+      "expected": {
+        "results": [
+          [
+            {
+              "keys": [
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 0,
+                  "fingerprint": "2f2bc0d8046ccbec",
+                  "last_err": "",
+                  "masked": "sk-***efgh",
+                  "name": "",
+                  "priority": 0,
+                  "success_count": 0
+                },
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 0,
+                  "fingerprint": "848ff2980189baf3",
+                  "last_err": "",
+                  "masked": "\ufffd\ufffd***",
+                  "name": "",
+                  "priority": 0,
+                  "success_count": 0
+                },
+                {
+                  "consec_fails": 0,
+                  "cool_kind": "",
+                  "cooling": false,
+                  "disabled": false,
+                  "err_total": 0,
+                  "fingerprint": "4b117b5b82a26cff",
+                  "last_err": "",
+                  "masked": "密***\ufffd文",
+                  "name": "",
+                  "priority": 0,
+                  "success_count": 0
+                }
+              ],
+              "name": "s1",
+              "priority": 0,
+              "quota": null,
+              "quota_configured": false,
+              "quota_user": ""
+            }
+          ]
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestMaskKey.go",
+        "test": "TestMaskKey",
+        "case": "utf8 bytes"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-TIME-01",
+      "behavior": "过去冷却时间视为已恢复（2000-01-01）",
+      "input": {
+        "ops": [
+          {
+            "op": "health"
+          },
+          {
+            "op": "pick"
+          }
+        ],
+        "opts": {},
+        "seed": null,
+        "state": {
+          "endpoints": [
+            {
+              "name": "s1",
+              "base_url": "https://s1.example.com/v1",
+              "keys": [
+                {
+                  "fingerprint": "c3fd5bde1456160b",
+                  "key": "sk-1111111111111111",
+                  "priority": 0,
+                  "disabled": false,
+                  "cool_until": "2000-01-01T00:00:00Z",
+                  "last_success": "0001-01-01T00:00:00Z",
+                  "last_used": "0001-01-01T00:00:00Z"
+                }
+              ],
+              "priority": 0
+            }
+          ]
+        }
+      },
+      "expected": {
+        "results": [
+          [
+            1,
+            1
+          ],
+          {
+            "endpoint": "s1",
+            "fp": "c3fd5bde1456160b",
+            "ok": true
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/relay/TestHealth.go",
+        "test": "TestHealth",
+        "case": "past cool"
+      },
+      "requires_virtual_clock": false
+    }
+  ]
+}

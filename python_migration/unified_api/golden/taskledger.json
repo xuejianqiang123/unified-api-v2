@@ -1,0 +1,671 @@
+{
+  "schema_version": 1,
+  "title": "阶段 2 taskledger 金向量（Go 录流）",
+  "source_document": "docs/_draft_stage2_data_pkgs.md §2.6",
+  "language_neutral": true,
+  "cases": [
+    {
+      "case_id": "LEDGER-01",
+      "behavior": "同日排期成功且未到点也在 ArmedRetries",
+      "input": {
+        "ops": [
+          {
+            "op": "plan_retry",
+            "kind": "checkin",
+            "now": "2026-09-27T09:00:00+08:00",
+            "delay_min": 15,
+            "max": 1
+          },
+          {
+            "op": "armed",
+            "now": "2026-09-27T09:00:00+08:00"
+          },
+          {
+            "op": "retry_states"
+          }
+        ],
+        "path_mode": "memory",
+        "setup_files": null
+      },
+      "expected": {
+        "results": [
+          {
+            "at": "2026-09-27T09:15:00+08:00",
+            "reason": "",
+            "used": 1
+          },
+          {
+            "checkin": "2026-09-27T09:15:00+08:00"
+          },
+          {
+            "checkin": {
+              "day": "2026-09-27",
+              "next": "2026-09-27T09:15:00+08:00",
+              "used": 1
+            }
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestPlanRetryArmsWithinSameDay",
+        "case": "同日排期"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "LEDGER-02",
+      "behavior": "跨 CST 自然日拒绝排期",
+      "input": {
+        "ops": [
+          {
+            "op": "plan_retry",
+            "kind": "checkin",
+            "now": "2026-09-27T23:50:00+08:00",
+            "delay_min": 30,
+            "max": 3
+          },
+          {
+            "op": "retry_states"
+          }
+        ],
+        "path_mode": "memory",
+        "setup_files": null
+      },
+      "expected": {
+        "results": [
+          {
+            "reason": "next_day",
+            "used": 0
+          },
+          {
+            "checkin": {
+              "day": "2026-09-27",
+              "used": 0
+            }
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestPlanRetryRefusesNextDay",
+        "case": "跨日"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "LEDGER-03",
+      "behavior": "Next nil 省略键，非 nil RFC3339 +08:00（真实 struct omitempty）",
+      "input": {
+        "ops": [
+          {
+            "op": "plan_retry",
+            "kind": "checkin",
+            "now": "2026-09-27T09:00:00+08:00",
+            "delay_min": 15,
+            "max": 1
+          },
+          {
+            "op": "marshal_retry_state",
+            "kind": "checkin"
+          },
+          {
+            "op": "consume",
+            "kind": "checkin",
+            "now": "2026-09-27T09:30:00+08:00"
+          },
+          {
+            "op": "marshal_retry_state",
+            "kind": "checkin"
+          }
+        ],
+        "path_mode": "memory",
+        "setup_files": null
+      },
+      "expected": {
+        "results": [
+          {
+            "at": "2026-09-27T09:15:00+08:00",
+            "reason": "",
+            "used": 1
+          },
+          "{\"day\":\"2026-09-27\",\"used\":1,\"next\":\"2026-09-27T09:15:00+08:00\"}",
+          true,
+          "{\"day\":\"2026-09-27\",\"used\":1}"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestRetryStateNextOmittedWhenNil",
+        "case": "omitempty"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "LEDGER-04",
+      "behavior": "delay=0 排期关闭",
+      "input": {
+        "ops": [
+          {
+            "op": "plan_retry",
+            "kind": "checkin",
+            "now": "2026-09-27T09:00:00+08:00",
+            "max": 1
+          }
+        ],
+        "path_mode": "memory",
+        "setup_files": null
+      },
+      "expected": {
+        "results": [
+          {
+            "reason": "disabled",
+            "used": 0
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestPlanRetryDisabledByDelayZero",
+        "case": "delay 零"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "LEDGER-05",
+      "behavior": "max=0 排期关闭",
+      "input": {
+        "ops": [
+          {
+            "op": "plan_retry",
+            "kind": "checkin",
+            "now": "2026-09-27T09:00:00+08:00",
+            "delay_min": 15
+          }
+        ],
+        "path_mode": "memory",
+        "setup_files": null
+      },
+      "expected": {
+        "results": [
+          {
+            "reason": "disabled",
+            "used": 0
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestPlanRetryDisabledByMaxZero",
+        "case": "max 零"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "LEDGER-06",
+      "behavior": "当日次数用尽后拒绝",
+      "input": {
+        "ops": [
+          {
+            "op": "plan_retry",
+            "kind": "checkin",
+            "now": "2026-09-27T09:00:00+08:00",
+            "delay_min": 15,
+            "max": 1
+          },
+          {
+            "op": "consume",
+            "kind": "checkin",
+            "now": "2026-09-27T09:30:00+08:00"
+          },
+          {
+            "op": "plan_retry",
+            "kind": "checkin",
+            "now": "2026-09-27T10:00:00+08:00",
+            "delay_min": 15,
+            "max": 1
+          }
+        ],
+        "path_mode": "memory",
+        "setup_files": null
+      },
+      "expected": {
+        "results": [
+          {
+            "at": "2026-09-27T09:15:00+08:00",
+            "reason": "",
+            "used": 1
+          },
+          true,
+          {
+            "reason": "max_reached",
+            "used": 1
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestPlanRetryMaxReached",
+        "case": "次数用尽"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "LEDGER-07",
+      "behavior": "ArmedRetries 含未到点与已过点",
+      "input": {
+        "ops": [
+          {
+            "op": "plan_retry",
+            "kind": "checkin",
+            "now": "2026-09-27T09:00:00+08:00",
+            "delay_min": 15,
+            "max": 1
+          },
+          {
+            "op": "armed",
+            "now": "2026-09-27T10:00:00+08:00"
+          }
+        ],
+        "path_mode": "memory",
+        "setup_files": null
+      },
+      "expected": {
+        "results": [
+          {
+            "at": "2026-09-27T09:15:00+08:00",
+            "reason": "",
+            "used": 1
+          },
+          {
+            "checkin": "2026-09-27T09:15:00+08:00"
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestArmedRetriesOverdueStillArmed",
+        "case": "含已过点"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "LEDGER-08",
+      "behavior": "ConsumeRetry 只消费到点一次，未到点仍在 ArmedRetries",
+      "input": {
+        "ops": [
+          {
+            "op": "plan_retry",
+            "kind": "checkin",
+            "now": "2026-09-27T09:00:00+08:00",
+            "delay_min": 15,
+            "max": 2
+          },
+          {
+            "op": "consume",
+            "kind": "checkin",
+            "now": "2026-09-27T09:00:00+08:00"
+          },
+          {
+            "op": "consume",
+            "kind": "checkin",
+            "now": "2026-09-27T09:30:00+08:00"
+          },
+          {
+            "op": "consume",
+            "kind": "checkin",
+            "now": "2026-09-27T09:31:00+08:00"
+          },
+          {
+            "op": "armed",
+            "now": "2026-09-27T09:31:00+08:00"
+          }
+        ],
+        "path_mode": "memory",
+        "setup_files": null
+      },
+      "expected": {
+        "results": [
+          {
+            "at": "2026-09-27T09:15:00+08:00",
+            "reason": "",
+            "used": 1
+          },
+          false,
+          true,
+          false,
+          {}
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestConsumeRetryLeavesFutureArmed",
+        "case": "到点消费"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "LEDGER-09",
+      "behavior": "未知 kind 消费返回 false",
+      "input": {
+        "ops": [
+          {
+            "op": "consume",
+            "kind": "nope",
+            "now": "2026-09-27T09:00:00+08:00"
+          }
+        ],
+        "path_mode": "memory",
+        "setup_files": null
+      },
+      "expected": {
+        "results": [
+          false
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestConsumeRetryUnknownKind",
+        "case": "未知 kind"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "LEDGER-10",
+      "behavior": "跨 CST 日惰性滚动重置计数",
+      "input": {
+        "ops": [
+          {
+            "op": "plan_retry",
+            "kind": "checkin",
+            "now": "2026-09-27T09:00:00+08:00",
+            "delay_min": 15,
+            "max": 2
+          },
+          {
+            "op": "consume",
+            "kind": "checkin",
+            "now": "2026-09-27T09:30:00+08:00"
+          },
+          {
+            "op": "plan_retry",
+            "kind": "checkin",
+            "now": "2026-09-28T09:00:00+08:00",
+            "delay_min": 15,
+            "max": 2
+          },
+          {
+            "op": "retry_states"
+          }
+        ],
+        "path_mode": "memory",
+        "setup_files": null
+      },
+      "expected": {
+        "results": [
+          {
+            "at": "2026-09-27T09:15:00+08:00",
+            "reason": "",
+            "used": 1
+          },
+          true,
+          {
+            "at": "2026-09-28T09:15:00+08:00",
+            "reason": "",
+            "used": 1
+          },
+          {
+            "checkin": {
+              "day": "2026-09-28",
+              "next": "2026-09-28T09:15:00+08:00",
+              "used": 1
+            }
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestRetryCounterResetsNextDay",
+        "case": "跨日重置"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "LEDGER-11",
+      "behavior": "Record 每类保留最近一轮，Runs 返回副本",
+      "input": {
+        "ops": [
+          {
+            "op": "record",
+            "kind": "checkin",
+            "run": {
+              "all_failed": false,
+              "already": 0,
+              "elapsed": "1.2s",
+              "fail": 1,
+              "finished": "2026-09-27T09:00:00+08:00",
+              "kind": "checkin",
+              "note": "ok",
+              "ok": 9,
+              "skipped": 0,
+              "started": "2026-09-27T09:00:00+08:00",
+              "total": 10,
+              "trigger": "schedule"
+            }
+          },
+          {
+            "op": "record",
+            "kind": "checkin",
+            "run": {
+              "all_failed": false,
+              "elapsed": "0.5s",
+              "finished": "2026-09-27T09:00:00+08:00",
+              "kind": "checkin",
+              "note": "retry",
+              "ok": 3,
+              "started": "2026-09-27T09:00:00+08:00",
+              "total": 3,
+              "trigger": "retry"
+            }
+          },
+          {
+            "op": "runs"
+          }
+        ],
+        "path_mode": "memory",
+        "setup_files": null
+      },
+      "expected": {
+        "results": [
+          {
+            "checkin": {
+              "all_failed": false,
+              "already": 0,
+              "elapsed": "0.5s",
+              "fail": 0,
+              "finished": "2026-09-27T09:00:00+08:00",
+              "kind": "checkin",
+              "note": "retry",
+              "ok": 3,
+              "skipped": 0,
+              "started": "2026-09-27T09:00:00+08:00",
+              "total": 3,
+              "trigger": "retry"
+            }
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestRecordKeepsLatestPerKind",
+        "case": "内存台账"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "LEDGER-12",
+      "behavior": "落盘往返：Record+PlanRetry 后文件逻辑内容（忽略 SavedAt）",
+      "input": {
+        "ops": [
+          {
+            "op": "record",
+            "kind": "checkin",
+            "run": {
+              "all_failed": false,
+              "already": 0,
+              "elapsed": "1.2s",
+              "fail": 1,
+              "finished": "2026-09-27T09:00:00+08:00",
+              "kind": "checkin",
+              "note": "ok",
+              "ok": 9,
+              "skipped": 0,
+              "started": "2026-09-27T09:00:00+08:00",
+              "total": 10,
+              "trigger": "schedule"
+            }
+          },
+          {
+            "op": "plan_retry",
+            "kind": "checkin",
+            "now": "2026-09-27T09:00:00+08:00",
+            "delay_min": 15,
+            "max": 1
+          },
+          {
+            "op": "saved_file"
+          }
+        ],
+        "path_mode": "temp",
+        "setup_files": null
+      },
+      "expected": {
+        "results": [
+          {
+            "at": "2026-09-27T09:15:00+08:00",
+            "reason": "",
+            "used": 1
+          },
+          {
+            "retry": {
+              "checkin": {
+                "day": "2026-09-27",
+                "next": "2026-09-27T09:15:00+08:00",
+                "used": 1
+              }
+            },
+            "runs": {
+              "checkin": {
+                "all_failed": false,
+                "already": 0,
+                "elapsed": "1.2s",
+                "fail": 1,
+                "finished": "2026-09-27T09:00:00+08:00",
+                "kind": "checkin",
+                "note": "ok",
+                "ok": 9,
+                "skipped": 0,
+                "started": "2026-09-27T09:00:00+08:00",
+                "total": 10,
+                "trigger": "schedule"
+              }
+            }
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestPersistRoundTrip",
+        "case": "落盘往返"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "LEDGER-13",
+      "behavior": "损坏历史文件静默按空台账启动",
+      "input": {
+        "ops": [
+          {
+            "op": "runs"
+          },
+          {
+            "op": "retry_states"
+          }
+        ],
+        "path_mode": "temp",
+        "setup_files": {
+          "ledger.json": "{not json"
+        }
+      },
+      "expected": {
+        "results": [
+          {},
+          {}
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestPersistCorruptFileStartsEmpty",
+        "case": "损坏文件"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "LEDGER-14",
+      "behavior": "空路径纯内存：任何写入都不落盘",
+      "input": {
+        "ops": [
+          {
+            "op": "record",
+            "kind": "checkin",
+            "run": {
+              "all_failed": false,
+              "already": 0,
+              "elapsed": "1.2s",
+              "fail": 1,
+              "finished": "2026-09-27T09:00:00+08:00",
+              "kind": "checkin",
+              "note": "ok",
+              "ok": 9,
+              "skipped": 0,
+              "started": "2026-09-27T09:00:00+08:00",
+              "total": 10,
+              "trigger": "schedule"
+            }
+          },
+          {
+            "op": "runs"
+          }
+        ],
+        "path_mode": "memory",
+        "setup_files": null
+      },
+      "expected": {
+        "results": [
+          {
+            "checkin": {
+              "all_failed": false,
+              "already": 0,
+              "elapsed": "1.2s",
+              "fail": 1,
+              "finished": "2026-09-27T09:00:00+08:00",
+              "kind": "checkin",
+              "note": "ok",
+              "ok": 9,
+              "skipped": 0,
+              "started": "2026-09-27T09:00:00+08:00",
+              "total": 10,
+              "trigger": "schedule"
+            }
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/taskledger/ledger_test.go",
+        "test": "TestPersistEmptyPathMemoryOnly",
+        "case": "纯内存"
+      },
+      "requires_virtual_clock": true
+    }
+  ]
+}

@@ -1,0 +1,55 @@
+{
+  "schema_version": 1,
+  "title": "阶段 2 gojson MarshalIndent 金向量（Go 录流）",
+  "indent": "  ",
+  "cases": [
+    {
+      "case_id": "INDENT-01",
+      "behavior": "SaveAtomic 文档：map key 按 UTF-8 排序 + 嵌套两层",
+      "input_json": "{\"auth\":{\"refreshToken\":\"rt\",\"accessToken\":\"at\",\"expiresAt\":1753600000,\"realm\":\"global\",\"domain\":\"www.workbuddy.ai\"},\"account\":{\"nickname\":\"n1\",\"uid\":\"u1\",\"enterpriseId\":\"e1\"},\"groups\":[\" internal \",\"external\"],\"device_token\":\"dt\"}",
+      "expected_b64": "ewogICJhY2NvdW50IjogewogICAgImVudGVycHJpc2VJZCI6ICJlMSIsCiAgICAibmlja25hbWUiOiAibjEiLAogICAgInVpZCI6ICJ1MSIKICB9LAogICJhdXRoIjogewogICAgImFjY2Vzc1Rva2VuIjogImF0IiwKICAgICJkb21haW4iOiAid3d3LndvcmtidWRkeS5haSIsCiAgICAiZXhwaXJlc0F0IjogMTc1MzYwMDAwMCwKICAgICJyZWFsbSI6ICJnbG9iYWwiLAogICAgInJlZnJlc2hUb2tlbiI6ICJydCIKICB9LAogICJkZXZpY2VfdG9rZW4iOiAiZHQiLAogICJncm91cHMiOiBbCiAgICAiIGludGVybmFsICIsCiAgICAiZXh0ZXJuYWwiCiAgXQp9"
+    },
+    {
+      "case_id": "INDENT-02",
+      "behavior": "数组元素为对象：缩进层级 + 逗号换行",
+      "input_json": "{\"accounts\":[{\"name\":\"a\",\"credentials\":{\"access_key_id\":\"ak\",\"secret_access_key\":\"sk\"}},{\"name\":\"b\",\"refresh_token\":\"rt2\"}]}",
+      "expected_b64": "ewogICJhY2NvdW50cyI6IFsKICAgIHsKICAgICAgImNyZWRlbnRpYWxzIjogewogICAgICAgICJhY2Nlc3Nfa2V5X2lkIjogImFrIiwKICAgICAgICAic2VjcmV0X2FjY2Vzc19rZXkiOiAic2siCiAgICAgIH0sCiAgICAgICJuYW1lIjogImEiCiAgICB9LAogICAgewogICAgICAibmFtZSI6ICJiIiwKICAgICAgInJlZnJlc2hfdG9rZW4iOiAicnQyIgogICAgfQogIF0KfQ=="
+    },
+    {
+      "case_id": "INDENT-03",
+      "behavior": "空对象/空数组保持单行",
+      "input_json": "{\"empty_obj\":{},\"empty_arr\":[],\"nested\":{\"inner\":{}}}",
+      "expected_b64": "ewogICJlbXB0eV9hcnIiOiBbXSwKICAiZW1wdHlfb2JqIjoge30sCiAgIm5lc3RlZCI6IHsKICAgICJpbm5lciI6IHt9CiAgfQp9"
+    },
+    {
+      "case_id": "INDENT-04",
+      "behavior": "HTML 转义 + U+2028/U+2029 与缩进共存",
+      "input_json": "{\"s\":\"\u003ctag\u003e\u0026\",\"u\":\"a\\u2028b\\u2029c\",\"q\":\"\\\"x\\\"\"}",
+      "expected_b64": "ewogICJxIjogIlwieFwiIiwKICAicyI6ICJcdTAwM2N0YWdcdTAwM2VcdTAwMjYiLAogICJ1IjogImFcdTIwMjhiXHUyMDI5YyIKfQ=="
+    },
+    {
+      "case_id": "INDENT-05",
+      "behavior": "float64 最短表示（1000/1e-7/1e21/0.000001）",
+      "input_json": "{\"a\":1000.0,\"b\":1e-7,\"c\":1e21,\"d\":0.000001,\"e\":-0.0}",
+      "expected_b64": "ewogICJhIjogMTAwMCwKICAiYiI6IDFlLTcsCiAgImMiOiAxZSsyMSwKICAiZCI6IDAuMDAwMDAxLAogICJlIjogLTAKfQ=="
+    },
+    {
+      "case_id": "INDENT-06",
+      "behavior": "CJK key 与值：UTF-8 字节序排序、不 ensure_ascii",
+      "input_json": "{\"中\":1,\"a\":2,\"A\":3,\"账号\":\"中文值\",\"😀\":\"emoji\"}",
+      "expected_b64": "ewogICJBIjogMywKICAiYSI6IDIsCiAgIuS4rSI6IDEsCiAgIui0puWPtyI6ICLkuK3mloflgLwiLAogICLwn5iAIjogImVtb2ppIgp9"
+    },
+    {
+      "case_id": "INDENT-07",
+      "behavior": "三层嵌套 + bool/null",
+      "input_json": "{\"a\":{\"b\":{\"c\":[true,false,null,{\"z\":1,\"y\":2}]}}}",
+      "expected_b64": "ewogICJhIjogewogICAgImIiOiB7CiAgICAgICJjIjogWwogICAgICAgIHRydWUsCiAgICAgICAgZmFsc2UsCiAgICAgICAgbnVsbCwKICAgICAgICB7CiAgICAgICAgICAieSI6IDIsCiAgICAgICAgICAieiI6IDEKICAgICAgICB9CiAgICAgIF0KICAgIH0KICB9Cn0="
+    },
+    {
+      "case_id": "INDENT-08",
+      "behavior": "控制字符与反斜杠",
+      "input_json": "{\"ctl\":\"line\\nbreak\\ttab\\b\\f\\r\",\"slash\":\"a\\\\b\\/c\"}",
+      "expected_b64": "ewogICJjdGwiOiAibGluZVxuYnJlYWtcdHRhYlxiXGZcciIsCiAgInNsYXNoIjogImFcXGIvYyIKfQ=="
+    }
+  ]
+}

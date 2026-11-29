@@ -1,0 +1,376 @@
+{
+  "schema_version": 1,
+  "title": "阶段 0 首批纯函数金向量（Go→Python 对拍）",
+  "source_document": "docs/_draft_go_behavior_inventory.md",
+  "language_neutral": true,
+  "timezone_contract": "涉及时刻的用例统一使用 UTC ISO-8601；Go 原测试使用 time.Local，阶段 1 必须注入固定 tzinfo 后再对拍",
+  "constraint_ops": [
+    "eq",
+    "ne",
+    "gte",
+    "gt",
+    "lte",
+    "lt",
+    "in_range",
+    "all_equal",
+    "all_distinct",
+    "count_gte"
+  ],
+  "cases": [
+    {
+      "case_id": "SRV-S01.1",
+      "behavior": "空 body 判为空壳",
+      "input": {"body": ""},
+      "expected": {"is_empty_completion": true},
+      "source_go_test": {"file": "internal/server/stream_capture_empty_test.go", "test": "TestEmptyCompletion", "case": "空 body", "inventory_id": "SRV-S01"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SRV-S01.2",
+      "behavior": "只有空白的 body 判为空壳",
+      "input": {"body": "  \n "},
+      "expected": {"is_empty_completion": true},
+      "source_go_test": {"file": "internal/server/stream_capture_empty_test.go", "test": "TestEmptyCompletion", "case": "只有空白", "inventory_id": "SRV-S01"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SRV-S01.3",
+      "behavior": "choices 为空数组判为空壳",
+      "input": {"body": "{\"choices\":[],\"usage\":{\"total_tokens\":0}}"},
+      "expected": {"is_empty_completion": true},
+      "source_go_test": {"file": "internal/server/stream_capture_empty_test.go", "test": "TestEmptyCompletion", "case": "choices 为空数组", "inventory_id": "SRV-S01"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SRV-S01.4",
+      "behavior": "没有 choices 字段判为空壳",
+      "input": {"body": "{\"id\":\"x\",\"object\":\"chat.completion\"}"},
+      "expected": {"is_empty_completion": true},
+      "source_go_test": {"file": "internal/server/stream_capture_empty_test.go", "test": "TestEmptyCompletion", "case": "没有 choices 字段", "inventory_id": "SRV-S01"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SRV-S01.5",
+      "behavior": "带 message.content 的正常响应不判空壳",
+      "input": {"body": "{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}"},
+      "expected": {"is_empty_completion": false},
+      "source_go_test": {"file": "internal/server/stream_capture_empty_test.go", "test": "TestEmptyCompletion", "case": "正常响应", "inventory_id": "SRV-S01"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SRV-S01.6",
+      "behavior": "choices 里是空对象不判空壳",
+      "input": {"body": "{\"choices\":[{}]}"},
+      "expected": {"is_empty_completion": false},
+      "source_go_test": {"file": "internal/server/stream_capture_empty_test.go", "test": "TestEmptyCompletion", "case": "choices 里是空对象", "inventory_id": "SRV-S01"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SRV-S01.7",
+      "behavior": "非 JSON 的 SSE 片段不判空壳",
+      "input": {"body": "data:{\"choices\":[]}"},
+      "expected": {"is_empty_completion": false},
+      "source_go_test": {"file": "internal/server/stream_capture_empty_test.go", "test": "TestEmptyCompletion", "case": "非 JSON 不判空壳", "inventory_id": "SRV-S01"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SRV-S01.8",
+      "behavior": "带 data 字段（models 形态）不判空壳",
+      "input": {"body": "{\"data\":[]}"},
+      "expected": {"is_empty_completion": false},
+      "source_go_test": {"file": "internal/server/stream_capture_empty_test.go", "test": "TestEmptyCompletion", "case": "有 data 字段（models 形态）", "inventory_id": "SRV-S01"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SRV-S03.1",
+      "behavior": "JSON 2xx 不立即提交；写空壳后 successful 判失败，且 successful 无提交副作用",
+      "input": {
+        "content_type": "application/json",
+        "status": 200,
+        "writes": ["{\"choices\":[],\"usage\":{\"total_tokens\":0}}"],
+        "observe": ["committed", "successful"]
+      },
+      "expected": {
+        "committed": false,
+        "successful": false,
+        "successful_has_commit_side_effect": false
+      },
+      "source_go_test": {"file": "internal/server/stream_capture_empty_test.go", "test": "TestJSONDeferredForEmptyCheck", "case": "空壳响应", "inventory_id": "SRV-S03"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SRV-S03.2",
+      "behavior": "JSON 2xx 写正常 body 后 successful 判成功，但 successful 本身不提交",
+      "input": {
+        "content_type": "application/json",
+        "status": 200,
+        "writes": ["{\"choices\":[{\"message\":{\"content\":\"ok\"}}]}"],
+        "observe": ["committed", "successful"]
+      },
+      "expected": {
+        "committed": false,
+        "successful": true,
+        "successful_has_commit_side_effect": false
+      },
+      "source_go_test": {"file": "internal/server/stream_capture_empty_test.go", "test": "TestJSONDeferredForEmptyCheck", "case": "正常响应", "inventory_id": "SRV-S03"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SRV-S05.1",
+      "behavior": "4xx 写 body 后 Flush 不得提交，successful 必须判失败，下游未写出",
+      "input": {
+        "content_type": "application/json",
+        "status": 400,
+        "writes": ["{\"error\":{\"code\":\"invalid_request\"}}"],
+        "flush": true
+      },
+      "expected": {
+        "committed": false,
+        "successful": false,
+        "downstream_written": false
+      },
+      "source_go_test": {"file": "internal/server/stream_capture_empty_test.go", "test": "TestFlushDoesNotCommitFailure", "case": "400 + Flush", "inventory_id": "SRV-S05"},
+      "requires_virtual_clock": false,
+      "note": "2026-11-22 实测漏洞回归；提交后 successful 恒 true 会让 failover 完全失效"
+    },
+    {
+      "case_id": "RLY-Q07.1",
+      "behavior": "免费额度真实样本解析：window_used=0.999998 必须按浮点容差判为窗口耗尽",
+      "input": {
+        "raw": "{\"data\":{\"enabled\":true,\"mode\":\"amount\",\"window_hours\":5,\"used_quota\":19659882,\"window_used\":0.999998,\"weekly_used\":1.0003,\"window_reset_in\":2546,\"week_reset_in\":119477,\"level\":{\"level\":1,\"name\":\"白银权益\",\"min_spend_quota\":5000000,\"window_limit\":1,\"weekly_limit\":5,\"benefits\":\"\"},\"next_level\":{\"level\":2,\"name\":\"黄金权益\",\"min_spend_quota\":25000000,\"window_limit\":3,\"weekly_limit\":10,\"benefits\":\"\"}},\"message\":\"\",\"success\":true}"
+      },
+      "expected": {
+        "enabled": true,
+        "window_hours": 5,
+        "level_name": "白银权益",
+        "window_limit": 1,
+        "weekly_limit": 5,
+        "window_reset_in": 2546,
+        "week_reset_in": 119477,
+        "window_used": 0.999998,
+        "window_exhausted": true,
+        "weekly_exhausted": false,
+        "exhausted": true
+      },
+      "source_go_test": {"file": "internal/relay/quota_test.go", "test": "TestParseFreeCallQuota/TestFreeCallExhaustedVerdict", "case": "样本：窗口刚好用满", "inventory_id": "RLY-Q07"},
+      "requires_virtual_clock": false,
+      "note": "严格 >= 比较会漏判 0.999998，直接破坏自动切换"
+    },
+    {
+      "case_id": "RLY-Q08.1",
+      "behavior": "非 JSON 的 HTML 坏响应必须报错，不得给出额度充足结论",
+      "input": {"raw": "<html>not json</html>"},
+      "expected": {"parse_error": true, "quota": null},
+      "source_go_test": {"file": "internal/relay/quota_test.go", "test": "TestParseFreeCallRejectsBadPayload", "case": "HTML", "inventory_id": "RLY-Q08"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-Q08.2",
+      "behavior": "success:false 的业务失败响应必须报错",
+      "input": {"raw": "{\"code\":\"AUTH_UNAUTHORIZED\",\"success\":false}"},
+      "expected": {"parse_error": true, "quota": null},
+      "source_go_test": {"file": "internal/relay/quota_test.go", "test": "TestParseFreeCallRejectsBadPayload", "case": "success:false", "inventory_id": "RLY-Q08"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "RLY-Q08.3",
+      "behavior": "空对象响应必须报错",
+      "input": {"raw": "{}"},
+      "expected": {"parse_error": true, "quota": null},
+      "source_go_test": {"file": "internal/relay/quota_test.go", "test": "TestParseFreeCallRejectsBadPayload", "case": "空对象", "inventory_id": "RLY-Q08"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCH-J01",
+      "behavior": "jitter=0 时 nextWake 精确落在整点，与引入抖动前逐字一致",
+      "input": {
+        "now": "2026-09-25T00:00:00Z",
+        "timezone": "UTC",
+        "checkin_hours": [9],
+        "jitter_minutes": 0,
+        "other_schedules_disabled": true
+      },
+      "expected": {"at": "2026-09-25T09:00:00Z", "kinds": ["checkin"]},
+      "source_go_test": {"file": "internal/scheduler/jitter_test.go", "test": "TestJitterZeroKeepsExactHour", "case": "jitter=0", "inventory_id": "SCH-J01"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCH-J02",
+      "behavior": "jitter=30 时偏移落在 [0,30m)、不跨出 9 点档、且落在整秒",
+      "input": {
+        "now": "2026-09-25T00:00:00Z",
+        "timezone": "UTC",
+        "checkin_hours": [9],
+        "jitter_minutes": 30,
+        "other_schedules_disabled": true
+      },
+      "expected": {
+        "constraints": [
+          {"field": "offset_seconds", "op": "in_range", "min": 0, "max_exclusive": 1800},
+          {"field": "at.hour", "op": "eq", "value": 9},
+          {"field": "at.nanosecond", "op": "eq", "value": 0}
+        ]
+      },
+      "source_go_test": {"file": "internal/scheduler/jitter_test.go", "test": "TestJitterOffsetWithinWindow", "case": "jitter=30", "inventory_id": "SCH-J02"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCH-J03",
+      "behavior": "同一（任务类、日期、小时）连续计算 50 次结果完全一致",
+      "input": {
+        "now": "2026-09-25T00:00:00Z",
+        "timezone": "UTC",
+        "checkin_hours": [9, 21],
+        "jitter_minutes": 45,
+        "other_schedules_disabled": true,
+        "repeat": 50
+      },
+      "expected": {
+        "constraints": [
+          {"field": "nextWake_results", "op": "all_equal"},
+          {"field": "kinds_results", "op": "all_equal"}
+        ]
+      },
+      "source_go_test": {"file": "internal/scheduler/jitter_test.go", "test": "TestJitterDeterministic", "case": "50 次重算", "inventory_id": "SCH-J03"},
+      "requires_virtual_clock": false,
+      "note": "确定性是正确性要求：抖动若现摇会导致同一槽位被重复派发"
+    },
+    {
+      "case_id": "SCH-J04",
+      "behavior": "抖动后触发时刻重算 nextWake 必须顺延次日 9 点，不得重复派发同一槽位",
+      "input": {
+        "now": "2026-09-25T00:00:00Z",
+        "timezone": "UTC",
+        "checkin_hours": [9],
+        "jitter_minutes": 30,
+        "other_schedules_disabled": true,
+        "second_call_at": "first_result.at"
+      },
+      "expected": {
+        "constraints": [
+          {"field": "first_at.day", "op": "eq", "value": 25},
+          {"field": "second_at.day", "op": "eq", "value": 26},
+          {"field": "second_at.hour", "op": "eq", "value": 9}
+        ]
+      },
+      "source_go_test": {"file": "internal/scheduler/jitter_test.go", "test": "TestJitterNoDuplicateDispatchOfSameSlot", "case": "触发后重算", "inventory_id": "SCH-J04"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCH-J05",
+      "behavior": "到期前 1 秒仍算今天、到期瞬间顺延次日",
+      "input": {
+        "timezone": "UTC",
+        "checkin_hours": [9],
+        "jitter_minutes": 60,
+        "other_schedules_disabled": true,
+        "base": "2026-09-25T00:00:00Z",
+        "probe": "due_minus_1s_and_due"
+      },
+      "expected": {
+        "constraints": [
+          {"field": "before_at", "op": "eq", "value_ref": "due"},
+          {"field": "at_due.day", "op": "eq", "value": 26}
+        ]
+      },
+      "source_go_test": {"file": "internal/scheduler/jitter_test.go", "test": "TestJitterBoundaryStillTodayWhenNotYetDue", "case": "due-1s / due", "inventory_id": "SCH-J05"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCH-J06",
+      "behavior": "任务类参与散列：checkin 与 travel 同配 9 点不撞同一秒；40 天采样出现多种偏移",
+      "input": {
+        "timezone": "UTC",
+        "jitter_minutes": 30,
+        "tasks": {"checkin_hours": [9], "travel_hours": [9]},
+        "other_schedules_disabled": true,
+        "sample_start": "2026-09-01T00:00:00Z",
+        "days_sampled": 40
+      },
+      "expected": {
+        "constraints": [
+          {"field": "offset_by_task_at_same_day", "op": "all_distinct"},
+          {"field": "hour_of_all_times", "op": "all_equal", "value": 9},
+          {"field": "distinct_offsets_across_40_days", "op": "count_gte", "value": 2}
+        ]
+      },
+      "source_go_test": {"file": "internal/scheduler/jitter_test.go", "test": "TestJitterDiffersByTaskKind/TestJitterVariesByDay", "case": "任务类与日期分离", "inventory_id": "SCH-J06"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCH-J07",
+      "behavior": "jitterOffset 边界：0 与负数返回 0；正数落在 [0,n) 分钟",
+      "input": {
+        "nominal": "2026-09-25T09:00:00Z",
+        "timezone": "UTC",
+        "task": "checkin",
+        "jitter_minutes_values": [0, -5, 1, 15, 60, 1440]
+      },
+      "expected": {
+        "by_jitter_minutes": {
+          "0": {"offset_seconds": 0},
+          "-5": {"offset_seconds": 0},
+          "1": {"constraints": [{"field": "offset_seconds", "op": "in_range", "min": 0, "max_exclusive": 60}]},
+          "15": {"constraints": [{"field": "offset_seconds", "op": "in_range", "min": 0, "max_exclusive": 900}]},
+          "60": {"constraints": [{"field": "offset_seconds", "op": "in_range", "min": 0, "max_exclusive": 3600}]},
+          "1440": {"constraints": [{"field": "offset_seconds", "op": "in_range", "min": 0, "max_exclusive": 86400}]}
+        }
+      },
+      "source_go_test": {"file": "internal/scheduler/jitter_test.go", "test": "TestJitterOffsetHelperEdges", "case": "n=0/-5/1/15/60/1440", "inventory_id": "SCH-J07"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCH-J08",
+      "behavior": "实例盐分离部署：空盐保持兼容，非空盐彼此不同且都落在 [0,10m)",
+      "input": {
+        "nominal": "2026-09-26T09:00:00Z",
+        "timezone": "UTC",
+        "task": "checkin",
+        "jitter_minutes": 10,
+        "salts": ["", "deploy-alpha", "deploy-bravo", "deploy-charlie"],
+        "repeat_empty_salt": 2
+      },
+      "expected": {
+        "constraints": [
+          {"field": "offset_seconds_by_salt", "op": "in_range", "min": 0, "max_exclusive": 600},
+          {"field": "offset_seconds_by_salt", "op": "all_distinct"},
+          {"field": "repeat_empty_salt_results", "op": "all_equal"}
+        ]
+      },
+      "source_go_test": {"file": "internal/scheduler/jitter_test.go", "test": "TestJitterSaltSeparatesDeployments", "case": "salt 分离", "inventory_id": "SCH-J08"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCH-P04.1",
+      "behavior": "WB2A_PYTHON 未设置时使用默认解释器 python3",
+      "input": {"env": {"WB2A_PYTHON": ""}},
+      "expected": {"python_cmd": "python3"},
+      "source_go_test": {"file": "internal/scheduler/school_test.go", "test": "TestPythonCmd", "case": "缺省", "inventory_id": "SCH-P04"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCH-P04.2",
+      "behavior": "WB2A_PYTHON 全空白时回落到默认解释器 python3",
+      "input": {"env": {"WB2A_PYTHON": "   "}},
+      "expected": {"python_cmd": "python3"},
+      "source_go_test": {"file": "internal/scheduler/school_test.go", "test": "TestPythonCmd", "case": "空白", "inventory_id": "SCH-P04"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCH-P04.3",
+      "behavior": "WB2A_PYTHON 显式指定 python 时按原值使用",
+      "input": {"env": {"WB2A_PYTHON": "python"}},
+      "expected": {"python_cmd": "python"},
+      "source_go_test": {"file": "internal/scheduler/school_test.go", "test": "TestPythonCmd", "case": "显式指定", "inventory_id": "SCH-P04"},
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCH-P04.4",
+      "behavior": "WB2A_PYTHON 带首尾空格的绝对路径 trim 后使用",
+      "input": {"env": {"WB2A_PYTHON": "  /usr/bin/python3.10  "}},
+      "expected": {"python_cmd": "/usr/bin/python3.10"},
+      "source_go_test": {"file": "internal/scheduler/school_test.go", "test": "TestPythonCmd", "case": "trim 绝对路径", "inventory_id": "SCH-P04"},
+      "requires_virtual_clock": false
+    }
+  ]
+}

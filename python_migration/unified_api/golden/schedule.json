@@ -1,0 +1,578 @@
+{
+  "schema_version": 1,
+  "title": "阶段 1 Schedule 金向量（Go 录流）",
+  "source_document": "docs/_draft_stage1_basic_pkgs.md §3.6",
+  "language_neutral": true,
+  "cases": [
+    {
+      "case_id": "SCHED-D01",
+      "behavior": "默认排程 18 字段（缺省全开/count=5/retry_max=1）",
+      "input": {
+        "base": "default",
+        "normalize": true,
+        "overlay": {}
+      },
+      "expected": {
+        "schedule": {
+          "account_delay_max_seconds": 0,
+          "account_delay_min_seconds": 0,
+          "activity_enabled": true,
+          "activity_hours": [
+            10
+          ],
+          "activity_report_count": 5,
+          "cat_enabled": true,
+          "cat_hours": [
+            1
+          ],
+          "checkin_enabled": true,
+          "checkin_hours": [
+            9,
+            21
+          ],
+          "jitter_minutes": 0,
+          "jitter_salt": "",
+          "keepalive_enabled": true,
+          "keepalive_hours": [
+            22
+          ],
+          "ledger_file": "",
+          "random_delay_minutes": 0,
+          "retry_delay_minutes": 0,
+          "retry_max_per_day": 1,
+          "school_enabled": true,
+          "school_hours": [
+            12
+          ],
+          "travel_enabled": true,
+          "travel_hours": [
+            9,
+            21
+          ]
+        }
+      },
+      "source_go_test": {
+        "file": "internal/config/schedule_test.go",
+        "test": "TestDefaultScheduleActivityCount",
+        "case": "默认值"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCHED-N01",
+      "behavior": "零值基 + count=5：空 hours 回落默认且 count 保留 5",
+      "input": {
+        "base": "zero",
+        "normalize": true,
+        "overlay": {
+          "activity_report_count": 5
+        }
+      },
+      "expected": {
+        "schedule": {
+          "account_delay_max_seconds": 0,
+          "account_delay_min_seconds": 0,
+          "activity_enabled": false,
+          "activity_hours": [
+            10
+          ],
+          "activity_report_count": 5,
+          "cat_enabled": false,
+          "cat_hours": [
+            1
+          ],
+          "checkin_enabled": false,
+          "checkin_hours": [
+            9,
+            21
+          ],
+          "jitter_minutes": 0,
+          "jitter_salt": "",
+          "keepalive_enabled": false,
+          "keepalive_hours": [
+            22
+          ],
+          "ledger_file": "",
+          "random_delay_minutes": 0,
+          "retry_delay_minutes": 0,
+          "retry_max_per_day": 0,
+          "school_enabled": false,
+          "school_hours": [
+            12
+          ],
+          "travel_enabled": false,
+          "travel_hours": [
+            9,
+            21
+          ]
+        }
+      },
+      "source_go_test": {
+        "file": "internal/config/schedule_test.go",
+        "test": "TestNormalizeScheduleEmptyHoursFallback",
+        "case": "空 hours 回落"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCHED-N02",
+      "behavior": "显式 count=0 归一为 1",
+      "input": {
+        "base": "zero",
+        "normalize": true,
+        "overlay": {
+          "activity_report_count": 0
+        }
+      },
+      "expected": {
+        "schedule": {
+          "account_delay_max_seconds": 0,
+          "account_delay_min_seconds": 0,
+          "activity_enabled": false,
+          "activity_hours": [
+            10
+          ],
+          "activity_report_count": 1,
+          "cat_enabled": false,
+          "cat_hours": [
+            1
+          ],
+          "checkin_enabled": false,
+          "checkin_hours": [
+            9,
+            21
+          ],
+          "jitter_minutes": 0,
+          "jitter_salt": "",
+          "keepalive_enabled": false,
+          "keepalive_hours": [
+            22
+          ],
+          "ledger_file": "",
+          "random_delay_minutes": 0,
+          "retry_delay_minutes": 0,
+          "retry_max_per_day": 0,
+          "school_enabled": false,
+          "school_hours": [
+            12
+          ],
+          "travel_enabled": false,
+          "travel_hours": [
+            9,
+            21
+          ]
+        }
+      },
+      "source_go_test": {
+        "file": "internal/config/schedule_test.go",
+        "test": "TestNormalizeScheduleThreeStates",
+        "case": "explicit_zero_to_one"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCHED-N03",
+      "behavior": "非法小时报错并指向正确开关",
+      "input": {
+        "base": "zero",
+        "normalize": true,
+        "overlay": {
+          "checkin_hours": [
+            25
+          ]
+        }
+      },
+      "expected": {
+        "error": "schedule.checkin_hours: 25 不是合法小时（0-23）；如要关闭该任务请设 schedule.checkin_enabled=false",
+        "error_contains": "checkin_enabled"
+      },
+      "source_go_test": {
+        "file": "internal/config/schedule_test.go",
+        "test": "TestNormalizeScheduleInvalidHour",
+        "case": "hour=25"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCHED-O01",
+      "behavior": "overlay 只写 delay：retry_max 保留默认 1（issue #49）",
+      "input": {
+        "base": "default",
+        "normalize": true,
+        "overlay": {
+          "retry_delay_minutes": 15
+        }
+      },
+      "expected": {
+        "schedule": {
+          "account_delay_max_seconds": 0,
+          "account_delay_min_seconds": 0,
+          "activity_enabled": true,
+          "activity_hours": [
+            10
+          ],
+          "activity_report_count": 5,
+          "cat_enabled": true,
+          "cat_hours": [
+            1
+          ],
+          "checkin_enabled": true,
+          "checkin_hours": [
+            9,
+            21
+          ],
+          "jitter_minutes": 0,
+          "jitter_salt": "",
+          "keepalive_enabled": true,
+          "keepalive_hours": [
+            22
+          ],
+          "ledger_file": "",
+          "random_delay_minutes": 0,
+          "retry_delay_minutes": 15,
+          "retry_max_per_day": 1,
+          "school_enabled": true,
+          "school_hours": [
+            12
+          ],
+          "travel_enabled": true,
+          "travel_hours": [
+            9,
+            21
+          ]
+        }
+      },
+      "source_go_test": {
+        "file": "internal/config/schedule_test.go",
+        "test": "TestScheduleRetryUnmarshalKeepsDefaultMax",
+        "case": "键缺席保留默认"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCHED-O02",
+      "behavior": "overlay 显式 retry_max=0：哨兵不回落",
+      "input": {
+        "base": "default",
+        "normalize": true,
+        "overlay": {
+          "retry_delay_minutes": 15,
+          "retry_max_per_day": 0
+        }
+      },
+      "expected": {
+        "schedule": {
+          "account_delay_max_seconds": 0,
+          "account_delay_min_seconds": 0,
+          "activity_enabled": true,
+          "activity_hours": [
+            10
+          ],
+          "activity_report_count": 5,
+          "cat_enabled": true,
+          "cat_hours": [
+            1
+          ],
+          "checkin_enabled": true,
+          "checkin_hours": [
+            9,
+            21
+          ],
+          "jitter_minutes": 0,
+          "jitter_salt": "",
+          "keepalive_enabled": true,
+          "keepalive_hours": [
+            22
+          ],
+          "ledger_file": "",
+          "random_delay_minutes": 0,
+          "retry_delay_minutes": 15,
+          "retry_max_per_day": 0,
+          "school_enabled": true,
+          "school_hours": [
+            12
+          ],
+          "travel_enabled": true,
+          "travel_hours": [
+            9,
+            21
+          ]
+        }
+      },
+      "source_go_test": {
+        "file": "internal/config/schedule_test.go",
+        "test": "TestScheduleRetryUnmarshalExplicitMaxZero",
+        "case": "显式 0"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCHED-O03",
+      "behavior": "retry_delay=1441 超上限报错含 1440",
+      "input": {
+        "base": "default",
+        "normalize": true,
+        "overlay": {
+          "retry_delay_minutes": 1441
+        }
+      },
+      "expected": {
+        "error": "schedule.retry_delay_minutes: 1441 过大（上限 1440 分钟 = 一天）；延迟 \u003e= 24h 时重试必然跨到次日，会被判为 next_day 而不排期——当日失败重试只在本自然日内补跑",
+        "error_contains": "1440"
+      },
+      "source_go_test": {
+        "file": "internal/config/schedule_test.go",
+        "test": "TestScheduleRetryNormalizeRejectsDelayOverADay",
+        "case": "超上限"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCHED-O04",
+      "behavior": "retry_delay=1440 边界合法",
+      "input": {
+        "base": "default",
+        "normalize": true,
+        "overlay": {
+          "retry_delay_minutes": 1440
+        }
+      },
+      "expected": {
+        "schedule": {
+          "account_delay_max_seconds": 0,
+          "account_delay_min_seconds": 0,
+          "activity_enabled": true,
+          "activity_hours": [
+            10
+          ],
+          "activity_report_count": 5,
+          "cat_enabled": true,
+          "cat_hours": [
+            1
+          ],
+          "checkin_enabled": true,
+          "checkin_hours": [
+            9,
+            21
+          ],
+          "jitter_minutes": 0,
+          "jitter_salt": "",
+          "keepalive_enabled": true,
+          "keepalive_hours": [
+            22
+          ],
+          "ledger_file": "",
+          "random_delay_minutes": 0,
+          "retry_delay_minutes": 1440,
+          "retry_max_per_day": 1,
+          "school_enabled": true,
+          "school_hours": [
+            12
+          ],
+          "travel_enabled": true,
+          "travel_hours": [
+            9,
+            21
+          ]
+        }
+      },
+      "source_go_test": {
+        "file": "internal/config/schedule_test.go",
+        "test": "TestScheduleRetryNormalizeRejectsDelayOverADay",
+        "case": "边界 1440"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCHED-O05",
+      "behavior": "ledger_file 不可写路径：Normalize 不校验",
+      "input": {
+        "base": "default",
+        "normalize": true,
+        "overlay": {
+          "ledger_file": "/no/such/dir/ledger.json"
+        }
+      },
+      "expected": {
+        "schedule": {
+          "account_delay_max_seconds": 0,
+          "account_delay_min_seconds": 0,
+          "activity_enabled": true,
+          "activity_hours": [
+            10
+          ],
+          "activity_report_count": 5,
+          "cat_enabled": true,
+          "cat_hours": [
+            1
+          ],
+          "checkin_enabled": true,
+          "checkin_hours": [
+            9,
+            21
+          ],
+          "jitter_minutes": 0,
+          "jitter_salt": "",
+          "keepalive_enabled": true,
+          "keepalive_hours": [
+            22
+          ],
+          "ledger_file": "/no/such/dir/ledger.json",
+          "random_delay_minutes": 0,
+          "retry_delay_minutes": 0,
+          "retry_max_per_day": 1,
+          "school_enabled": true,
+          "school_hours": [
+            12
+          ],
+          "travel_enabled": true,
+          "travel_hours": [
+            9,
+            21
+          ]
+        }
+      },
+      "source_go_test": {
+        "file": "internal/config/schedule_test.go",
+        "test": "TestScheduleRetryLedgerFileNotValidated",
+        "case": "路径不校验"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCHED-J01",
+      "behavior": "jitter=0 显式关闭不被改写",
+      "input": {
+        "base": "default",
+        "normalize": true,
+        "overlay": {
+          "jitter_minutes": 0
+        }
+      },
+      "expected": {
+        "schedule": {
+          "account_delay_max_seconds": 0,
+          "account_delay_min_seconds": 0,
+          "activity_enabled": true,
+          "activity_hours": [
+            10
+          ],
+          "activity_report_count": 5,
+          "cat_enabled": true,
+          "cat_hours": [
+            1
+          ],
+          "checkin_enabled": true,
+          "checkin_hours": [
+            9,
+            21
+          ],
+          "jitter_minutes": 0,
+          "jitter_salt": "",
+          "keepalive_enabled": true,
+          "keepalive_hours": [
+            22
+          ],
+          "ledger_file": "",
+          "random_delay_minutes": 0,
+          "retry_delay_minutes": 0,
+          "retry_max_per_day": 1,
+          "school_enabled": true,
+          "school_hours": [
+            12
+          ],
+          "travel_enabled": true,
+          "travel_hours": [
+            9,
+            21
+          ]
+        }
+      },
+      "source_go_test": {
+        "file": "internal/config/schedule_test.go",
+        "test": "TestJitterZeroNotOverwritten",
+        "case": "0 哨兵"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCHED-J02",
+      "behavior": "jitter=1441 超上限报错",
+      "input": {
+        "base": "default",
+        "normalize": true,
+        "overlay": {
+          "jitter_minutes": 1441
+        }
+      },
+      "expected": {
+        "error": "schedule.jitter_minutes: 1441 过大（上限 1440 分钟 = 一天）；抖动窗口必须小于 24h，否则当天那次任务会被整体推到次日",
+        "error_contains": "jitter_minutes"
+      },
+      "source_go_test": {
+        "file": "internal/config/schedule_test.go",
+        "test": "TestJitterUpperBound",
+        "case": "超上限"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "SCHED-N04",
+      "behavior": "null 语义：bool/int 保留默认，slice 置空回落",
+      "input": {
+        "base": "default",
+        "normalize": true,
+        "overlay": {
+          "checkin_enabled": null,
+          "checkin_hours": null,
+          "retry_max_per_day": null
+        }
+      },
+      "expected": {
+        "schedule": {
+          "account_delay_max_seconds": 0,
+          "account_delay_min_seconds": 0,
+          "activity_enabled": true,
+          "activity_hours": [
+            10
+          ],
+          "activity_report_count": 5,
+          "cat_enabled": true,
+          "cat_hours": [
+            1
+          ],
+          "checkin_enabled": true,
+          "checkin_hours": [
+            9,
+            21
+          ],
+          "jitter_minutes": 0,
+          "jitter_salt": "",
+          "keepalive_enabled": true,
+          "keepalive_hours": [
+            22
+          ],
+          "ledger_file": "",
+          "random_delay_minutes": 0,
+          "retry_delay_minutes": 0,
+          "retry_max_per_day": 1,
+          "school_enabled": true,
+          "school_hours": [
+            12
+          ],
+          "travel_enabled": true,
+          "travel_hours": [
+            9,
+            21
+          ]
+        }
+      },
+      "source_go_test": {
+        "file": "internal/config/schedule_test.go",
+        "test": "TestScheduleRetryUnmarshalKeepsDefaultMax",
+        "case": "null 变体"
+      },
+      "requires_virtual_clock": false
+    }
+  ]
+}

@@ -1,0 +1,622 @@
+{
+  "schema_version": 1,
+  "title": "阶段 2 dbpool 金向量（Go 录流）",
+  "source_document": "docs/_draft_stage2_data_pkgs.md §1.6",
+  "language_neutral": true,
+  "cases": [
+    {
+      "case_id": "POOL-01",
+      "behavior": "无优先级 + Deterministic 取添加顺序首个",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "name": "a",
+            "key": "ka"
+          },
+          {
+            "op": "add",
+            "name": "b",
+            "key": "kb"
+          },
+          {
+            "op": "add",
+            "name": "c",
+            "key": "kc"
+          },
+          {
+            "op": "pick"
+          }
+        ],
+        "opts": {
+          "deterministic": true
+        }
+      },
+      "expected": {
+        "results": [
+          "a"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/dbpool/priority_test.go",
+        "test": "TestPickWithoutPriorityKeepsOriginalStrategy",
+        "case": "候选\u003c=5"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "POOL-02",
+      "behavior": "严格优先级优先于添加顺序，0=最低优先级",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "name": "low",
+            "key": "kl",
+            "priority": 3
+          },
+          {
+            "op": "add",
+            "name": "high",
+            "key": "kh",
+            "priority": 1
+          },
+          {
+            "op": "add",
+            "name": "mid",
+            "key": "km",
+            "priority": 2
+          },
+          {
+            "op": "pick"
+          }
+        ],
+        "opts": {
+          "deterministic": true
+        }
+      },
+      "expected": {
+        "results": [
+          "high"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/dbpool/priority_test.go",
+        "test": "TestPickStrictPriority",
+        "case": "严格档位"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "POOL-03",
+      "behavior": "SetPriorityOrder 全排列后重排并可用",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "name": "x",
+            "key": "kx"
+          },
+          {
+            "op": "add",
+            "name": "y",
+            "key": "ky"
+          },
+          {
+            "op": "add",
+            "name": "z",
+            "key": "kz"
+          },
+          {
+            "op": "set_priority_order",
+            "names": [
+              "z",
+              "x",
+              "y"
+            ]
+          },
+          {
+            "op": "pick"
+          }
+        ],
+        "opts": {
+          "deterministic": true
+        }
+      },
+      "expected": {
+        "results": [
+          {
+            "ok": true,
+            "order": [
+              "z",
+              "x",
+              "y"
+            ]
+          },
+          "z"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/dbpool/priority_test.go",
+        "test": "TestSetPriorityOrder",
+        "case": "全排列"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "POOL-04",
+      "behavior": "429 冷却跳过后选次优；NoteSuccess 清失败计数",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "name": "a",
+            "key": "ka"
+          },
+          {
+            "op": "add",
+            "name": "b",
+            "key": "kb"
+          },
+          {
+            "op": "note_rate_limit",
+            "name": "a",
+            "retry_after_ms": 60000
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "note_success",
+            "name": "a"
+          },
+          {
+            "op": "stats"
+          }
+        ],
+        "opts": {
+          "deterministic": true,
+          "rate_limit_cooldown_ms": 60000
+        }
+      },
+      "expected": {
+        "results": [
+          "b",
+          [
+            {
+              "cooling": true,
+              "disabled": false,
+              "fails": 0,
+              "in_flight": 0,
+              "name": "a",
+              "priority": 0,
+              "reason": ""
+            },
+            {
+              "cooling": false,
+              "disabled": false,
+              "fails": 0,
+              "in_flight": 0,
+              "name": "b",
+              "priority": 0,
+              "reason": ""
+            }
+          ]
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/dbpool/priority_test.go",
+        "test": "TestPickStrictPriority",
+        "case": "冷却与成功计数"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "POOL-05",
+      "behavior": "5xx 过载短冷却跳过；显式 retryAfter 取较大者",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "name": "a",
+            "key": "ka"
+          },
+          {
+            "op": "add",
+            "name": "b",
+            "key": "kb"
+          },
+          {
+            "op": "note_overload",
+            "name": "a"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "note_rate_limit",
+            "name": "b",
+            "retry_after_ms": 120000
+          },
+          {
+            "op": "pick"
+          }
+        ],
+        "opts": {
+          "deterministic": true,
+          "overload_cooldown_ms": 15000,
+          "rate_limit_cooldown_ms": 60000
+        }
+      },
+      "expected": {
+        "results": [
+          "b",
+          null
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/dbpool/priority_test.go",
+        "test": "TestPickStrictPriority",
+        "case": "过载冷却"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "POOL-06",
+      "behavior": "鉴权失败停用：选号跳过、粘性解绑失效",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "name": "a",
+            "key": "ka"
+          },
+          {
+            "op": "add",
+            "name": "b",
+            "key": "kb"
+          },
+          {
+            "op": "bind_sticky",
+            "name": "a",
+            "conv": "c1"
+          },
+          {
+            "op": "resolve_sticky",
+            "conv": "c1"
+          },
+          {
+            "op": "note_auth_failure",
+            "name": "a",
+            "reason": "invalid_key"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "resolve_sticky",
+            "conv": "c1"
+          },
+          {
+            "op": "pick_by_sticky",
+            "name": "a"
+          }
+        ],
+        "opts": {
+          "deterministic": true
+        }
+      },
+      "expected": {
+        "results": [
+          {
+            "name": "a",
+            "ok": true
+          },
+          "b",
+          {
+            "name": "",
+            "ok": false
+          },
+          null
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/dbpool/priority_test.go",
+        "test": "TestPickStrictPriority",
+        "case": "停用与粘性"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "POOL-07",
+      "behavior": "粘性 TTL 过期（advance 驱动）后解绑",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "name": "a",
+            "key": "ka"
+          },
+          {
+            "op": "bind_sticky",
+            "name": "a",
+            "conv": "c1"
+          },
+          {
+            "op": "resolve_sticky",
+            "conv": "c1"
+          },
+          {
+            "op": "advance_ms",
+            "ms": 50
+          },
+          {
+            "op": "resolve_sticky",
+            "conv": "c1"
+          }
+        ],
+        "opts": {
+          "deterministic": true,
+          "sticky_ttl_ms": 1
+        }
+      },
+      "expected": {
+        "results": [
+          {
+            "name": "a",
+            "ok": true
+          },
+          {
+            "name": "",
+            "ok": false
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/dbpool/priority_test.go",
+        "test": "TestPickStrictPriority",
+        "case": "粘性 TTL"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "POOL-08",
+      "behavior": "大请求预算满时跳过并可从滑窗恢复",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "name": "a",
+            "key": "ka"
+          },
+          {
+            "op": "add",
+            "name": "b",
+            "key": "kb"
+          },
+          {
+            "op": "note_large",
+            "name": "a"
+          },
+          {
+            "op": "pick",
+            "large": true
+          },
+          {
+            "op": "pick_by_sticky",
+            "name": "a",
+            "large": true
+          }
+        ],
+        "opts": {
+          "deterministic": true,
+          "large_budget": 1,
+          "large_window_ms": 60000
+        }
+      },
+      "expected": {
+        "results": [
+          "b",
+          null
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/dbpool/priority_test.go",
+        "test": "TestPickStrictPriority",
+        "case": "大请求预算"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "POOL-09",
+      "behavior": "Stats/Healthy 反映冷却未停用；SetDisabled 可清除冷却",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "name": "a",
+            "key": "ka"
+          },
+          {
+            "op": "add",
+            "name": "b",
+            "key": "kb"
+          },
+          {
+            "op": "note_overload",
+            "name": "a"
+          },
+          {
+            "op": "stats"
+          },
+          {
+            "op": "healthy"
+          },
+          {
+            "op": "set_disabled",
+            "name": "b",
+            "disabled": true
+          },
+          {
+            "op": "healthy"
+          }
+        ],
+        "opts": {
+          "deterministic": true,
+          "overload_cooldown_ms": 60000
+        }
+      },
+      "expected": {
+        "results": [
+          [
+            {
+              "cooling": true,
+              "disabled": false,
+              "fails": 1,
+              "in_flight": 0,
+              "name": "a",
+              "priority": 0,
+              "reason": ""
+            },
+            {
+              "cooling": false,
+              "disabled": false,
+              "fails": 0,
+              "in_flight": 0,
+              "name": "b",
+              "priority": 0,
+              "reason": ""
+            }
+          ],
+          1,
+          true,
+          0
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/dbpool/priority_test.go",
+        "test": "TestPickStrictPriority",
+        "case": "观测"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "POOL-10",
+      "behavior": "Add 去重 / Remove / Key / Len",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "name": "a",
+            "key": "ka"
+          },
+          {
+            "op": "add",
+            "name": "a",
+            "key": "dup"
+          },
+          {
+            "op": "add",
+            "name": "b",
+            "key": "kb"
+          },
+          {
+            "op": "len"
+          },
+          {
+            "op": "key",
+            "name": "a"
+          },
+          {
+            "op": "key",
+            "name": "missing"
+          },
+          {
+            "op": "remove",
+            "name": "a"
+          },
+          {
+            "op": "len"
+          },
+          {
+            "op": "key",
+            "name": "a"
+          }
+        ],
+        "opts": {
+          "deterministic": true
+        }
+      },
+      "expected": {
+        "results": [
+          2,
+          {
+            "ok": true,
+            "value": "ka"
+          },
+          {
+            "ok": false,
+            "value": ""
+          },
+          1,
+          {
+            "ok": false,
+            "value": ""
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/dbpool/priority_test.go",
+        "test": "TestPickStrictPriority",
+        "case": "容器操作"
+      },
+      "requires_virtual_clock": true
+    },
+    {
+      "case_id": "POOL-11",
+      "behavior": "SetPriorityOrder 非法排列不生效",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "name": "x",
+            "key": "kx"
+          },
+          {
+            "op": "add",
+            "name": "y",
+            "key": "ky"
+          },
+          {
+            "op": "set_priority_order",
+            "names": [
+              "x",
+              "x"
+            ]
+          },
+          {
+            "op": "pick"
+          }
+        ],
+        "opts": {
+          "deterministic": true
+        }
+      },
+      "expected": {
+        "results": [
+          {
+            "ok": false,
+            "order": null
+          },
+          "x"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/dbpool/priority_test.go",
+        "test": "TestSetPriorityOrder",
+        "case": "非法排列"
+      },
+      "requires_virtual_clock": true
+    }
+  ]
+}

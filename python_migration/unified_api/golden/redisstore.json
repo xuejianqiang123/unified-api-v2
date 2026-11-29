@@ -1,0 +1,240 @@
+{
+  "schema_version": 1,
+  "title": "阶段 2 redisstore A 岛金向量",
+  "source_document": "docs/_draft_stage2_data_pkgs.md §3 + docs/阶段2实施计划.md §4 G3d",
+  "language_neutral": true,
+  "cases": [
+    {
+      "case_id": "REDIS-G01",
+      "behavior": "完整 rediss 连接串原样返回",
+      "input": {
+        "token": "ignored",
+        "url": "rediss://default:tok@host:6379"
+      },
+      "expected": {
+        "value": "rediss://default:tok@host:6379"
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestNormalizeURL",
+        "case": "REDIS-G01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "REDIS-G02",
+      "behavior": "完整 redis 连接串原样返回",
+      "input": {
+        "token": "ignored",
+        "url": "redis://default:tok@host:6379"
+      },
+      "expected": {
+        "value": "redis://default:tok@host:6379"
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestNormalizeURL",
+        "case": "REDIS-G02"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "REDIS-G03",
+      "behavior": "https://host 剥 scheme 拼 rediss",
+      "input": {
+        "token": "tok",
+        "url": "https://foo.upstash.io"
+      },
+      "expected": {
+        "value": "rediss://default:tok@foo.upstash.io:6379"
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestNormalizeURL",
+        "case": "REDIS-G03"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "REDIS-G04",
+      "behavior": "裸 host 拼 rediss",
+      "input": {
+        "token": "tok",
+        "url": "foo.upstash.io"
+      },
+      "expected": {
+        "value": "rediss://default:tok@foo.upstash.io:6379"
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestNormalizeURL",
+        "case": "REDIS-G04"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "REDIS-G05",
+      "behavior": "带路径的 REST 地址：Go 不剥路径（仅剥 scheme）",
+      "input": {
+        "token": "t",
+        "url": "https://foo.upstash.io/api"
+      },
+      "expected": {
+        "value": "rediss://default:t@foo.upstash.io/api:6379"
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestNormalizeURL",
+        "case": "REDIS-G05"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "REDIS-G06",
+      "behavior": "空 token 仍拼出完整串",
+      "input": {
+        "token": "",
+        "url": "foo.upstash.io"
+      },
+      "expected": {
+        "value": "rediss://default:@foo.upstash.io:6379"
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestNormalizeURL",
+        "case": "REDIS-G06"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "REDIS-G07",
+      "behavior": "bindKey 加前缀",
+      "input": {
+        "key": "abc"
+      },
+      "expected": {
+        "value": "wb2api:bind:abc"
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestBindKeyPrefix",
+        "case": "REDIS-G07"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "REDIS-G08",
+      "behavior": "bindKey 空 key",
+      "input": {
+        "key": ""
+      },
+      "expected": {
+        "value": "wb2api:bind:"
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestBindKeyPrefix",
+        "case": "REDIS-G08"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "REDIS-G09",
+      "behavior": "bindKey 中文 key（前缀按字节拼接）",
+      "input": {
+        "key": "会话键"
+      },
+      "expected": {
+        "value": "wb2api:bind:会话键"
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestBindKeyPrefix",
+        "case": "REDIS-G09"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "REDIS-G10",
+      "behavior": "Noop 写方法不 panic",
+      "input": {
+        "op": "writes"
+      },
+      "expected": {
+        "ok": true
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestNoopMethods",
+        "case": "writes"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "REDIS-G11",
+      "behavior": "Noop.LoadBinds 返回 nil map",
+      "input": {
+        "op": "LoadBinds"
+      },
+      "expected": {
+        "nil": true
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestNoopMethods",
+        "case": "LoadBinds"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "REDIS-G12",
+      "behavior": "Noop.LoadState 报未命中",
+      "input": {
+        "op": "LoadState"
+      },
+      "expected": {
+        "found": false,
+        "nil": true
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestNoopMethods",
+        "case": "LoadState"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "REDIS-G13",
+      "behavior": "Noop.Close 为 nil",
+      "input": {
+        "op": "Close"
+      },
+      "expected": {
+        "ok": true
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestNoopClose",
+        "case": "Close"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "REDIS-G14",
+      "behavior": "Noop 满足 Store 协议六方法",
+      "input": {
+        "op": "protocol"
+      },
+      "expected": {
+        "methods": 6,
+        "ok": true
+      },
+      "source_go_test": {
+        "file": "internal/redisstore/redisstore.go",
+        "test": "TestNoopMethods",
+        "case": "protocol"
+      },
+      "requires_virtual_clock": false
+    }
+  ]
+}

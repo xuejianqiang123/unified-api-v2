@@ -1,0 +1,854 @@
+{
+  "schema_version": 1,
+  "title": "upstream 金向量（阶段 2 三段协议 + 阶段 3 S3 整包纯函数，Go 真实录流）",
+  "source_document": "docs/_draft_stage2_debts.md §2.1 + docs/阶段2实施计划.md §4 G3f",
+  "language_neutral": true,
+  "cases": [
+    {
+      "case_id": "UPSTREAM-G01",
+      "behavior": "成功轮换双 token + expiresIn=3600",
+      "input": {
+        "body": "{\"code\":0,\"data\":{\"accessToken\":\"new-at\",\"refreshToken\":\"new-rt\",\"expiresIn\":3600}}",
+        "concurrent": null,
+        "fn": "refresh_token",
+        "initial": {
+          "access_token": "at",
+          "domain": "example.cn",
+          "expires_at": 1,
+          "refresh_token": "rt"
+        },
+        "status": 200
+      },
+      "expected": {
+        "access_token": "new-at",
+        "domain": "example.cn",
+        "error": null,
+        "expires_at_mode": "advanced",
+        "header_refresh_token": "rt",
+        "io_calls": 1,
+        "refresh_token": "new-rt"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/client.go",
+        "test": "RefreshToken",
+        "case": "UPSTREAM-G01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPSTREAM-G02",
+      "behavior": "响应缺 expiresIn → 保留旧过期时间",
+      "input": {
+        "body": "{\"code\":0,\"data\":{\"accessToken\":\"new-at\"}}",
+        "concurrent": null,
+        "fn": "refresh_token",
+        "initial": {
+          "access_token": "at",
+          "domain": "example.cn",
+          "expires_at": 1753600000,
+          "refresh_token": "rt"
+        },
+        "status": 200
+      },
+      "expected": {
+        "access_token": "new-at",
+        "domain": "example.cn",
+        "error": null,
+        "expires_at_mode": "preserved",
+        "header_refresh_token": "rt",
+        "io_calls": 1,
+        "refresh_token": "rt"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/client.go",
+        "test": "RefreshToken",
+        "case": "UPSTREAM-G02"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPSTREAM-G03",
+      "behavior": "空 refreshToken → no refreshToken，不发 I/O",
+      "input": {
+        "body": "{\"code\":0,\"data\":{}}",
+        "concurrent": null,
+        "fn": "refresh_token",
+        "initial": {
+          "access_token": "at",
+          "domain": "",
+          "expires_at": 1,
+          "refresh_token": ""
+        },
+        "status": 200
+      },
+      "expected": {
+        "access_token": "at",
+        "domain": "",
+        "error": "no refreshToken",
+        "expires_at_mode": "preserved",
+        "header_refresh_token": null,
+        "io_calls": 0,
+        "refresh_token": ""
+      },
+      "source_go_test": {
+        "file": "internal/upstream/client.go",
+        "test": "RefreshToken",
+        "case": "UPSTREAM-G03"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPSTREAM-G04",
+      "behavior": "响应无 accessToken → re-login required",
+      "input": {
+        "body": "{\"code\":0,\"data\":{\"refreshToken\":\"x\"}}",
+        "concurrent": null,
+        "fn": "refresh_token",
+        "initial": {
+          "access_token": "at",
+          "domain": "example.cn",
+          "expires_at": 1,
+          "refresh_token": "rt"
+        },
+        "status": 200
+      },
+      "expected": {
+        "access_token": "at",
+        "domain": "example.cn",
+        "error": "refresh_failed: no accessToken in response — re-login required",
+        "expires_at_mode": "preserved",
+        "header_refresh_token": "rt",
+        "io_calls": 1,
+        "refresh_token": "rt"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/client.go",
+        "test": "RefreshToken",
+        "case": "UPSTREAM-G04"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPSTREAM-G05",
+      "behavior": "响应 domain 非空 → 覆盖 Domain",
+      "input": {
+        "body": "{\"code\":0,\"data\":{\"accessToken\":\"new-at\",\"domain\":\"workbuddy.ai\"}}",
+        "concurrent": null,
+        "fn": "refresh_token",
+        "initial": {
+          "access_token": "at",
+          "domain": "old.cn",
+          "expires_at": 1,
+          "refresh_token": "rt"
+        },
+        "status": 200
+      },
+      "expected": {
+        "access_token": "new-at",
+        "domain": "workbuddy.ai",
+        "error": null,
+        "expires_at_mode": "preserved",
+        "header_refresh_token": "rt",
+        "io_calls": 1,
+        "refresh_token": "rt"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/client.go",
+        "test": "RefreshToken",
+        "case": "UPSTREAM-G05"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPSTREAM-G06",
+      "behavior": "expiresIn 超 10 年上限 → 保留旧值",
+      "input": {
+        "body": "{\"code\":0,\"data\":{\"accessToken\":\"new-at\",\"expiresIn\":315360000}}",
+        "concurrent": null,
+        "fn": "refresh_token",
+        "initial": {
+          "access_token": "at",
+          "domain": "example.cn",
+          "expires_at": 1753600000,
+          "refresh_token": "rt"
+        },
+        "status": 200
+      },
+      "expected": {
+        "access_token": "new-at",
+        "domain": "example.cn",
+        "error": null,
+        "expires_at_mode": "preserved",
+        "header_refresh_token": "rt",
+        "io_calls": 1,
+        "refresh_token": "rt"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/client.go",
+        "test": "RefreshToken",
+        "case": "UPSTREAM-G06"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPSTREAM-G07",
+      "behavior": "expiresIn=0 → 保留旧值",
+      "input": {
+        "body": "{\"code\":0,\"data\":{\"accessToken\":\"new-at\",\"expiresIn\":0}}",
+        "concurrent": null,
+        "fn": "refresh_token",
+        "initial": {
+          "access_token": "at",
+          "domain": "example.cn",
+          "expires_at": 1753600000,
+          "refresh_token": "rt"
+        },
+        "status": 200
+      },
+      "expected": {
+        "access_token": "new-at",
+        "domain": "example.cn",
+        "error": null,
+        "expires_at_mode": "preserved",
+        "header_refresh_token": "rt",
+        "io_calls": 1,
+        "refresh_token": "rt"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/client.go",
+        "test": "RefreshToken",
+        "case": "UPSTREAM-G07"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPSTREAM-G08",
+      "behavior": "P0: I/O 期间两 token 都变 → AND 判据放弃写回",
+      "input": {
+        "body": "{\"code\":0,\"data\":{\"accessToken\":\"new-at\",\"refreshToken\":\"new-rt\",\"expiresIn\":3600}}",
+        "concurrent": {
+          "accessToken": "other-at",
+          "refreshToken": "other-rt"
+        },
+        "fn": "refresh_token",
+        "initial": {
+          "access_token": "at",
+          "domain": "example.cn",
+          "expires_at": 1,
+          "refresh_token": "rt"
+        },
+        "status": 200
+      },
+      "expected": {
+        "access_token": "other-at",
+        "domain": "example.cn",
+        "error": null,
+        "expires_at_mode": "preserved",
+        "header_refresh_token": "rt",
+        "io_calls": 1,
+        "refresh_token": "other-rt"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/client.go",
+        "test": "RefreshToken",
+        "case": "UPSTREAM-G08"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPSTREAM-G09",
+      "behavior": "P0: 只有单 token 变 → AND 为假，本次写回覆盖",
+      "input": {
+        "body": "{\"code\":0,\"data\":{\"accessToken\":\"new-at\",\"refreshToken\":\"new-rt\"}}",
+        "concurrent": {
+          "accessToken": "manual-at"
+        },
+        "fn": "refresh_token",
+        "initial": {
+          "access_token": "at",
+          "domain": "example.cn",
+          "expires_at": 1,
+          "refresh_token": "rt"
+        },
+        "status": 200
+      },
+      "expected": {
+        "access_token": "new-at",
+        "domain": "example.cn",
+        "error": null,
+        "expires_at_mode": "preserved",
+        "header_refresh_token": "rt",
+        "io_calls": 1,
+        "refresh_token": "new-rt"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/client.go",
+        "test": "RefreshToken",
+        "case": "UPSTREAM-G09"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPSTREAM-G10",
+      "behavior": "头刷新 token 取快照（I/O 期间改写 a 不影响头）",
+      "input": {
+        "body": "{\"code\":0,\"data\":{\"accessToken\":\"new-at\"}}",
+        "concurrent": {
+          "refreshToken": "changed-during-io"
+        },
+        "fn": "refresh_token",
+        "initial": {
+          "access_token": "at",
+          "domain": "example.cn",
+          "expires_at": 1,
+          "refresh_token": "rt-snapshot"
+        },
+        "status": 200
+      },
+      "expected": {
+        "access_token": "new-at",
+        "domain": "example.cn",
+        "error": null,
+        "expires_at_mode": "preserved",
+        "header_refresh_token": "rt-snapshot",
+        "io_calls": 1,
+        "refresh_token": "changed-during-io"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/client.go",
+        "test": "RefreshToken",
+        "case": "UPSTREAM-G10"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-CACHE-01",
+      "behavior": "cache key 注入：body conversation_id 优先、按账号隔离",
+      "input": {
+        "args": {
+          "body": "eyJtb2RlbCI6Im0xIiwibWVzc2FnZXMiOltdLCJjb252ZXJzYXRpb25faWQiOiJjb252LTEifQ==",
+          "conv": "hdr-conv",
+          "uid": "uid-1234567890"
+        },
+        "fn": "cache_key"
+      },
+      "expected": {
+        "result": "eyJjb252ZXJzYXRpb25faWQiOiJjb252LTEiLCJtZXNzYWdlcyI6W10sIm1vZGVsIjoibTEiLCJwcm9tcHRfY2FjaGVfa2V5Ijoid2IyYS11aWQtMTIzNC1kYmE1ZjRmY2NhODhjYmNiYzQ1ZGM3ODMyNTlhNTkxNSJ9"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/cache_key.go",
+        "test": "cache_key",
+        "case": "UPS-CACHE-01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-CACHE-02",
+      "behavior": "cache key 已带显式 key 不覆盖",
+      "input": {
+        "args": {
+          "body": "eyJtb2RlbCI6Im0xIiwicHJvbXB0X2NhY2hlX2tleSI6ImNsaWVudC1rZXkifQ==",
+          "conv": "c1",
+          "uid": "u1"
+        },
+        "fn": "cache_key"
+      },
+      "expected": {
+        "result": "eyJtb2RlbCI6Im0xIiwicHJvbXB0X2NhY2hlX2tleSI6ImNsaWVudC1rZXkifQ=="
+      },
+      "source_go_test": {
+        "file": "internal/upstream/cache_key.go",
+        "test": "cache_key",
+        "case": "UPS-CACHE-02"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-CACHE-03",
+      "behavior": "cache key 坏 body 原样返回",
+      "input": {
+        "args": {
+          "body": "bm90LWpzb24=",
+          "conv": "c1",
+          "uid": "u1"
+        },
+        "fn": "cache_key"
+      },
+      "expected": {
+        "result": "bm90LWpzb24="
+      },
+      "source_go_test": {
+        "file": "internal/upstream/cache_key.go",
+        "test": "cache_key",
+        "case": "UPS-CACHE-03"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-PAYLOAD-01",
+      "behavior": "PrepareBodyOpt 强制 stream + tool_choice 归一化",
+      "input": {
+        "args": {
+          "sanitize": false,
+          "src": "eyJtb2RlbCI6Im0xIiwic3RyZWFtIjpmYWxzZSwidG9vbF9jaG9pY2UiOnsidHlwZSI6ImZ1bmN0aW9uIiwiZnVuY3Rpb24iOnsibmFtZSI6ImYifX19"
+        },
+        "fn": "payload"
+      },
+      "expected": {
+        "result": "eyJtb2RlbCI6Im0xIiwic3RyZWFtIjp0cnVlLCJzdHJlYW1fb3B0aW9ucyI6eyJpbmNsdWRlX3VzYWdlIjp0cnVlfSwidG9vbF9jaG9pY2UiOiJmIn0="
+      },
+      "source_go_test": {
+        "file": "internal/upstream/payload.go",
+        "test": "payload",
+        "case": "UPS-PAYLOAD-01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-PAYLOAD-02",
+      "behavior": "PrepareBodyOpt max_completion_tokens 翻译为正 max_tokens",
+      "input": {
+        "args": {
+          "sanitize": false,
+          "src": "eyJtb2RlbCI6Im0xIiwibWF4X2NvbXBsZXRpb25fdG9rZW5zIjo0MDk2fQ=="
+        },
+        "fn": "payload"
+      },
+      "expected": {
+        "result": "eyJtYXhfdG9rZW5zIjo0MDk2LCJtb2RlbCI6Im0xIiwic3RyZWFtIjp0cnVlLCJzdHJlYW1fb3B0aW9ucyI6eyJpbmNsdWRlX3VzYWdlIjp0cnVlfX0="
+      },
+      "source_go_test": {
+        "file": "internal/upstream/payload.go",
+        "test": "payload",
+        "case": "UPS-PAYLOAD-02"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-PAYLOAD-03",
+      "behavior": "effort 降级：请求档位不支持落到最高支持档",
+      "input": {
+        "args": {
+          "defaults": {},
+          "efforts": {
+            "m1": [
+              "low",
+              "high"
+            ]
+          },
+          "sanitize": false,
+          "src": "eyJtb2RlbCI6Im0xIiwicmVhc29uaW5nX2VmZm9ydCI6Im1heCJ9"
+        },
+        "fn": "payload_efforts"
+      },
+      "expected": {
+        "result": "eyJtb2RlbCI6Im0xIiwicmVhc29uaW5nX2VmZm9ydCI6ImhpZ2giLCJzdHJlYW0iOnRydWUsInN0cmVhbV9vcHRpb25zIjp7ImluY2x1ZGVfdXNhZ2UiOnRydWV9fQ=="
+      },
+      "source_go_test": {
+        "file": "internal/upstream/payload_efforts.go",
+        "test": "payload_efforts",
+        "case": "UPS-PAYLOAD-03"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-HINT-01",
+      "behavior": "GatewayHint 11133 带图且目录声明不支持",
+      "input": {
+        "args": {
+          "ctx": {
+            "has_image": true,
+            "model": "m1",
+            "model_in_catalog": true,
+            "model_supports_images": false
+          },
+          "kind": "client",
+          "msg": "{\"code\":11133}"
+        },
+        "fn": "gateway_hint"
+      },
+      "expected": {
+        "result": "model m1 does not support images; pick one with supports_images=true from /v1/models"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/gateway_hint.go",
+        "test": "gateway_hint",
+        "case": "UPS-HINT-01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-HINT-02",
+      "behavior": "GatewayHint prompt_too_long 一对一映射",
+      "input": {
+        "args": {
+          "ctx": {},
+          "kind": "prompt_too_long",
+          "msg": "prompt is too long"
+        },
+        "fn": "gateway_hint"
+      },
+      "expected": {
+        "result": "request context exceeds the model's limit; reduce history/message size"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/gateway_hint.go",
+        "test": "gateway_hint",
+        "case": "UPS-HINT-02"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-HINT-03",
+      "behavior": "GatewayHint 未覆盖形态返回空串",
+      "input": {
+        "args": {
+          "ctx": {},
+          "kind": "none",
+          "msg": "ok"
+        },
+        "fn": "gateway_hint"
+      },
+      "expected": {
+        "result": ""
+      },
+      "source_go_test": {
+        "file": "internal/upstream/gateway_hint.go",
+        "test": "gateway_hint",
+        "case": "UPS-HINT-03"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-FRAME-01",
+      "behavior": "FrameKind 6004 帧判软限流",
+      "input": {
+        "args": {
+          "payload": "{\"error\":{\"message\":\"6004 rate limited\"}}"
+        },
+        "fn": "frame_kind"
+      },
+      "expected": {
+        "result": "soft_rate"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/frame_kind.go",
+        "test": "frame_kind",
+        "case": "UPS-FRAME-01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-CTX-01",
+      "behavior": "ContextWindowListing 远端权威 \u003e 静态表 \u003e 1M 兜底",
+      "input": {
+        "args": {
+          "model": "glm-5.1",
+          "remote": 0
+        },
+        "fn": "context_window"
+      },
+      "expected": {
+        "result": 200000
+      },
+      "source_go_test": {
+        "file": "internal/upstream/context_window.go",
+        "test": "context_window",
+        "case": "UPS-CTX-01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-CTX-02",
+      "behavior": "MaxOutputTokensListing 未收录模型 ok=false",
+      "input": {
+        "args": {
+          "model": "unknown-model-xyz",
+          "remote": 0
+        },
+        "fn": "max_output"
+      },
+      "expected": {
+        "result": {
+          "ok": false,
+          "tokens": 0
+        }
+      },
+      "source_go_test": {
+        "file": "internal/upstream/max_output.go",
+        "test": "max_output",
+        "case": "UPS-CTX-02"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-EFFORT-01",
+      "behavior": "EffortListing CN 静态兜底表按 realm 分表",
+      "input": {
+        "args": {
+          "model": "deepseek-v4.1-flash",
+          "realm": "cn",
+          "remote_default": "",
+          "remote_efforts": []
+        },
+        "fn": "effort_listing"
+      },
+      "expected": {
+        "result": {
+          "default": "high",
+          "efforts": [
+            "low",
+            "high",
+            "max"
+          ]
+        }
+      },
+      "source_go_test": {
+        "file": "internal/upstream/effort_listing.go",
+        "test": "effort_listing",
+        "case": "UPS-EFFORT-01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-EFFORT-02",
+      "behavior": "EffortListing global 同模型仅 high",
+      "input": {
+        "args": {
+          "model": "deepseek-v4.1-flash",
+          "realm": "global",
+          "remote_default": "",
+          "remote_efforts": []
+        },
+        "fn": "effort_listing"
+      },
+      "expected": {
+        "result": {
+          "default": "",
+          "efforts": [
+            "high"
+          ]
+        }
+      },
+      "source_go_test": {
+        "file": "internal/upstream/effort_listing.go",
+        "test": "effort_listing",
+        "case": "UPS-EFFORT-02"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-CLASS-01",
+      "behavior": "Classify 429 软限流",
+      "input": {
+        "args": {
+          "body": "{\"error\":\"rate limit\"}",
+          "status": 429
+        },
+        "fn": "classify"
+      },
+      "expected": {
+        "result": "soft_rate"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/classify.go",
+        "test": "classify",
+        "case": "UPS-CLASS-01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-CLASS-02",
+      "behavior": "Classify 402 余额耗尽",
+      "input": {
+        "args": {
+          "body": "{\"code\":11140}",
+          "status": 402
+        },
+        "fn": "classify"
+      },
+      "expected": {
+        "result": "hard_credit"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/classify.go",
+        "test": "classify",
+        "case": "UPS-CLASS-02"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-RETRY-01",
+      "behavior": "ParseRetryAfter 秒数头",
+      "input": {
+        "args": {
+          "headers": {
+            "Retry-After": "2"
+          }
+        },
+        "fn": "retry_after"
+      },
+      "expected": {
+        "result": {
+          "ok": true,
+          "secs": 2
+        }
+      },
+      "source_go_test": {
+        "file": "internal/upstream/retry_after.go",
+        "test": "retry_after",
+        "case": "UPS-RETRY-01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-RATE-01",
+      "behavior": "ParseRateReset 解析重置时间（UTC 归一）",
+      "input": {
+        "args": {
+          "body": "{\"error\":{\"message\":\"rate limit, reset at 2026-11-30 00:00:00\"}}"
+        },
+        "fn": "rate_reset"
+      },
+      "expected": {
+        "result": {
+          "ok": true,
+          "utc": "2026-11-29T16:00:00Z"
+        }
+      },
+      "source_go_test": {
+        "file": "internal/upstream/rate_reset.go",
+        "test": "rate_reset",
+        "case": "UPS-RATE-01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-SSE-01",
+      "behavior": "SSE Aggregate：忽略 id/created 后聚合",
+      "input": {
+        "args": {
+          "sse": "ZGF0YTogeyJpZCI6ImNoYXRjbXBsLXgiLCJjcmVhdGVkIjoxMjMsImNob2ljZXMiOlt7ImluZGV4IjowLCJkZWx0YSI6eyJjb250ZW50IjoiaGkifSwiZmluaXNoX3JlYXNvbiI6bnVsbH1dfQoKZGF0YTogeyJpZCI6ImNoYXRjbXBsLXgiLCJjcmVhdGVkIjoxMjMsImNob2ljZXMiOlt7ImluZGV4IjowLCJkZWx0YSI6eyJjb250ZW50IjoiISJ9LCJmaW5pc2hfcmVhc29uIjoic3RvcCJ9XSwidXNhZ2UiOnsidG90YWxfdG9rZW5zIjo3fX0KCmRhdGE6IFtET05FXQoK"
+        },
+        "fn": "aggregate"
+      },
+      "expected": {
+        "result": {
+          "choices": [
+            {
+              "finish_reason": "stop",
+              "index": 0,
+              "message": {
+                "content": "hi!",
+                "role": "assistant"
+              }
+            }
+          ],
+          "model": "",
+          "object": "chat.completion",
+          "usage": {
+            "total_tokens": 7
+          }
+        }
+      },
+      "source_go_test": {
+        "file": "internal/upstream/aggregate.go",
+        "test": "aggregate",
+        "case": "UPS-SSE-01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-TZ-01",
+      "behavior": "SoftRateResetLoc 固定时区",
+      "input": {
+        "args": {},
+        "fn": "tz_loc"
+      },
+      "expected": {
+        "result": "UTC+8"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/tz_loc.go",
+        "test": "tz_loc",
+        "case": "UPS-TZ-01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-TZ-02",
+      "behavior": "GrowthYesterdayDate 跨 CST 日边界",
+      "input": {
+        "args": {
+          "now": "2026-11-29T00:30:00+08:00"
+        },
+        "fn": "growth_date"
+      },
+      "expected": {
+        "result": "2026-11-28"
+      },
+      "source_go_test": {
+        "file": "internal/upstream/growth_date.go",
+        "test": "growth_date",
+        "case": "UPS-TZ-02"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-FLAGS-01",
+      "behavior": "模型限流/封禁/WAF 三类 body 判定",
+      "input": {
+        "args": {
+          "body": "\u003chtml\u003eAPISIX WAF blocked\u003c/html\u003e",
+          "status": 403
+        },
+        "fn": "model_flags"
+      },
+      "expected": {
+        "result": {
+          "blocked": false,
+          "rate_limit": false,
+          "waf": true
+        }
+      },
+      "source_go_test": {
+        "file": "internal/upstream/model_flags.go",
+        "test": "model_flags",
+        "case": "UPS-FLAGS-01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "UPS-HEATMAP-01",
+      "behavior": "HeatmapDayScore 按 CST 自然日取分",
+      "input": {
+        "args": {
+          "cells": [
+            {
+              "date": "2026-11-27T00:00:00+08:00",
+              "score": 1
+            },
+            {
+              "date": "2026-11-28T00:00:00+08:00",
+              "score": 9
+            }
+          ],
+          "date": "2026-11-28"
+        },
+        "fn": "heatmap"
+      },
+      "expected": {
+        "result": {
+          "ok": true,
+          "score": 9
+        }
+      },
+      "source_go_test": {
+        "file": "internal/upstream/heatmap.go",
+        "test": "heatmap",
+        "case": "UPS-HEATMAP-01"
+      },
+      "requires_virtual_clock": false
+    }
+  ]
+}

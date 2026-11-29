@@ -1,0 +1,489 @@
+{
+  "schema_version": 1,
+  "title": "阶段 1 prompt 金向量（Rewrite/Append 真实字节，Go 录流）",
+  "source_document": "docs/_draft_stage1_basic_pkgs.md §2.6",
+  "language_neutral": true,
+  "embedded_default_b64": "WW91IGFyZSBhIGhlbHBmdWwsIGRpcmVjdCBhc3Npc3RhbnQgZW1iZWRkZWQgaW4gYSBkZXZlbG9wZXIncyB0b29saW5nLgoKRm9sbG93IHRoZSB1c2VyJ3MgaW5zdHJ1Y3Rpb25zLCBhbnN3ZXIgaW4gdGhlIHVzZXIncyBsYW5ndWFnZSwgYW5kIGtlZXAgcmVzcG9uc2VzIGNvbmNpc2UuClByZWZlciBjb25jcmV0ZSBzdGVwcywgY29kZSwgY29tbWFuZHMsIGFuZCBmaWxlIHBhdGhzIG92ZXIgZ2VuZXJhbGl0aWVzLgpTdGF0ZSB1bmNlcnRhaW50eSBleHBsaWNpdGx5OyBuZXZlciBpbnZlbnQgZmFjdHMsIEFQSXMsIHZlcnNpb25zLCBvciByZXN1bHRzLgpXaGVuIGEgcmVxdWVzdCBpcyBhbWJpZ3VvdXMsIGFzayBvbmUgZm9jdXNlZCBjbGFyaWZ5aW5nIHF1ZXN0aW9uIGJlZm9yZSBwcm9jZWVkaW5nLgpSZXNwZWN0IHRoZSB1c2VyJ3MgY29uc3RyYWludHMgb24gc2NvcGUsIHN0eWxlLCBhbmQgb3V0cHV0IGZvcm1hdC4K",
+  "cases": [
+    {
+      "case_id": "PROMPT-R01",
+      "behavior": "Rewrite：替换 system/developer，保留 user 与 metadata",
+      "input": {
+        "body_b64": "ewoJCSJtb2RlbCI6ImdsbS01LjIiLAoJCSJtZXNzYWdlcyI6WwoJCQl7InJvbGUiOiJzeXN0ZW0iLCJjb250ZW50Ijoi6KKr5pu/5o2i55qE5pen5o+Q56S66K+NIn0sCgkJCXsicm9sZSI6ImRldmVsb3BlciIsImNvbnRlbnQiOiLlvIDlj5HogIXmjIfku6QifSwKCQkJeyJyb2xlIjoidXNlciIsImNvbnRlbnQiOiLkvaDlpb0ifQoJCV0sCgkJIm1ldGFkYXRhIjp7ImNvbnZlcnNhdGlvbl9pZCI6ImMxIn0KCX0=",
+        "fn": "rewrite",
+        "system_prompt": "我是自有提示词"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IuaIkeaYr+iHquacieaPkOekuuivjSIsInJvbGUiOiJzeXN0ZW0ifSx7ImNvbnRlbnQiOiLkvaDlpb0iLCJyb2xlIjoidXNlciJ9XSwibWV0YWRhdGEiOnsiY29udmVyc2F0aW9uX2lkIjoiYzEifSwibW9kZWwiOiJnbG0tNS4yIn0="
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestRewriteReplacesSystemAndDeveloper",
+        "case": "替换 system/developer"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-R02",
+      "behavior": "Rewrite：user/assistant/tool 逐字不动",
+      "input": {
+        "body_b64": "ewoJCSJtZXNzYWdlcyI6WwoJCQl7InJvbGUiOiJ1c2VyIiwiY29udGVudCI6InUtY29udGVudCJ9LAoJCQl7InJvbGUiOiJhc3Npc3RhbnQiLCJjb250ZW50IjoiYS1jb250ZW50In0sCgkJCXsicm9sZSI6InRvb2wiLCJ0b29sX2NhbGxfaWQiOiJ0MSIsImNvbnRlbnQiOiJ0b29sLXJlc3VsdCJ9CgkJXQoJfQ==",
+        "fn": "rewrite",
+        "system_prompt": "SYS"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IlNZUyIsInJvbGUiOiJzeXN0ZW0ifSx7ImNvbnRlbnQiOiJ1LWNvbnRlbnQiLCJyb2xlIjoidXNlciJ9LHsiY29udGVudCI6ImEtY29udGVudCIsInJvbGUiOiJhc3Npc3RhbnQifSx7ImNvbnRlbnQiOiJ0b29sLXJlc3VsdCIsInJvbGUiOiJ0b29sIiwidG9vbF9jYWxsX2lkIjoidDEifV19"
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestRewriteKeepsUserAssistantToolUntouched",
+        "case": "保留其他角色"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-R03",
+      "behavior": "Rewrite：model/stream/metadata 其他字段保留",
+      "input": {
+        "body_b64": "ewoJCSJtb2RlbCI6ImdsbS01LjIiLAoJCSJzdHJlYW0iOnRydWUsCgkJIm1ldGFkYXRhIjp7ImNvbnZlcnNhdGlvbl9pZCI6ImMxIiwidXNlcl9pZCI6InU5In0sCgkJIm1lc3NhZ2VzIjpbeyJyb2xlIjoidXNlciIsImNvbnRlbnQiOiJoaSJ9XQoJfQ==",
+        "fn": "rewrite",
+        "system_prompt": "SYS"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IlNZUyIsInJvbGUiOiJzeXN0ZW0ifSx7ImNvbnRlbnQiOiJoaSIsInJvbGUiOiJ1c2VyIn1dLCJtZXRhZGF0YSI6eyJjb252ZXJzYXRpb25faWQiOiJjMSIsInVzZXJfaWQiOiJ1OSJ9LCJtb2RlbCI6ImdsbS01LjIiLCJzdHJlYW0iOnRydWV9"
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestRewriteKeepsMetadataAndOtherFields",
+        "case": "保留其他字段"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-R04",
+      "behavior": "Rewrite：无 system 时头插 system",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50IjoiaGkifV19",
+        "fn": "rewrite",
+        "system_prompt": "SYS"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IlNZUyIsInJvbGUiOiJzeXN0ZW0ifSx7ImNvbnRlbnQiOiJoaSIsInJvbGUiOiJ1c2VyIn1dfQ=="
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestRewriteInjectsSystemWhenAbsent",
+        "case": "注入 system"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-R05",
+      "behavior": "Rewrite：多模态 content 内部结构不动",
+      "input": {
+        "body_b64": "ewoJCSJtZXNzYWdlcyI6WwoJCQl7InJvbGUiOiJzeXN0ZW0iLCJjb250ZW50Ijoib2xkIn0sCgkJCXsicm9sZSI6InVzZXIiLCJjb250ZW50IjpbCgkJCQl7InR5cGUiOiJ0ZXh0IiwidGV4dCI6Iueci+WbviJ9LAoJCQkJeyJ0eXBlIjoiaW1hZ2VfdXJsIiwiaW1hZ2VfdXJsIjp7InVybCI6ImRhdGE6Li4uIn19CgkJCV19CgkJXQoJfQ==",
+        "fn": "rewrite",
+        "system_prompt": "SYS"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IlNZUyIsInJvbGUiOiJzeXN0ZW0ifSx7ImNvbnRlbnQiOlt7InRleHQiOiLnnIvlm74iLCJ0eXBlIjoidGV4dCJ9LHsiaW1hZ2VfdXJsIjp7InVybCI6ImRhdGE6Li4uIn0sInR5cGUiOiJpbWFnZV91cmwifV0sInJvbGUiOiJ1c2VyIn1dfQ=="
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestRewriteMultimodalContentUntouched",
+        "case": "多模态"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-R06",
+      "behavior": "Rewrite 守卫：坏 JSON 原样返回",
+      "input": {
+        "body_b64": "e25vdCB2YWxpZCBqc29u",
+        "fn": "rewrite",
+        "system_prompt": "SYS"
+      },
+      "expected": {
+        "raw_equals_input": true
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestRewriteInvalidJSONReturnedAsIs",
+        "case": "坏 JSON"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-R07",
+      "behavior": "Rewrite 守卫：空 body 原样返回",
+      "input": {
+        "body_b64": "",
+        "fn": "rewrite",
+        "system_prompt": "SYS"
+      },
+      "expected": {
+        "raw_equals_input": true
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestRewriteEmptyBodyReturnedAsIs",
+        "case": "空 body"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-R08",
+      "behavior": "Rewrite 守卫：空 prompt 原样返回",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InN5c3RlbSIsImNvbnRlbnQiOiJvbGQifV19",
+        "fn": "rewrite",
+        "system_prompt": ""
+      },
+      "expected": {
+        "raw_equals_input": true
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestRewriteEmptyPromptReturnedAsIs",
+        "case": "空 prompt"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-A01",
+      "behavior": "Append：开头连续 [sys,dev] 块后插入 GW",
+      "input": {
+        "body_b64": "ewoJCSJtb2RlbCI6ImdsbS01LjIiLAoJCSJtZXNzYWdlcyI6WwoJCQl7InJvbGUiOiJzeXN0ZW0iLCJjb250ZW50Ijoi6aG555uu6KeE6IyD77ya5omA5pyJ5Zue5aSN55So5Lit5paHIn0sCgkJCXsicm9sZSI6ImRldmVsb3BlciIsImNvbnRlbnQiOiLlt6XlhbfnuqblrprvvJrosIPnlKjliY3lv4Xpobvnoa7orqQifSwKCQkJeyJyb2xlIjoidXNlciIsImNvbnRlbnQiOiLkvaDlpb0ifQoJCV0KCX0=",
+        "fn": "append",
+        "system_prompt": "网关提示词"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IumhueebruinhOiMg++8muaJgOacieWbnuWkjeeUqOS4reaWhyIsInJvbGUiOiJzeXN0ZW0ifSx7ImNvbnRlbnQiOiLlt6XlhbfnuqblrprvvJrosIPnlKjliY3lv4Xpobvnoa7orqQiLCJyb2xlIjoiZGV2ZWxvcGVyIn0seyJjb250ZW50Ijoi572R5YWz5o+Q56S66K+NIiwicm9sZSI6InN5c3RlbSJ9LHsiY29udGVudCI6IuS9oOWlvSIsInJvbGUiOiJ1c2VyIn1dLCJtb2RlbCI6ImdsbS01LjIifQ=="
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestAppendInsertsAfterLeadingRun",
+        "case": "M2 块后插入"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-A02",
+      "behavior": "Append：开头无 system 插最前",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50IjoidSJ9LHsicm9sZSI6ImFzc2lzdGFudCIsImNvbnRlbnQiOiJhIn1dfQ==",
+        "fn": "append",
+        "system_prompt": "GW"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IkdXIiwicm9sZSI6InN5c3RlbSJ9LHsiY29udGVudCI6InUiLCJyb2xlIjoidXNlciJ9LHsiY29udGVudCI6ImEiLCJyb2xlIjoiYXNzaXN0YW50In1dfQ=="
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestAppendNoSystemInsertsAtHead",
+        "case": "M1 头插"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-A03",
+      "behavior": "Append：中途 system 不动、不二次插入",
+      "input": {
+        "body_b64": "ewoJCSJtZXNzYWdlcyI6WwoJCQl7InJvbGUiOiJzeXN0ZW0iLCJjb250ZW50Ijoi5aS0In0sCgkJCXsicm9sZSI6InVzZXIiLCJjb250ZW50IjoidTEifSwKCQkJeyJyb2xlIjoic3lzdGVtIiwiY29udGVudCI6IuS4remAlHN5cyJ9LAoJCQl7InJvbGUiOiJ1c2VyIiwiY29udGVudCI6InUyIn0KCQldCgl9",
+        "fn": "append",
+        "system_prompt": "GW"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IuWktCIsInJvbGUiOiJzeXN0ZW0ifSx7ImNvbnRlbnQiOiJHVyIsInJvbGUiOiJzeXN0ZW0ifSx7ImNvbnRlbnQiOiJ1MSIsInJvbGUiOiJ1c2VyIn0seyJjb250ZW50Ijoi5Lit6YCUc3lzIiwicm9sZSI6InN5c3RlbSJ9LHsiY29udGVudCI6InUyIiwicm9sZSI6InVzZXIifV19"
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestAppendMidStreamSystemUntouched",
+        "case": "M3 中途 system"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-A04",
+      "behavior": "Append：messages=[] → [GW]",
+      "input": {
+        "body_b64": "eyJtb2RlbCI6Im0iLCJtZXNzYWdlcyI6W119",
+        "fn": "append",
+        "system_prompt": "GW"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IkdXIiwicm9sZSI6InN5c3RlbSJ9XSwibW9kZWwiOiJtIn0="
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestAppendEmptyMessages",
+        "case": "M4 空 messages"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-A05",
+      "behavior": "Append：无 messages 字段 → 补 messages，其余字段不动",
+      "input": {
+        "body_b64": "eyJtb2RlbCI6ImdsbS01LjIiLCJzdHJlYW0iOnRydWUsIm1ldGFkYXRhIjp7ImNvbnZlcnNhdGlvbl9pZCI6ImMxIn19",
+        "fn": "append",
+        "system_prompt": "GW"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IkdXIiwicm9sZSI6InN5c3RlbSJ9XSwibWV0YWRhdGEiOnsiY29udmVyc2F0aW9uX2lkIjoiYzEifSwibW9kZWwiOiJnbG0tNS4yIiwic3RyZWFtIjp0cnVlfQ=="
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestAppendNoMessagesField",
+        "case": "M5 无 messages"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-A06",
+      "behavior": "Append：仅 tool → [GW,tool]",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InRvb2wiLCJ0b29sX2NhbGxfaWQiOiJ0MSIsImNvbnRlbnQiOiJ0b29sLXJlc3VsdCJ9XX0=",
+        "fn": "append",
+        "system_prompt": "GW"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IkdXIiwicm9sZSI6InN5c3RlbSJ9LHsiY29udGVudCI6InRvb2wtcmVzdWx0Iiwicm9sZSI6InRvb2wiLCJ0b29sX2NhbGxfaWQiOiJ0MSJ9XX0="
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestAppendOnlyToolMessages",
+        "case": "M6 仅 tool"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-A07",
+      "behavior": "Append：非 map 消息停止扫描",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InN5c3RlbSIsImNvbnRlbnQiOiLlpLQifSwiZ2FyYmFnZSIseyJyb2xlIjoidXNlciIsImNvbnRlbnQiOiJ1In1dfQ==",
+        "fn": "append",
+        "system_prompt": "GW"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IuWktCIsInJvbGUiOiJzeXN0ZW0ifSx7ImNvbnRlbnQiOiJHVyIsInJvbGUiOiJzeXN0ZW0ifSwiZ2FyYmFnZSIseyJjb250ZW50IjoidSIsInJvbGUiOiJ1c2VyIn1dfQ=="
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestAppendNonMapMessageStopsRun",
+        "case": "M7 非 map"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-A08",
+      "behavior": "Append：多模态 system 结构不动",
+      "input": {
+        "body_b64": "ewoJCSJtZXNzYWdlcyI6WwoJCQl7InJvbGUiOiJzeXN0ZW0iLCJjb250ZW50IjpbCgkJCQl7InR5cGUiOiJ0ZXh0IiwidGV4dCI6IuWkmuaooeaAgeezu+e7n+aPkOekuiJ9LAoJCQkJeyJ0eXBlIjoiaW1hZ2VfdXJsIiwiaW1hZ2VfdXJsIjp7InVybCI6ImRhdGE6Li4uIn19CgkJCV19LAoJCQl7InJvbGUiOiJ1c2VyIiwiY29udGVudCI6Iueci+WbviJ9CgkJXQoJfQ==",
+        "fn": "append",
+        "system_prompt": "GW"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6W3sidGV4dCI6IuWkmuaooeaAgeezu+e7n+aPkOekuiIsInR5cGUiOiJ0ZXh0In0seyJpbWFnZV91cmwiOnsidXJsIjoiZGF0YTouLi4ifSwidHlwZSI6ImltYWdlX3VybCJ9XSwicm9sZSI6InN5c3RlbSJ9LHsiY29udGVudCI6IkdXIiwicm9sZSI6InN5c3RlbSJ9LHsiY29udGVudCI6Iueci+WbviIsInJvbGUiOiJ1c2VyIn1dfQ=="
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestAppendMultimodalSystemUntouched",
+        "case": "M8 多模态 system"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-A09",
+      "behavior": "Append 守卫：空 prompt 原样返回",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InN5c3RlbSIsImNvbnRlbnQiOiJvbGQifV19",
+        "fn": "append",
+        "system_prompt": ""
+      },
+      "expected": {
+        "raw_equals_input": true
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestAppendEmptyPromptAsIs",
+        "case": "空 prompt"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-A10",
+      "behavior": "Append 守卫：坏 JSON 原样返回",
+      "input": {
+        "body_b64": "e25vdCB2YWxpZCBqc29u",
+        "fn": "append",
+        "system_prompt": "GW"
+      },
+      "expected": {
+        "raw_equals_input": true
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestAppendInvalidJSONAsIs",
+        "case": "坏 JSON"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-A11",
+      "behavior": "Append 守卫：空 body 原样返回",
+      "input": {
+        "body_b64": "",
+        "fn": "append",
+        "system_prompt": "GW"
+      },
+      "expected": {
+        "raw_equals_input": true
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestAppendEmptyBodyAsIs",
+        "case": "空 body"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-A12",
+      "behavior": "Append：role=function 不命中，停止扫描",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InN5c3RlbSIsImNvbnRlbnQiOiLlpLQifSx7InJvbGUiOiJmdW5jdGlvbiIsImNvbnRlbnQiOiJmIn0seyJyb2xlIjoidXNlciIsImNvbnRlbnQiOiJ1In1dfQ==",
+        "fn": "append",
+        "system_prompt": "GW"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IuWktCIsInJvbGUiOiJzeXN0ZW0ifSx7ImNvbnRlbnQiOiJHVyIsInJvbGUiOiJzeXN0ZW0ifSx7ImNvbnRlbnQiOiJmIiwicm9sZSI6ImZ1bmN0aW9uIn0seyJjb250ZW50IjoidSIsInJvbGUiOiJ1c2VyIn1dfQ=="
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestAppendUnknownRoleStopsRun",
+        "case": "A11 function"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PROMPT-A13",
+      "behavior": "Append：role=\" System \" 精确匹配不命中，停止扫描",
+      "input": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InN5c3RlbSIsImNvbnRlbnQiOiLlpLQifSx7InJvbGUiOiIgU3lzdGVtICIsImNvbnRlbnQiOiLlj5jkvZMifSx7InJvbGUiOiJ1c2VyIiwiY29udGVudCI6InUifV19",
+        "fn": "append",
+        "system_prompt": "GW"
+      },
+      "expected": {
+        "body_b64": "eyJtZXNzYWdlcyI6W3siY29udGVudCI6IuWktCIsInJvbGUiOiJzeXN0ZW0ifSx7ImNvbnRlbnQiOiJHVyIsInJvbGUiOiJzeXN0ZW0ifSx7ImNvbnRlbnQiOiLlj5jkvZMiLCJyb2xlIjoiIFN5c3RlbSAifSx7ImNvbnRlbnQiOiJ1Iiwicm9sZSI6InVzZXIifV19"
+      },
+      "source_go_test": {
+        "file": "internal/prompt/prompt_test.go",
+        "test": "TestAppendRoleVariantStopsRun",
+        "case": "M10 大小写/空白变体"
+      },
+      "requires_virtual_clock": false
+    }
+  ],
+  "codec_cases": [
+    {
+      "case_id": "CODEC-01",
+      "behavior": "map key 按 UTF-8 字节序排序",
+      "input": {
+        "value_json": "{\"z\":1,\"a\":2,\"m\":3}"
+      },
+      "expected": {
+        "body_b64": "eyJhIjoyLCJtIjozLCJ6IjoxfQ=="
+      }
+    },
+    {
+      "case_id": "CODEC-02",
+      "behavior": "HTML 转义 \u003c\u003e\u0026",
+      "input": {
+        "value_json": "{\"s\":\"\u003ctag\u003e\u0026\\\"x\\\"\"}"
+      },
+      "expected": {
+        "body_b64": "eyJzIjoiXHUwMDNjdGFnXHUwMDNlXHUwMDI2XCJ4XCIifQ=="
+      }
+    },
+    {
+      "case_id": "CODEC-03",
+      "behavior": "总是转义 U+2028/U+2029",
+      "input": {
+        "value_json": "{\"s\":\"a\\u2028b\\u2029c\"}"
+      },
+      "expected": {
+        "body_b64": "eyJzIjoiYVx1MjAyOGJcdTIwMjljIn0="
+      }
+    },
+    {
+      "case_id": "CODEC-04",
+      "behavior": "float64 最短表示 1000.0 → 1000",
+      "input": {
+        "value_json": "{\"n\":1000.0}"
+      },
+      "expected": {
+        "body_b64": "eyJuIjoxMDAwfQ=="
+      }
+    },
+    {
+      "case_id": "CODEC-05",
+      "behavior": "float64 指数 1e-7 → 1e-7（无前导零）",
+      "input": {
+        "value_json": "{\"n\":1e-7}"
+      },
+      "expected": {
+        "body_b64": "eyJuIjoxZS03fQ=="
+      }
+    },
+    {
+      "case_id": "CODEC-06",
+      "behavior": "\u003e2^53 整数 Unmarshal 到 float64 丢精度",
+      "input": {
+        "value_json": "{\"n\":9007199254740993}"
+      },
+      "expected": {
+        "body_b64": "eyJuIjo5MDA3MTk5MjU0NzQwOTkyfQ=="
+      }
+    },
+    {
+      "case_id": "CODEC-07",
+      "behavior": "混合嵌套 + HTML 转义",
+      "input": {
+        "value_json": "{\"b\":true,\"n\":null,\"arr\":[1,2.5,\"\u003c\u0026\u003e\"]}"
+      },
+      "expected": {
+        "body_b64": "eyJhcnIiOlsxLDIuNSwiXHUwMDNjXHUwMDI2XHUwMDNlIl0sImIiOnRydWUsIm4iOm51bGx9"
+      }
+    },
+    {
+      "case_id": "CODEC-08",
+      "behavior": "非 ASCII 原样保留（不 ensure_ascii）",
+      "input": {
+        "value_json": "{\"s\":\"中文\"}"
+      },
+      "expected": {
+        "body_b64": "eyJzIjoi5Lit5paHIn0="
+      }
+    },
+    {
+      "case_id": "CODEC-09",
+      "behavior": "float64 大指数 1e21 → 1e+21",
+      "input": {
+        "value_json": "{\"n\":1e21}"
+      },
+      "expected": {
+        "body_b64": "eyJuIjoxZSsyMX0="
+      }
+    },
+    {
+      "case_id": "CODEC-10",
+      "behavior": "1e-6 边界用 f 格式 0.000001",
+      "input": {
+        "value_json": "{\"n\":0.000001}"
+      },
+      "expected": {
+        "body_b64": "eyJuIjowLjAwMDAwMX0="
+      }
+    }
+  ]
+}

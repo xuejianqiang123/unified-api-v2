@@ -1,0 +1,425 @@
+{
+  "schema_version": 1,
+  "title": "阶段 2 auth C4 金向量（真实 Go SaveAtomic/LoadDir）",
+  "source_document": "docs/_draft_stage2_debts.md §2 + docs/阶段2实施计划.md §4 G3e",
+  "language_neutral": true,
+  "cases": [
+    {
+      "case_id": "AUTH-C4-G01",
+      "behavior": "空 accessToken 拒绝写回",
+      "input": {
+        "auth": {
+          "accessToken": "",
+          "uid": "u1"
+        },
+        "file_path_mode": {
+          "empty": false,
+          "temp": false
+        },
+        "fn": "save_atomic"
+      },
+      "expected": {
+        "error": "save refused: empty accessToken (uid=u1)",
+        "file_b64": null
+      },
+      "source_go_test": {
+        "file": "internal/auth/auth.go",
+        "test": "SaveAtomic",
+        "case": "AUTH-C4-G01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "AUTH-C4-G02",
+      "behavior": "空 FilePath 拒绝写回",
+      "input": {
+        "auth": {
+          "accessToken": "tok",
+          "uid": "u1"
+        },
+        "file_path_mode": {
+          "empty": true,
+          "temp": false
+        },
+        "fn": "save_atomic"
+      },
+      "expected": {
+        "error": "no FilePath set",
+        "file_b64": null
+      },
+      "source_go_test": {
+        "file": "internal/auth/auth.go",
+        "test": "SaveAtomic",
+        "case": "AUTH-C4-G02"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "AUTH-C4-G03",
+      "behavior": "全字段嵌套形落盘（中文 nick/uid/groups）",
+      "input": {
+        "auth": {
+          "accessToken": "at-全字段",
+          "device_token": "dev-1",
+          "domain": "workbuddy.ai",
+          "enterpriseId": "ent-1",
+          "expiresAt": 1753603600,
+          "groups": [
+            "internal",
+            "外部"
+          ],
+          "nickname": "昵称A",
+          "realm": "global",
+          "refreshToken": "rt-1",
+          "uid": "uid-中文-42"
+        },
+        "file_path_mode": {
+          "empty": false,
+          "temp": false
+        },
+        "fn": "save_atomic"
+      },
+      "expected": {
+        "error": null,
+        "file_b64": "ewogICJhY2NvdW50IjogewogICAgImVudGVycHJpc2VJZCI6ICJlbnQtMSIsCiAgICAibmlja25hbWUiOiAi5pi156ewQSIsCiAgICAidWlkIjogInVpZC3kuK3mloctNDIiCiAgfSwKICAiYXV0aCI6IHsKICAgICJhY2Nlc3NUb2tlbiI6ICJhdC3lhajlrZfmrrUiLAogICAgImRvbWFpbiI6ICJ3b3JrYnVkZHkuYWkiLAogICAgImV4cGlyZXNBdCI6IDE3NTM2MDM2MDAsCiAgICAicmVhbG0iOiAiZ2xvYmFsIiwKICAgICJyZWZyZXNoVG9rZW4iOiAicnQtMSIKICB9LAogICJkZXZpY2VfdG9rZW4iOiAiZGV2LTEiLAogICJncm91cHMiOiBbCiAgICAiaW50ZXJuYWwiLAogICAgIuWklumDqCIKICBdCn0="
+      },
+      "source_go_test": {
+        "file": "internal/auth/auth.go",
+        "test": "SaveAtomic",
+        "case": "AUTH-C4-G03"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "AUTH-C4-G04",
+      "behavior": "device_token/groups 空 → 顶层键不引入",
+      "input": {
+        "auth": {
+          "accessToken": "at",
+          "domain": "example.cn",
+          "enterpriseId": "",
+          "expiresAt": 1,
+          "nickname": "",
+          "realm": "cn",
+          "refreshToken": "rt",
+          "uid": "u2"
+        },
+        "file_path_mode": {
+          "empty": false,
+          "temp": false
+        },
+        "fn": "save_atomic"
+      },
+      "expected": {
+        "error": null,
+        "file_b64": "ewogICJhY2NvdW50IjogewogICAgImVudGVycHJpc2VJZCI6ICIiLAogICAgIm5pY2tuYW1lIjogIiIsCiAgICAidWlkIjogInUyIgogIH0sCiAgImF1dGgiOiB7CiAgICAiYWNjZXNzVG9rZW4iOiAiYXQiLAogICAgImRvbWFpbiI6ICJleGFtcGxlLmNuIiwKICAgICJleHBpcmVzQXQiOiAxLAogICAgInJlYWxtIjogImNuIiwKICAgICJyZWZyZXNoVG9rZW4iOiAicnQiCiAgfQp9"
+      },
+      "source_go_test": {
+        "file": "internal/auth/auth.go",
+        "test": "SaveAtomic",
+        "case": "AUTH-C4-G04"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "AUTH-C4-G05",
+      "behavior": "realm 为空格时逐字保留（不 TrimSpace）",
+      "input": {
+        "auth": {
+          "accessToken": "at",
+          "device_token": "",
+          "domain": "workbuddy.ai",
+          "expiresAt": 2,
+          "groups": [],
+          "realm": " ",
+          "refreshToken": "",
+          "uid": "u3"
+        },
+        "file_path_mode": {
+          "empty": false,
+          "temp": true
+        },
+        "fn": "save_atomic"
+      },
+      "expected": {
+        "error": null,
+        "file_b64": "ewogICJhY2NvdW50IjogewogICAgImVudGVycHJpc2VJZCI6ICIiLAogICAgIm5pY2tuYW1lIjogIiIsCiAgICAidWlkIjogInUzIgogIH0sCiAgImF1dGgiOiB7CiAgICAiYWNjZXNzVG9rZW4iOiAiYXQiLAogICAgImRvbWFpbiI6ICJ3b3JrYnVkZHkuYWkiLAogICAgImV4cGlyZXNBdCI6IDIsCiAgICAicmVhbG0iOiAiICIsCiAgICAicmVmcmVzaFRva2VuIjogIiIKICB9Cn0="
+      },
+      "source_go_test": {
+        "file": "internal/auth/auth.go",
+        "test": "SaveAtomic",
+        "case": "AUTH-C4-G05"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "AUTH-C4-G07",
+      "behavior": "两个有效文件按 Glob 排序，无需 backfill",
+      "input": {
+        "dir": "auths",
+        "dirs": null,
+        "files": {
+          "workbuddy-a.json": "{\"auth\":{\"accessToken\":\"at-a\",\"expiresAt\":1,\"realm\":\"cn\"},\"account\":{\"uid\":\"u-a\"},\"realm\":\"cn\"}",
+          "workbuddy-b.json": "{\"auth\":{\"accessToken\":\"at-b\",\"expiresAt\":1,\"realm\":\"cn\"},\"account\":{\"uid\":\"u-b\"},\"realm\":\"cn\"}"
+        },
+        "fn": "load_dir"
+      },
+      "expected": {
+        "file_b64": {
+          "workbuddy-a.json": "eyJhdXRoIjp7ImFjY2Vzc1Rva2VuIjoiYXQtYSIsImV4cGlyZXNBdCI6MSwicmVhbG0iOiJjbiJ9LCJhY2NvdW50Ijp7InVpZCI6InUtYSJ9LCJyZWFsbSI6ImNuIn0=",
+          "workbuddy-b.json": "eyJhdXRoIjp7ImFjY2Vzc1Rva2VuIjoiYXQtYiIsImV4cGlyZXNBdCI6MSwicmVhbG0iOiJjbiJ9LCJhY2NvdW50Ijp7InVpZCI6InUtYiJ9LCJyZWFsbSI6ImNuIn0="
+        },
+        "logs": [],
+        "realms": [
+          "cn",
+          "cn"
+        ],
+        "uids": [
+          "u-a",
+          "u-b"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/auth/auth.go",
+        "test": "LoadDir",
+        "case": "AUTH-C4-G07"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "AUTH-C4-G08",
+      "behavior": "重复 UID：WARN 且两者都返回（后者胜出）",
+      "input": {
+        "dir": "auths",
+        "dirs": null,
+        "files": {
+          "workbuddy-a.json": "{\"auth\":{\"accessToken\":\"at-a\",\"expiresAt\":1,\"realm\":\"cn\"},\"account\":{\"uid\":\"u-dup\",\"nickname\":\"A\"},\"realm\":\"cn\"}",
+          "workbuddy-b.json": "{\"auth\":{\"accessToken\":\"at-b\",\"expiresAt\":1,\"realm\":\"cn\"},\"account\":{\"uid\":\"u-dup\",\"nickname\":\"B\"},\"realm\":\"cn\"}"
+        },
+        "fn": "load_dir"
+      },
+      "expected": {
+        "file_b64": {
+          "workbuddy-a.json": "eyJhdXRoIjp7ImFjY2Vzc1Rva2VuIjoiYXQtYSIsImV4cGlyZXNBdCI6MSwicmVhbG0iOiJjbiJ9LCJhY2NvdW50Ijp7InVpZCI6InUtZHVwIiwibmlja25hbWUiOiJBIn0sInJlYWxtIjoiY24ifQ==",
+          "workbuddy-b.json": "eyJhdXRoIjp7ImFjY2Vzc1Rva2VuIjoiYXQtYiIsImV4cGlyZXNBdCI6MSwicmVhbG0iOiJjbiJ9LCJhY2NvdW50Ijp7InVpZCI6InUtZHVwIiwibmlja25hbWUiOiJCIn0sInJlYWxtIjoiY24ifQ=="
+        },
+        "logs": [
+          {
+            "level": "warn",
+            "message": "WARN: uid B(u-dup) duplicated across auths/workbuddy-a.json and auths/workbuddy-b.json — 后者覆盖（不同 realm 同名 UID？）"
+          }
+        ],
+        "realms": [
+          "cn",
+          "cn"
+        ],
+        "uids": [
+          "u-dup",
+          "u-dup"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/auth/auth.go",
+        "test": "LoadDir",
+        "case": "AUTH-C4-G08"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "AUTH-C4-G09",
+      "behavior": "解析失败静默跳过",
+      "input": {
+        "dir": "auths",
+        "dirs": null,
+        "files": {
+          "workbuddy-a.json": "{broken json",
+          "workbuddy-b.json": "{\"auth\":{\"accessToken\":\"at-b\",\"expiresAt\":1,\"realm\":\"cn\"},\"account\":{\"uid\":\"u-b\"},\"realm\":\"cn\"}"
+        },
+        "fn": "load_dir"
+      },
+      "expected": {
+        "file_b64": {
+          "workbuddy-a.json": "e2Jyb2tlbiBqc29u",
+          "workbuddy-b.json": "eyJhdXRoIjp7ImFjY2Vzc1Rva2VuIjoiYXQtYiIsImV4cGlyZXNBdCI6MSwicmVhbG0iOiJjbiJ9LCJhY2NvdW50Ijp7InVpZCI6InUtYiJ9LCJyZWFsbSI6ImNuIn0="
+        },
+        "logs": [],
+        "realms": [
+          "cn"
+        ],
+        "uids": [
+          "u-b"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/auth/auth.go",
+        "test": "LoadDir",
+        "case": "AUTH-C4-G09"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "AUTH-C4-G10",
+      "behavior": "读失败（同名目录）静默跳过",
+      "input": {
+        "dir": "auths",
+        "dirs": [
+          "auths/workbuddy-a.json"
+        ],
+        "files": {
+          "workbuddy-b.json": "{\"auth\":{\"accessToken\":\"at-b\",\"expiresAt\":1,\"realm\":\"cn\"},\"account\":{\"uid\":\"u-b\"},\"realm\":\"cn\"}"
+        },
+        "fn": "load_dir"
+      },
+      "expected": {
+        "file_b64": {
+          "workbuddy-b.json": "eyJhdXRoIjp7ImFjY2Vzc1Rva2VuIjoiYXQtYiIsImV4cGlyZXNBdCI6MSwicmVhbG0iOiJjbiJ9LCJhY2NvdW50Ijp7InVpZCI6InUtYiJ9LCJyZWFsbSI6ImNuIn0="
+        },
+        "logs": [],
+        "realms": [
+          "cn"
+        ],
+        "uids": [
+          "u-b"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/auth/auth.go",
+        "test": "LoadDir",
+        "case": "AUTH-C4-G10"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "AUTH-C4-G11",
+      "behavior": "空 realm + CN domain → backfill cn 并写回",
+      "input": {
+        "dir": "auths",
+        "dirs": null,
+        "files": {
+          "workbuddy-a.json": "{\"auth\":{\"accessToken\":\"at-a\",\"expiresAt\":1,\"domain\":\"example.cn\"},\"account\":{\"uid\":\"u-cn\",\"nickname\":\"中文\"}}"
+        },
+        "fn": "load_dir"
+      },
+      "expected": {
+        "file_b64": {
+          "workbuddy-a.json": "ewogICJhY2NvdW50IjogewogICAgImVudGVycHJpc2VJZCI6ICIiLAogICAgIm5pY2tuYW1lIjogIuS4reaWhyIsCiAgICAidWlkIjogInUtY24iCiAgfSwKICAiYXV0aCI6IHsKICAgICJhY2Nlc3NUb2tlbiI6ICJhdC1hIiwKICAgICJkb21haW4iOiAiZXhhbXBsZS5jbiIsCiAgICAiZXhwaXJlc0F0IjogMSwKICAgICJyZWFsbSI6ICJjbiIsCiAgICAicmVmcmVzaFRva2VuIjogIiIKICB9Cn0="
+        },
+        "logs": [],
+        "realms": [
+          "cn"
+        ],
+        "uids": [
+          "u-cn"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/auth/auth.go",
+        "test": "LoadDir",
+        "case": "AUTH-C4-G11"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "AUTH-C4-G12",
+      "behavior": "空 realm + global domain → backfill global + info 日志",
+      "input": {
+        "dir": "auths",
+        "dirs": null,
+        "files": {
+          "workbuddy-a.json": "{\"auth\":{\"accessToken\":\"at-a\",\"expiresAt\":1,\"domain\":\"workbuddy.ai\"},\"account\":{\"uid\":\"u-gl\",\"nickname\":\"全局\"}}"
+        },
+        "fn": "load_dir"
+      },
+      "expected": {
+        "file_b64": {
+          "workbuddy-a.json": "ewogICJhY2NvdW50IjogewogICAgImVudGVycHJpc2VJZCI6ICIiLAogICAgIm5pY2tuYW1lIjogIuWFqOWxgCIsCiAgICAidWlkIjogInUtZ2wiCiAgfSwKICAiYXV0aCI6IHsKICAgICJhY2Nlc3NUb2tlbiI6ICJhdC1hIiwKICAgICJkb21haW4iOiAid29ya2J1ZGR5LmFpIiwKICAgICJleHBpcmVzQXQiOiAxLAogICAgInJlYWxtIjogImdsb2JhbCIsCiAgICAicmVmcmVzaFRva2VuIjogIiIKICB9Cn0="
+        },
+        "logs": [
+          {
+            "level": "info",
+            "message": "auth 全局(u-gl) 存量迁移: 补 realm=global（domain=workbuddy.ai）"
+          }
+        ],
+        "realms": [
+          "global"
+        ],
+        "uids": [
+          "u-gl"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/auth/auth.go",
+        "test": "LoadDir",
+        "case": "AUTH-C4-G12"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "AUTH-C4-G13",
+      "behavior": "realm 为空格 → 字面非空，不 backfill",
+      "input": {
+        "dir": "auths",
+        "dirs": null,
+        "files": {
+          "workbuddy-a.json": "{\"auth\":{\"accessToken\":\"at-a\",\"expiresAt\":1,\"domain\":\"workbuddy.ai\",\"realm\":\" \"},\"account\":{\"uid\":\"u-sp\"}}"
+        },
+        "fn": "load_dir"
+      },
+      "expected": {
+        "file_b64": {
+          "workbuddy-a.json": "eyJhdXRoIjp7ImFjY2Vzc1Rva2VuIjoiYXQtYSIsImV4cGlyZXNBdCI6MSwiZG9tYWluIjoid29ya2J1ZGR5LmFpIiwicmVhbG0iOiIgIn0sImFjY291bnQiOnsidWlkIjoidS1zcCJ9fQ=="
+        },
+        "logs": [],
+        "realms": [
+          " "
+        ],
+        "uids": [
+          "u-sp"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/auth/auth.go",
+        "test": "LoadDir",
+        "case": "AUTH-C4-G13"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "AUTH-C4-G14",
+      "behavior": "写回失败只 WARN（tmp 是目录）",
+      "input": {
+        "dir": "auths",
+        "dirs": [
+          "auths/workbuddy-a.json.tmp"
+        ],
+        "files": {
+          "workbuddy-a.json": "{\"auth\":{\"accessToken\":\"at-a\",\"expiresAt\":1,\"domain\":\"workbuddy.ai\"},\"account\":{\"uid\":\"u-fail\",\"nickname\":\"失败\"}}"
+        },
+        "fn": "load_dir"
+      },
+      "expected": {
+        "file_b64": {
+          "workbuddy-a.json": "eyJhdXRoIjp7ImFjY2Vzc1Rva2VuIjoiYXQtYSIsImV4cGlyZXNBdCI6MSwiZG9tYWluIjoid29ya2J1ZGR5LmFpIn0sImFjY291bnQiOnsidWlkIjoidS1mYWlsIiwibmlja25hbWUiOiLlpLHotKUifX0="
+        },
+        "logs": [
+          {
+            "level": "warn",
+            "message": "WARN: auth 失败(u-fail) realm backfill save: \u003cerr\u003e"
+          }
+        ],
+        "realms": [
+          "global"
+        ],
+        "uids": [
+          "u-fail"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/auth/auth.go",
+        "test": "LoadDir",
+        "case": "AUTH-C4-G14"
+      },
+      "requires_virtual_clock": false
+    }
+  ]
+}

@@ -1,0 +1,268 @@
+"""Pure-Python watchdog replacing the Go-based tools/watchdog.cmd (task #70).
+
+Stdlib only. No new dependency, no import of trae_relay.main, no legacy Go
+gateway binary is ever started. Three separated stages:
+
+    probe (port state) -> decide (pure, no side effect) -> execute (side effects)
+
+8900 gap: launch the Python production gateway via .design/stage4_launch.cmd
+(which already sets WB2A_PROD=1 / WB2A_PROD_GO=1 / WB2A_RELAY_WRITER=python).
+8909 gap: call browser-runtime/watchdog-sidecar.ps1, keeping the node sidecar
+startup path unchanged (start-hidden.vbs stays inside the ps1).
+
+Scheduled task Action for DevOps (UnifiedAPIV2-Watchdog):
+  "D:/AI-Workspaces/unified-api/unified-api-v2/trae/.venv/Scripts/python.exe" ^
+    "D:/AI-Workspaces/unified-api/unified-api-v2/python_migration/unified_api/watchdog.py"
+
+The old tools/watchdog.cmd and watchdog-sidecar.ps1 stay as archived files.
+"""
+from __future__ import annotations
+
+import math
+import os
+import socket
+import subprocess
+import sys
+import time
+from dataclasses import dataclass
+from datetime import datetime
+from pathlib import Path
+
+_HERE = Path(__file__).resolve().parent
+_ROOT = _HERE.parents[1]  # unified-api-v2 (HERE = .../python_migration/unified_api)
+
+STAGE4_LAUNCH = _ROOT / ".design" / "stage4_launch.cmd"
+SIDECAR_PS1 = _ROOT / "browser-runtime" / "watchdog-sidecar.ps1"
+LOG_FILE = _ROOT / ".design" / "python_watchdog.log"
+
+GW_PORT = 8900
+SC_PORT = 8909
+
+# stage4_launch.cmd runs prod_server in the foreground (blocking), so it must
+# be detached; the sidecar ps1 returns quickly and only needs a hidden window.
+_CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
+_DETACHED_PROCESS = 0x00000008 if os.name == "nt" else 0
+
+# CommandLine needles for the best-effort "already starting" guard.
+_GW_NEEDLE = "*python_migration.unified_api.prod_server*"
+_SC_NEEDLE = "*server.js*"
+# Only these process names may satisfy the guard. The powershell.exe that runs
+# the CIM query carries both needles in its own -Command line; it must never
+# count as a starting gateway/sidecar (self-match P0 fix). Port state is authoritative.
+_GW_PROC_NAMES = ("python.exe", "pythonw.exe")
+_SC_PROC_NAMES = ("node.exe",)
+
+# Age gate (O2) for the "already starting" guard: only a candidate created
+# within this grace window may suppress recovery. A stale leftover (killed
+# launcher shell, bind-failed zombie) must never hold self-healing hostage.
+DEFAULT_START_GRACE_SEC = 180.0
+GRACE_ENV = "WB2A_START_GRACE_SEC"
+
+
+@dataclass(frozen=True)
+class Decision:
+    action: str  # "start_gateway_python" | "start_sidecar"
+    reason: str
+
+
+def decide(gateway_listening: bool, sidecar_listening: bool,
+           *, gateway_starting: bool = False, sidecar_starting: bool = False) -> list[Decision]:
+    """Pure: port/process states in, actions out. No I/O, no mutation.
+
+    The two ports are independent: a healthy 8900 never blocks the 8909 check.
+    A gap only produces a launch action when no matching process is starting.
+    "Starting" must mean a FRESH candidate (age within the grace window, see
+    detect_starting); a stale leftover never suppresses recovery.
+    """
+    out: list[Decision] = []
+    if not gateway_listening and not gateway_starting:
+        out.append(Decision("start_gateway_python",
+                            "8900 not listening; launch Python prod gateway via launcher"))
+    if not sidecar_listening and not sidecar_starting:
+        out.append(Decision("start_sidecar",
+                            "8909 not listening; launch node sidecar via ps1"))
+    return out
+
+
+def port_listening(port: int, *, host: str = "127.0.0.1", timeout: float = 0.35,
+                   connector=None) -> bool:
+    """stdlib TCP connect probe; True only when something accepts on the port."""
+    connector = connector or socket.create_connection
+    try:
+        conn = connector((host, port), timeout)
+    except OSError:
+        return False
+    conn.close()
+    return True
+
+
+def probe_ports(*, probe=None) -> dict[str, bool]:
+    probe = probe or port_listening
+    return {"gateway": probe(GW_PORT), "sidecar": probe(SC_PORT)}
+
+
+def start_grace_sec(env=None) -> float:
+    """Grace window (seconds) for the "already starting" guard.
+
+    Missing/empty WB2A_START_GRACE_SEC falls back to the default (config
+    fallback); a malformed value fails loudly at load time -- env format
+    errors must surface here, never be silently reinterpreted.
+    """
+    env = os.environ if env is None else env
+    raw = env.get(GRACE_ENV)
+    if raw is None or not raw.strip():
+        return DEFAULT_START_GRACE_SEC
+    try:
+        val = float(raw)
+    except ValueError:
+        raise ValueError("%s: expected a number (seconds), got %r" % (GRACE_ENV, raw)) from None
+    if not math.isfinite(val) or val < 0:
+        raise ValueError("%s: expected a finite >= 0 number (seconds), got %r" % (GRACE_ENV, raw))
+    return val
+
+
+def _cim_candidates(needle: str, proc_names: tuple[str, ...], *,
+                    subprocess_mod=None, now: float | None = None) -> list[float]:
+    """Best-effort guard input: age in seconds of every REAL python/node
+    process whose CommandLine matches. The querying powershell.exe is
+    excluded three ways: CIM -Filter by process name, $PID, and a Python-side
+    name check on output. Any failure returns [] (no false guard); malformed
+    output lines are dropped, never trusted. Returns ages (not bools) so the
+    caller can apply the grace window and count candidates for the run log.
+    """
+    sp = subprocess_mod or subprocess
+    if os.name != "nt" and subprocess_mod is None:
+        # Never spawn powershell.exe outside Windows; an injected fake
+        # spawns nothing and keeps the tests portable everywhere.
+        return []
+    name_filter = " OR ".join("Name='%s'" % n for n in proc_names)
+    ps = ("Get-CimInstance Win32_Process -Filter \"%s\" "
+          "| Where-Object { $_.ProcessId -ne $PID -and $_.CommandLine -like '%s' } "
+          "| ForEach-Object { \"{0}|{1}|{2}\" -f $_.ProcessId, $_.Name, "
+          "([DateTimeOffset]$_.CreationDate).ToUnixTimeSeconds() }"
+          % (name_filter, needle))
+    try:
+        r = sp.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-Command", ps], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return []
+    now = time.time() if now is None else now
+    ages: list[float] = []
+    for line in (r.stdout or "").splitlines():
+        parts = line.strip().split("|")
+        if len(parts) != 3:
+            continue
+        _pid, name, epoch = parts
+        # Final gate: even if CIM output is spoofed/mocked, only expected
+        # process names are accepted. A bare powershell PID can never
+        # suppress recovery.
+        if name.strip().lower() not in proc_names:
+            continue
+        try:
+            ages.append(now - float(epoch))
+        except ValueError:
+            continue  # unreadable CreationDate -> dropped, never suppresses
+    return ages
+
+
+def _fresh_count(ages: list[float], grace_sec: float) -> int:
+    """Count candidates whose |CreationDate age| is within the grace window.
+    The abs() bounds suppression in BOTH directions: a stale leftover or a
+    future-dated (clock-skewed) zombie beyond the grace window can never
+    suppress recovery. Inside the window, either direction still counts as
+    starting (rounding/skew of a genuinely fresh process)."""
+    return sum(1 for a in ages if abs(a) <= grace_sec)
+
+
+def detect_starting(*, subprocess_mod=None, grace_sec: float | None = None) -> dict[str, int]:
+    """Fresh "starting" candidate counts per role (0 = none starting).
+
+    Counts (not bools) so the run log can report candidates; pass bool(v) to
+    decide(). Only candidates younger than the grace window count as
+    starting -- stale leftovers never suppress start_gateway_python.
+    """
+    if grace_sec is None:
+        grace_sec = start_grace_sec()
+    return {"gateway": _fresh_count(
+                _cim_candidates(_GW_NEEDLE, _GW_PROC_NAMES, subprocess_mod=subprocess_mod),
+                grace_sec),
+            "sidecar": _fresh_count(
+                _cim_candidates(_SC_NEEDLE, _SC_PROC_NAMES, subprocess_mod=subprocess_mod),
+                grace_sec)}
+
+
+def gateway_command() -> tuple[list[str], int]:
+    # cmd /c runs the launcher, which sets its own WB2A_* switches.
+    return ["cmd", "/c", str(STAGE4_LAUNCH)], _DETACHED_PROCESS | _CREATE_NO_WINDOW
+
+
+def sidecar_command() -> tuple[list[str], int]:
+    return ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+            "-File", str(SIDECAR_PS1)], _CREATE_NO_WINDOW
+
+
+def log(msg: str) -> None:
+    """Append an ASCII-only line; never log secrets or response bodies."""
+    stamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    safe = msg.encode("ascii", "replace").decode("ascii")
+    try:
+        with LOG_FILE.open("a", encoding="ascii") as fh:
+            fh.write("[%s] %s\n" % (stamp, safe))
+    except OSError:
+        pass
+
+
+def execute(decisions, *, dry_run: bool = False, subprocess_mod=None, log_fn=None) -> None:
+    """Only stage with side effects. dry_run prints but never spawns/writes."""
+    sp = subprocess_mod or subprocess
+    lg = log_fn or log
+    for d in decisions:
+        if d.action == "start_gateway_python":
+            cmd, flags = gateway_command()
+        elif d.action == "start_sidecar":
+            cmd, flags = sidecar_command()
+        else:
+            continue
+        if dry_run:
+            print("DRY-RUN %s cmd=%s flags=0x%08X reason=%s"
+                  % (d.action, " ".join(cmd), flags, d.reason))
+            continue
+        try:
+            if d.action == "start_gateway_python":
+                # Detached on purpose: watchdog exits while the gateway keeps running.
+                sp.Popen(cmd, creationflags=flags, cwd=str(_ROOT), close_fds=True)
+            else:
+                sp.run(cmd, creationflags=flags, cwd=str(_ROOT),
+                       capture_output=True, timeout=60)
+            lg("%s ok cmd=%s" % (d.action, " ".join(cmd)))
+        except (OSError, subprocess.SubprocessError) as exc:
+            lg("%s failed err=%s" % (d.action, str(exc)))
+
+
+def main(argv=None) -> int:
+    """Assembly only: probe -> detect -> decide -> report -> execute."""
+    argv = sys.argv[1:] if argv is None else argv
+    dry_run = "--dry-run" in argv
+    grace = start_grace_sec()  # load-time fail on a malformed override
+    ports = probe_ports()
+    starting = detect_starting(grace_sec=grace)
+    decisions = decide(ports["gateway"], ports["sidecar"],
+                       gateway_starting=bool(starting["gateway"]),
+                       sidecar_starting=bool(starting["sidecar"]))
+    print("watchdog dry_run=%d gw_listen=%d sc_listen=%d gw_starting=%d sc_starting=%d"
+          % (int(dry_run), int(ports["gateway"]), int(ports["sidecar"]),
+             int(starting["gateway"]), int(starting["sidecar"])))
+    # One structured line per run -- including decision=none runs and
+    # --dry-run -- so a silent run always leaves a probe/decision trace.
+    log("probe gw_listen=%d sc_listen=%d gw_starting=%d sc_starting=%d decision=%s dry_run=%d"
+        % (int(ports["gateway"]), int(ports["sidecar"]),
+           int(starting["gateway"]), int(starting["sidecar"]),
+           ",".join(d.action for d in decisions) or "none", int(dry_run)))
+    if not decisions:
+        print("decision=none (healthy or startup guarded)")
+    execute(decisions, dry_run=dry_run)
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

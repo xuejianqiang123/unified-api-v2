@@ -1,0 +1,1577 @@
+{
+  "schema_version": 1,
+  "title": "阶段 3 WorkBuddy pool 金向量（Go 录流，整包）",
+  "source_document": "docs/阶段3实施计划.md §3.2",
+  "language_neutral": true,
+  "cases": [
+    {
+      "case_id": "PL-C01",
+      "behavior": "Disable 清冷却域（until/reason/softStreak/modelCooldowns）",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "u1"
+          },
+          {
+            "op": "cooldown",
+            "uid": "u1",
+            "kind": "soft",
+            "reason": "429 rate limit",
+            "ms": 3600000
+          },
+          {
+            "op": "cooldown_soft_for_model",
+            "uid": "u1",
+            "reason": "6004",
+            "model": "m1"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          },
+          {
+            "op": "disable",
+            "uid": "u1",
+            "reason": "account banned"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "soft_rate",
+            "cooling": true,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "6004",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          },
+          null,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "",
+            "cooling": false,
+            "credits": 0,
+            "disabled": true,
+            "disabled_reason": "account banned",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "account banned",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestDisableClearsCooling.go",
+        "test": "TestDisableClearsCooling",
+        "case": "C01"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-C02",
+      "behavior": "Disable 保留 breakerUntil/fails（熔断域正交）",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "u1"
+          },
+          {
+            "op": "set_breaker",
+            "ms": 3600000,
+            "ms_max": 7200000,
+            "threshold": 1
+          },
+          {
+            "op": "note_error",
+            "uid": "u1"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          },
+          {
+            "op": "disable",
+            "uid": "u1",
+            "reason": "banned"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          },
+          {
+            "op": "pick"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "hard_credit",
+            "cooling": true,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 1,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          },
+          null,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "hard_credit",
+            "cooling": true,
+            "credits": 0,
+            "disabled": true,
+            "disabled_reason": "banned",
+            "err_total": 1,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "banned",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          },
+          null
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestDisableKeepsBreaker.go",
+        "test": "TestDisableKeepsBreaker",
+        "case": "C02"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-W01",
+      "behavior": "加权定点 int(w*1e6+0.5)：脚本 RNG 序列决定抽签（显式推进避开撞号窗口，每次都走 pickWeighted）",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "a",
+            "credits": 100
+          },
+          {
+            "op": "add",
+            "uid": "b",
+            "credits": 100
+          },
+          {
+            "op": "set_rng",
+            "seq": [
+              0,
+              499999,
+              500000,
+              999999
+            ]
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "advance",
+            "advance_ms": 150
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "advance",
+            "advance_ms": 150
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "advance",
+            "advance_ms": 150
+          },
+          {
+            "op": "pick"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          "a",
+          null,
+          "b",
+          null,
+          "a",
+          null,
+          "b"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestWeightedIntRounding.go",
+        "test": "TestWeightedIntRounding",
+        "case": "int-half-up"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-D06",
+      "behavior": "inFlight CAS：上限内 Acquire / 满额拒绝 / Release 幂等",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "u1"
+          },
+          {
+            "op": "add",
+            "uid": "u2"
+          },
+          {
+            "op": "set_max_in_flight",
+            "limit": 2
+          },
+          {
+            "op": "acquire",
+            "uid": "u1"
+          },
+          {
+            "op": "acquire",
+            "uid": "u1"
+          },
+          {
+            "op": "acquire",
+            "uid": "u1"
+          },
+          {
+            "op": "release",
+            "uid": "u1"
+          },
+          {
+            "op": "release",
+            "uid": "u1"
+          },
+          {
+            "op": "release",
+            "uid": "u1"
+          },
+          {
+            "op": "acquire",
+            "uid": "u1"
+          },
+          {
+            "op": "counts"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          true,
+          true,
+          false,
+          null,
+          null,
+          null,
+          true,
+          {
+            "breaker": 0,
+            "cooling": 0,
+            "degraded": 0,
+            "disabled": 0,
+            "healthy": 2,
+            "in_flight": 1,
+            "in_flight_full": 0,
+            "manual_disabled": 0,
+            "model_cooled": 0,
+            "total": 2
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestInFlightLease.go",
+        "test": "TestInFlightLease",
+        "case": "CAS"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-S01",
+      "behavior": "按注入 RNG 序列加权选号（显式推进避开撞号窗口）",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "a",
+            "credits": 100
+          },
+          {
+            "op": "add",
+            "uid": "b",
+            "credits": 100
+          },
+          {
+            "op": "set_rng",
+            "seq": [
+              0,
+              1,
+              0,
+              1
+            ]
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "advance",
+            "advance_ms": 150
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "advance",
+            "advance_ms": 150
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "advance",
+            "advance_ms": 150
+          },
+          {
+            "op": "pick"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          "a",
+          null,
+          "b",
+          null,
+          "a",
+          null,
+          "b"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestPickDeterministicViaSetRandomSource.go",
+        "test": "TestPickDeterministicViaSetRandomSource",
+        "case": "gap0"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-S07",
+      "behavior": "minPickGap\u003e0：top5 全刚用过 → LRU 兜底（usedSeq）",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "a"
+          },
+          {
+            "op": "add",
+            "uid": "b"
+          },
+          {
+            "op": "add",
+            "uid": "c"
+          },
+          {
+            "op": "set_rng",
+            "seq": [
+              0
+            ]
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          null,
+          "a",
+          "b",
+          "c",
+          "a"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestPickAntiThunderingHerd.go",
+        "test": "TestPickAntiThunderingHerd",
+        "case": "gap100"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-BREAKER",
+      "behavior": "NoteError 达阈触发熔断；指数退避封顶",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "u1"
+          },
+          {
+            "op": "set_breaker",
+            "ms": 60000,
+            "ms_max": 180000,
+            "threshold": 2
+          },
+          {
+            "op": "note_error",
+            "uid": "u1"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          },
+          {
+            "op": "note_error",
+            "uid": "u1"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          },
+          {
+            "op": "note_success",
+            "uid": "u1"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          {
+            "breaker_fails": 1,
+            "consecutive_fails": 0,
+            "cool_kind": "",
+            "cooling": false,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 1,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          },
+          null,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "hard_credit",
+            "cooling": true,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 2,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          },
+          null,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "",
+            "cooling": false,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 2,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 1,
+            "token_expired": false,
+            "uid": "u1"
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestBreakerExponential.go",
+        "test": "TestBreakerExponential",
+        "case": "breaker"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-SOFT",
+      "behavior": "CooldownSoftRate 无解析时间有界退避；冷却中不翻倍",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "u1"
+          },
+          {
+            "op": "set_soft_rate_max",
+            "ms": 7200000
+          },
+          {
+            "op": "cooldown_soft_rate",
+            "uid": "u1",
+            "reason": "429",
+            "ms": 60000
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          },
+          {
+            "op": "cooldown_soft_rate",
+            "uid": "u1",
+            "reason": "429",
+            "ms": 60000
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "soft_rate",
+            "cooling": true,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "429",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 1,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          },
+          null,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "soft_rate",
+            "cooling": true,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "429",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 1,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestSoftRateNoStacking.go",
+        "test": "TestSoftRateNoStacking",
+        "case": "soft"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-DEGRADE",
+      "behavior": "NoteFailures 达阈临时出池；成功清零",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "u1"
+          },
+          {
+            "op": "set_degrade",
+            "ms": 600000,
+            "ms_max": 7200000,
+            "threshold": 2
+          },
+          {
+            "op": "note_failures",
+            "uid": "u1"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          },
+          {
+            "op": "note_failures",
+            "uid": "u1"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          },
+          {
+            "op": "note_success",
+            "uid": "u1"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 1,
+            "cool_kind": "",
+            "cooling": false,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          },
+          null,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "degrade",
+            "cooling": true,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "consecutive failures",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          },
+          null,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "",
+            "cooling": false,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 1,
+            "token_expired": false,
+            "uid": "u1"
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestDegrade.go",
+        "test": "TestDegrade",
+        "case": "degrade"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-SESSIONDEAD",
+      "behavior": "连续 3 次 12153 才禁用，成功清零",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "u1"
+          },
+          {
+            "op": "note_session_dead",
+            "uid": "u1"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          },
+          {
+            "op": "note_session_dead",
+            "uid": "u1"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          },
+          {
+            "op": "note_session_dead",
+            "uid": "u1"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          },
+          {
+            "op": "revive_disabled",
+            "uid": "u1"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          false,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "",
+            "cooling": false,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 1,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          },
+          false,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "",
+            "cooling": false,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 2,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          },
+          true,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "",
+            "cooling": false,
+            "credits": 0,
+            "disabled": true,
+            "disabled_reason": "12153 session dead",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": true,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "12153 session dead",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          },
+          true,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "",
+            "cooling": false,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestSessionDeadThreshold.go",
+        "test": "TestSessionDeadThreshold",
+        "case": "3 strikes"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-MODEL",
+      "behavior": "6004 模型级冷却：对触发模型不可选、其他模型可选",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "u1"
+          },
+          {
+            "op": "cooldown_soft_for_model",
+            "uid": "u1",
+            "reason": "6004",
+            "ms": 3600000,
+            "model": "m1"
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          },
+          {
+            "op": "available_uids_for_model",
+            "model": "m1"
+          },
+          {
+            "op": "available_uids_for_model",
+            "model": "m2"
+          },
+          {
+            "op": "pick_by_uid",
+            "uid": "u1",
+            "model": "m1"
+          },
+          {
+            "op": "pick_by_uid",
+            "uid": "u1",
+            "model": "m2"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "soft_rate",
+            "cooling": true,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "6004",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 1,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          },
+          [],
+          [],
+          false,
+          false
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestModelCooldownExemption.go",
+        "test": "TestModelCooldownExemption",
+        "case": "exemption"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-PRIORITY",
+      "behavior": "priority 模式：只选最高优先档",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "a"
+          },
+          {
+            "op": "add",
+            "uid": "b"
+          },
+          {
+            "op": "add",
+            "uid": "c"
+          },
+          {
+            "op": "set_priority_order",
+            "uids": [
+              "c",
+              "a",
+              "b"
+            ]
+          },
+          {
+            "op": "set_selection_mode",
+            "mode": "priority"
+          },
+          {
+            "op": "set_rng",
+            "seq": [
+              0
+            ]
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "pick"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          {
+            "ok": true,
+            "order": [
+              "c",
+              "a",
+              "b"
+            ]
+          },
+          "priority",
+          null,
+          "c",
+          "c",
+          "c"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestPriorityMode.go",
+        "test": "TestPriorityMode",
+        "case": "priority"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-REALM",
+      "behavior": "realm 分池过滤 + 选号",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "cn1",
+            "realm": "cn"
+          },
+          {
+            "op": "add",
+            "uid": "gl1",
+            "realm": "global"
+          },
+          {
+            "op": "set_rng",
+            "seq": [
+              0
+            ]
+          },
+          {
+            "op": "available_uids_realm",
+            "realm": "cn"
+          },
+          {
+            "op": "available_uids_realm",
+            "realm": "global"
+          },
+          {
+            "op": "pick_realm",
+            "realm": "cn"
+          },
+          {
+            "op": "pick_realm",
+            "realm": "global"
+          },
+          {
+            "op": "counts_realm",
+            "realm": "global"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          [
+            "cn1"
+          ],
+          [
+            "gl1"
+          ],
+          "cn1",
+          "gl1",
+          {
+            "breaker": 0,
+            "cooling": 0,
+            "degraded": 0,
+            "disabled": 0,
+            "healthy": 1,
+            "in_flight": 0,
+            "in_flight_full": 0,
+            "manual_disabled": 0,
+            "model_cooled": 0,
+            "total": 1
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestRealmSelection.go",
+        "test": "TestRealmSelection",
+        "case": "realm"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-GROUPS",
+      "behavior": "业务分组过滤：未打标签账号默认拒绝",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "tagged",
+            "groups": [
+              "internal"
+            ]
+          },
+          {
+            "op": "add",
+            "uid": "plain"
+          },
+          {
+            "op": "pick_groups",
+            "groups": [
+              "internal"
+            ]
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          "tagged"
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestGroupFilter.go",
+        "test": "TestGroupFilter",
+        "case": "groups"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-COST",
+      "behavior": "NoteModelCost 扣减 credits + EMA 单价（int(x+0.5)）",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "u1",
+            "credits": 1000
+          },
+          {
+            "op": "note_model_cost",
+            "uid": "u1",
+            "model": "m1",
+            "credit": 2.5,
+            "tokens": 1000
+          },
+          {
+            "op": "note_model_cost",
+            "uid": "u1",
+            "model": "m1",
+            "credit": 5,
+            "tokens": 1000
+          },
+          {
+            "op": "status",
+            "uid": "u1"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "",
+            "cooling": false,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "model_costs": [
+              {
+                "cost_per_1k": 3.25,
+                "model": "m1",
+                "samples": 2
+              }
+            ],
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "u1"
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestNoteModelCost.go",
+        "test": "TestNoteModelCost",
+        "case": "ema"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-FALLBACK",
+      "behavior": "全冷却兜底：选截止最早的软冷却账号，排除 CoolHard",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "soft1"
+          },
+          {
+            "op": "add",
+            "uid": "soft2"
+          },
+          {
+            "op": "add",
+            "uid": "hard"
+          },
+          {
+            "op": "cooldown",
+            "uid": "soft1",
+            "kind": "soft",
+            "reason": "429",
+            "ms": 1800000
+          },
+          {
+            "op": "cooldown",
+            "uid": "soft2",
+            "kind": "soft",
+            "reason": "429",
+            "ms": 3600000
+          },
+          {
+            "op": "cooldown",
+            "uid": "hard",
+            "kind": "hard",
+            "reason": "billing",
+            "ms": 600000
+          },
+          {
+            "op": "pick"
+          },
+          {
+            "op": "status",
+            "uid": "soft1"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          null,
+          null,
+          null,
+          "soft1",
+          {
+            "breaker_fails": 0,
+            "consecutive_fails": 0,
+            "cool_kind": "soft_rate",
+            "cooling": true,
+            "credits": 0,
+            "disabled": false,
+            "disabled_reason": "",
+            "err_total": 0,
+            "groups": null,
+            "in_flight": 0,
+            "last_refresh_err": "",
+            "manual_disabled": false,
+            "manual_reason": "",
+            "needs_relogin": false,
+            "nickname": "",
+            "priority": 0,
+            "realm": "cn",
+            "reason": "429",
+            "refresh_fail_streak": 0,
+            "session_dead_fails": 0,
+            "soft_streak": 0,
+            "success_count": 0,
+            "token_expired": false,
+            "uid": "soft1"
+          }
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestFallbackEarliestExpiry.go",
+        "test": "TestFallbackEarliestExpiry",
+        "case": "fallback"
+      },
+      "requires_virtual_clock": false
+    },
+    {
+      "case_id": "PL-WATCH",
+      "behavior": "watch 显式调度：目录指纹变化后热重载对齐",
+      "input": {
+        "ops": [
+          {
+            "op": "add",
+            "uid": "u1"
+          },
+          {
+            "op": "watch_start",
+            "dir": "auths",
+            "files": {
+              "u1.json": "{}"
+            }
+          },
+          {
+            "op": "watch_tick",
+            "dir": "auths",
+            "files": {
+              "u1.json": "{}"
+            }
+          },
+          {
+            "op": "watch_tick",
+            "dir": "auths",
+            "files": {
+              "u1.json": "{}",
+              "u2.json": "{}"
+            }
+          },
+          {
+            "op": "list"
+          }
+        ]
+      },
+      "expected": {
+        "results": [
+          null,
+          null,
+          null,
+          null,
+          [
+            {
+              "breaker_fails": 0,
+              "consecutive_fails": 0,
+              "cool_kind": "",
+              "cooling": false,
+              "credits": 0,
+              "disabled": false,
+              "disabled_reason": "",
+              "err_total": 0,
+              "groups": null,
+              "in_flight": 0,
+              "last_refresh_err": "",
+              "manual_disabled": false,
+              "manual_reason": "",
+              "needs_relogin": false,
+              "nickname": "",
+              "priority": 0,
+              "realm": "cn",
+              "reason": "",
+              "refresh_fail_streak": 0,
+              "session_dead_fails": 0,
+              "soft_streak": 0,
+              "success_count": 0,
+              "token_expired": false,
+              "uid": "u1"
+            },
+            {
+              "breaker_fails": 0,
+              "consecutive_fails": 0,
+              "cool_kind": "",
+              "cooling": false,
+              "credits": 0,
+              "disabled": false,
+              "disabled_reason": "",
+              "err_total": 0,
+              "groups": null,
+              "in_flight": 0,
+              "last_refresh_err": "",
+              "manual_disabled": false,
+              "manual_reason": "",
+              "needs_relogin": false,
+              "nickname": "",
+              "priority": 0,
+              "realm": "cn",
+              "reason": "",
+              "refresh_fail_streak": 0,
+              "session_dead_fails": 0,
+              "soft_streak": 0,
+              "success_count": 0,
+              "token_expired": false,
+              "uid": "u2"
+            }
+          ]
+        ]
+      },
+      "source_go_test": {
+        "file": "internal/pool/TestAuthDirWatch.go",
+        "test": "TestAuthDirWatch",
+        "case": "sync"
+      },
+      "requires_virtual_clock": false
+    }
+  ]
+}
