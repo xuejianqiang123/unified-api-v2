@@ -7,16 +7,6 @@ data/
 .env
 .env.*
 
-# Binaries (anchored to repo root only — bare "login"/"credit" would also ignore cmd/login/, cmd/credit/)
-/login
-/credit
-/wb2api
-/signin_bin
-/login.exe
-/credit.exe
-/wb2api.exe
-/signin_bin.exe
-
 # Config with secrets (use config.example.json)
 config.json
 
@@ -29,7 +19,6 @@ __pycache__/
 # 不写进这里会被 git add -A 直接提交（含明文 api_key）。
 .apikey
 .server.pid
-wb2api.pid
 *.log
 draft_*_folder/
 
@@ -44,10 +33,9 @@ PLAN.md
 SPEC.md
 docs/
 
-# 设计/计划文档（但 README.md 与 go:embed 依赖的提示词文件必须进版本库）
+# 设计/计划文档（但 README.md 必须进版本库）
 *.md
 !README.md
-!internal/prompt/defaultprompt.md
 
 # ===== 统一网关（unified-api-v2）专属 =====
 
@@ -61,10 +49,9 @@ keys.json
 # BrowserOnly 运行时的 Node 依赖（npm install 生成，体积大且可重建）
 /browser-runtime/node_modules/
 
-# 网关二进制与 Windows 编辑器备份文件
+# 二进制与 Windows 编辑器备份文件（Go 退役后不再产出，规则留作兜底）
 *.exe
 *.exe~
-/unified-api-v2
 
 # 运行期用量/统计（含请求明细与上游账号名）
 usage*.jsonl
@@ -97,3 +84,7 @@ usage_checkin.jsonl
 /codearts/
 
 /tmp/*
+
+# ===== 整改防复发（2026-11-29 工程目录整改）=====
+# 死日志不回根目录（历史 gateway.*.log 曾落根目录，已归档）
+gateway.*.log

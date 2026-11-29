@@ -63,17 +63,22 @@ jobs:
           # 不把 token 写进 .git/config，让后面跑的不可信代码无从取用。
           persist-credentials: false
 
-      - name: Set up Go
-        uses: actions/setup-go@v5
+      # Go 已全面退役（2026-11-29）：门禁随之换血，只跑可移植的纯 Python 门禁。
+      # oracle/ 是纯合成 golden 对拍（固定时钟/固定 RNG、零真实数据），任何机器可跑；
+      # vault G1 全量（test_vault，含真实密文烟测）依赖本机 data/.vaultkey 与 codearts/
+      # accounts.json（均不入库），属本地门禁；sidecar 的 node 测试依赖 playwright-core，本地跑。
+      - name: Set up Python
+        uses: actions/setup-python@v5
         with:
-          go-version-file: go.mod
-          # 关掉缓存：pull_request_target 下缓存是可写的，而本工作流会执行不可信代码；
-          # 避免 PR 运行往 Go 缓存（以及 build.yml 复用的 GHA docker 缓存）里写东西。
-          cache: false
+          python-version: '3.12'
+          # 不开 pip 缓存：pull_request_target 下缓存是可写的，而本工作流会执行不可信代码；
+          # 避免 PR 运行往工具链缓存里写东西（与 Go 时代关掉 go build 缓存同一理由）。
 
-      # 不加 gofmt 门禁：仓库现有文件并未整体 gofmt 干净，加进来会立刻全红
+      - name: Install test deps
+        run: python -m pip install --quiet pytest cryptography
+
       - name: Build
-        run: go build ./...
+        run: python -m compileall -q python_migration
 
       - name: Test
-        run: go test ./...
+        run: python -m pytest python_migration/oracle -q

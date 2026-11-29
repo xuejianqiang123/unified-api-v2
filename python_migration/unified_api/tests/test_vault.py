@@ -1,4 +1,4 @@
-"""G1 门禁：vault golden 双向对拍 + 错误分支 + 只读烟测 + CWD 陷阱。
+"""G1 门禁：vault golden 对拍 + 错误分支 + 只读烟测 + CWD 陷阱。
 
 任一步失败即停（计划 §3）：本文件按 Step1→Step6 顺序分组，前一组红则不进下一组。
 """
@@ -77,26 +77,20 @@ def test_step2_plaintext_passthrough_identity():
     assert not vault.is_encrypted(b"UVLT1")  # 5 字节，缺 \x00
 
 
-# ---- Step 3：反向 Python→Go（切换回滚保障）----
+# ---- Step 3：加密侧 golden 逐字节一致（Go 时代数据格式兼容守卫）----
+# Go 已全面退役（2026-11-29），Python→Go 对拍工具 tools/vault_crosscheck 随之退场。
+# 但 golden 是 Go 时代产出的密文向量：固定 nonce 下逐字节复现它，就是历史数据
+# （Go 时代写入的 vault 密文）仍可读可写的格式兼容守卫——不需要 Go 运行时。
 
 
-def test_step3_python_to_go_crosscheck_all_cases():
+def test_step3_encrypt_matches_golden_wire_byte_exact():
     d = _golden()
     key = bytes(range(32))
     nonce = bytes(range(12))
-    exe = ["go", "run", "./tools/vault_crosscheck"]
     for c in d["cases"]:
         plain = _b(c["plain_b64"])
         wire = vault.encrypt(plain, key=key, nonce=nonce)
         assert wire == _b(c["expected_wire_b64"]), f"{c['case_id']}: 固定 nonce 下应逐字节一致"
-        p = subprocess.run(
-            exe + [wire.hex()], cwd=str(_REPO_ROOT), capture_output=True, text=True, timeout=120,
-        )
-        assert p.returncode == 0, f"{c['case_id']}: Go 校验失败 {p.stdout} {p.stderr}"
-        head, _, encoded = p.stdout.strip().partition(" ")
-        assert head == "GO_DECRYPT_PY_OK", (head, p.stdout, p.stderr)
-        # 空明文时 encoded 为空串（strip 去掉了尾部空格），b64decode("") == b""
-        assert base64.b64decode(encoded) == plain, c["case_id"]
 
 
 # ---- Step 4：错误分支（文案逐字）----
@@ -197,7 +191,7 @@ plain = v.read_file(r"{cred_path}")
 print("CWD_OK", len(plain), sorted(json.loads(plain).keys())[0])
 '''
     before = vault_smoke_inventory = _key_inventory()
-    for cwd in (_REPO_ROOT, _REPO_ROOT / "internal" / "vault", tmp_path):
+    for cwd in (_REPO_ROOT, _REPO_ROOT / "python_migration" / "unified_api", tmp_path):
         p = subprocess.run(
             [sys.executable, "-c", code], cwd=str(cwd), capture_output=True, text=True, timeout=60,
         )

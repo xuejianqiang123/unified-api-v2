@@ -6,7 +6,7 @@ Thin wrapper only. Probing and launching are reused from watchdog.py:
 
 Preflight: 8000 provider must be listening, otherwise refuse to touch 8900.
 8900 already listening is an idempotent no-op. A gap launches the Python
-production gateway through .design/stage4_launch.cmd -- never a Go binary.
+production gateway through scripts/prod-launch.cmd -- never a Go binary.
 
 The archived Go task is Disabled; this is the Python-side counterpart.
 

@@ -7,13 +7,31 @@
 - **适用场景**：多个 AI 客户端共用一套上游账号；多平台账号池 + 自动故障切换；单机自用，需要面板看账号状态、额度与请求日志。
 - **不适用**：面向公众的多租户商用服务；绕过上游付费或风控的用途（见[合规与免责](#12-合规与免责)）。
 
+## 从哪进（30 秒入口地图）
+
+| 我要…… | 去哪 |
+|--------|------|
+| **跑起来 / 看启动链** | `scripts/prod-launch.cmd`（生产 8900 入口，由 watchdog 拉起）；完整部署走下方 7 步 |
+| **一键部署 / 注册计划任务** | `docs/部署移交清单.md` §2（逐步可复制） |
+| **改代码** | `python_migration/`（Python 网关与自愈）、`trae/`（Trae provider）、`browser-runtime/`（豆包 sidecar） |
+| **用登录工具** | `scripts/cli/`（doubao-login、loomy-login） |
+| **查交付文档** | `docs/`（部署移交清单、整改方案等） |
+| **查运行证据与日志** | `.design/` |
+| **回滚** | git 复原 Python 形态（口径见 `docs/部署移交清单.md` §4） |
+
+**运行态——别手动乱碰（含凭据与数据，均被 `.gitignore` 守住、不入库）**：`config.json`、`keys.json`、`auths/`、`data/`、`doubao2api/`、`loomy/`、`codearts/`。改配置走面板或按文档编辑 `config.json`。
+
+> **Go 已全面退役（2026-11-29）**：网关本体是纯标准库 Python（`python_migration/`），无需编译。
+> Go 源码、`login.exe` 工具链、Docker 镜像链均已归档（git 历史 + `_backup/legacy-go-20261129/`）。
+> 现行部署逐步骤见 `docs/部署移交清单.md`；下文含少量历史存档段落，已就地标注。
+
 **部署流程（7 步，只接 WorkBuddy 约 10 分钟）**
 
 | # | 做什么 | 验证方式 |
 |---|--------|----------|
-| 1 | 装 Go 1.26+（接 TRAE 再装 Python 3.11+） | `go version` |
+| 1 | 装 Python 3.11+（接 TRAE 按其章节建 venv） | `python --version` |
 | 2 | 拿代码、生成 `config.json` | 文件存在且三项必改已改 |
-| 3 | 编译网关与 `login` 工具 | 两个可执行文件产出 |
+| 3 | 无需编译（Python 开箱即跑） | — |
 | 4 | 启动进程 | 日志出现 `listening on ...`；`/healthz` 有账号后为 200 |
 | 5 | 面板接上游账号 | 账号表出现对应行 |
 | 6 | 配别名（约 5 秒自动热载） | `/v1/models` 列出别名 |
@@ -28,10 +46,10 @@
 | 依赖 | 版本 | 必需性 | 用途 |
 |------|------|--------|------|
 | Git | 任意 | 必装 | 拉代码 |
-| Go | **1.26+** | 源码部署必装 | 编译网关与 `login` 工具；以 `go.mod` 的 `go 1.26.0` 为准 |
 | 浏览器 | Chrome / Edge | 必装 | OAuth 授权、打开面板 |
-| Python | 3.11+ | **仅接 TRAE** | 运行 `trae2api` 反向代理 |
-| Docker | 24+ | 可选 | 容器部署（容器内只含网关本体） |
+| Python | 3.11+ | 必装 | 运行网关（纯标准库）；接 TRAE 另建 venv |
+
+> Go 与 Docker 部署已于 2026-11-29 随 Go 全面退役归档；现行运行时依赖见 `docs/部署移交清单.md` §1.3。
 
 操作系统：Windows 10/11（功能完整，本文命令以此为主）、Linux、macOS。Linux/macOS 能运行网关与 WorkBuddy / 豆包 / TRAE 的凭据导入，但依赖本机客户端或 Windows 凭据存储的「导入本机」类功能不可用（详见 [4.0](#40-总览)）。
 
@@ -161,7 +179,7 @@ git clone https://github.com/xuejianqiang123/unified-api-v2.git
 cd unified-api-v2
 ```
 
-**预期结果**：目录内含 `go.mod`、`config.example.json`、`cmd/server`。
+**预期结果**：目录内含 `config.example.json`、`python_migration/`、`scripts/`。
 
 ### 步骤 2：生成并修改配置
 
@@ -173,49 +191,19 @@ copy config.example.json config.json
 
 **预期结果**：`config.json` 内 `api_key` 不再是 `sk-CHANGE_ME_BEFORE_START`，`panel.auth` 不再是 `admin:CHANGE_ME_BEFORE_START`。
 
-### 步骤 3：编译
+### 步骤 3：无需编译
 
-```powershell
-go build -trimpath -o unified-api-v2.exe ./cmd/server
-go build -trimpath -o login.exe ./cmd/login
-```
-
-```bash
-# Linux / macOS
-go build -trimpath -o unified-api-v2 ./cmd/server
-go build -trimpath -o login ./cmd/login
-```
-
-| 产物 | 作用 | 缺失后果 |
-|------|------|----------|
-| `unified-api-v2(.exe)` | 网关主程序 | 无法启动 |
-| `login(.exe)` | WorkBuddy OAuth 工具 | 面板「OAuth 登录」报 `oauth_unavailable` |
-
-`login` 必须与网关**同目录**：面板按进程所在目录查找它。Windows 下文件名是 `login.exe`，Linux/macOS 是 `login`（网关按平台自动匹配）。
-
-**预期结果**：两个文件生成，`go build` 无报错。国内网络若卡在下载依赖，先设 `go env -w GOPROXY=https://goproxy.cn,direct`。
+**Go 已全面退役（2026-11-29）**：网关是纯标准库 Python，克隆即可运行，本步骤无操作。
+历史 Go 编译命令与 `login.exe` 工具链在 git 历史与 `_backup/legacy-go-20261129/`（需要时可重编）。
 
 ### 步骤 4：启动
 
 ```powershell
 mkdir auths, data -Force
-.\unified-api-v2.exe -config config.json
+.\scripts\prod-launch.cmd          # 生产 8900 唯一入口（watchdog 空窗时自动调它）
 ```
 
-```bash
-mkdir -p auths data
-./unified-api-v2 -config config.json
-```
-
-**预期结果**（日志逐行出现）：
-
-```
-loomy provider 已接线（会话存储 loomy/conversations.json，已有 0 条）
-全局别名已启用：N 条（只暴露别名，未注册别名返回 400）
-unified-api-v2 listening on 127.0.0.1:8900 (api_key=true, aliases=N)
-```
-
-`api_key=true` 表示鉴权已生效（`api_key` 非空）。
+**预期结果**：进程不退出，`curl http://127.0.0.1:8900/healthz` 有响应（未接账号时 503 属正常，见步骤 5）。
 
 出现 `别名 "x" 指向 doubao，但 providers.doubao.enabled 未开启` 属于配置不一致，按提示修正后重启。
 
@@ -264,11 +252,11 @@ curl -s -H "Authorization: Bearer <你的 api_key>" http://127.0.0.1:8900/v1/mod
 
 | 平台 | 注册 / 邀请入口 | 凭据形态 | 导入方式 | 独立进程 |
 |------|----------------|----------|----------|----------|
-| WorkBuddy | <https://www.workbuddy.cn/events/invite?inviteCode=aop0fmuxb> | OAuth 令牌 | 面板 OAuth / `login.exe` | 否 |
+| WorkBuddy | <https://www.workbuddy.cn/events/invite?inviteCode=aop0fmuxb> | OAuth 令牌 | 面板 OAuth | 否 |
 | 豆包 | <https://www.doubao.com/pc/desktop-fission/pro-trial/invited?inviteCode=v10zWpgbBZ> | Cookie | 面板粘贴 / 导入本机客户端 | 否（进程内） |
 | TRAE | <https://www.trae.cn/events/code-fission/9AAHWWJUQUDX?utm_source=copy_link&utm_medium=code_fission> | Cloud-IDE-JWT + refresh | 面板导入本机 / 粘贴令牌 / 网页授权 | **是**（`:8000`） |
-| CodeArts（码道） | <https://codearts.huaweicloud.com/> | STS 四件套 + DPoP 私钥 | 面板从 IDE 导入 / `codearts-import` | 否（进程内） |
-| Loomy | <https://loomy.xunfei.cn/web> | `loomy_web_session` Cookie | `tools\loomy-login.ps1` + 面板导入 | 否（进程内） |
+| CodeArts（码道） | <https://codearts.huaweicloud.com/> | STS 四件套 + DPoP 私钥 | 面板从 IDE 导入 | 否（进程内） |
+| Loomy | <https://loomy.xunfei.cn/web> | `loomy_web_session` Cookie | `scripts\cli\loomy-login.ps1` + 面板导入 | 否（进程内） |
 
 以上链接含邀请码，注册即计入邀请；CodeArts 与 Loomy 无邀请码，走官方入口。
 
@@ -289,17 +277,9 @@ curl -s -H "Authorization: Bearer <你的 api_key>" http://127.0.0.1:8900/v1/mod
 
 **预期结果**：提示「登录成功，已添加账号：<uid>」，约 6 秒后账号表出现新行。
 
-**导入（命令行）**
-
-```bash
-./login.exe --realm=cn url     # Windows；Linux/macOS 去掉 .exe
-# 浏览器打开该 URL 完成登录，然后：
-./login.exe --realm=cn poll
-```
-
 **生效与验证**：网关每 5 秒扫描 `auths/`；面板账号行出现即已加载。用 `model=auto` 发一次对话验证。
 
-**注意**：面板 OAuth 依赖同目录的 `login.exe`（非 Windows 为 `login`）；缺失时报 `oauth_unavailable`，补[步骤 3](#步骤-3编译)即可。
+**注意**：命令行 OAuth 工具（`login.exe`）已随 Go 全面退役（2026-11-29），OAuth 导入只走面板；历史工具源码在 git 历史（`cmd/login`）。
 
 ### 4.2 豆包
 
@@ -392,10 +372,10 @@ copy .env.example .env
 | 方式 | 命令 / 操作 |
 |------|------------|
 | 面板 | 「账号」→ `CodeArts ▾` →「从本机 IDE 导入」 |
-| 命令行 | `.\codearts-import.exe`（先 `go build -o codearts-import.exe ./cmd/codearts-import`） |
-| 只查剩余时长 | `.\codearts-import.exe -check` |
 
-**验收**：面板账号表出现 CodeArts 行与额度；`codearts-import.exe -check` 显示 STS 剩余时间。
+命令行工具 `codearts-import.exe` 已随 Go 全面退役（2026-11-29），额度剩余时长看面板；历史工具源码在 git 历史（`cmd/codearts-import`）。
+
+**验收**：面板账号表出现 CodeArts 行与额度。
 
 **注意（重要）**
 
@@ -411,7 +391,7 @@ copy .env.example .env
 **导入**
 
 ```powershell
-.\tools\loomy-login.ps1
+.\scripts\cli\loomy-login.ps1
 ```
 
 1. 脚本会打开一个**独立 Edge 窗口**（专用 profile，不影响日常浏览器）
@@ -457,56 +437,21 @@ curl -s http://127.0.0.1:8900/v1/chat/completions \
 
 ## 6. 常驻运行
 
-### 6.1 Windows 一键脚本
+### 6.1 自愈常驻（现行）
 
-```powershell
-.\deploy.ps1                    # 编译 → 准备 Trae → 重启（不改计划任务）
-.\deploy.ps1 -RegisterTasks     # 额外注册/更新两个开机自启任务
-.\deploy.ps1 -SkipTrae          # 只编译网关
-.\deploy.ps1 -MigrateData       # 从旧的 ..\trae2api\data 迁移账号与缓存
-```
+常驻由 **watchdog 计划任务**（每分钟）自动维持，无需手动守护：
 
-脚本特性：幂等（重复执行不重复装依赖、不覆盖已有 `data/`）；**默认不碰计划任务**，必须显式 `-RegisterTasks`；失败即停，不做「看起来成功」的兜底。
+- 8900 空窗 → watchdog 调 `scripts/prod-launch.cmd` 拉起 Python 网关；
+- 8909 空窗 → watchdog 调 `browser-runtime/watchdog-sidecar.ps1` 拉起豆包 sidecar；
+- 8000（Trae）→ `Trae2API` 任务随登录自启（`trae/run.cmd`）。
 
-**预期结果**：末尾打印 `完成。面板: http://127.0.0.1:8900/`，并逐项报告网关与 Trae 的 `healthz` 状态。
+计划任务的逐步注册命令见 `docs/部署移交清单.md` §2④（共 2 个：`Trae2API`、`UnifiedAPIV2-Watchdog`）。
 
-注册的计划任务：
+**注意**：禁止绕过 watchdog 直接注册裸进程——`prod_server` 缺 `WB2A_*` 开关时是只读影子，须经 `prod-launch.cmd` 启动。
 
-| 任务名 | 实际命令 | 说明 |
-|--------|----------|------|
-| `UnifiedAPIV2` | `cmd /c run-unified-v2.cmd` | 包装脚本负责工作目录、日志重定向 |
-| `Trae2API` | `cmd /c trae\run.cmd` | 无窗口启动 `trae2api` |
+### 6.2 历史存档（Go 时代，已退役）
 
-不要绕过包装脚本直接注册 exe，否则会丢工作目录与日志重定向。
-
-### 6.2 手工注册计划任务
-
-```powershell
-schtasks /create /tn "UnifiedAPIV2" /tr "D:\path\to\run-unified-v2.cmd" `
-  /sc onstart /ru SYSTEM /rl HIGHEST /f
-```
-
-重启前先确认端口已释放，否则会出现「启动成功但请求打不通」（旧进程仍占端口）。`deploy.ps1` 已按端口精确定位旧进程，手工操作时用：
-
-```powershell
-Get-NetTCPConnection -LocalPort 8900 -State Listen | Select-Object OwningProcess
-Stop-Process -Id <PID>
-```
-
-### 6.3 Docker
-
-```bash
-docker compose up -d --build
-```
-
-| 要点 | 说明 |
-|------|------|
-| 端口 | compose 固定 `8900:8900`，与 `config.example.json` 的 `listen` 一致；改端口要同步改 compose 与 `config.json` |
-| 必须挂载 | `./config.json`、`./auths`、`./data`，否则容器内读不到账号与状态 |
-| 接豆包 | 额外挂载 `./doubao2api:/app/doubao2api`，并把 `providers.doubao.config` / `accounts` 改成容器内路径 |
-| 接 TRAE | 容器内**不含** `trae2api`；让它留在宿主机，`providers.trae.base_url` 填 `http://host.docker.internal:8000`（Linux 需加 `extra_hosts`） |
-| 国内构建 | 先设 `GOPROXY=https://goproxy.cn,direct`，否则 `go mod download` 会长时间卡住 |
-| 文件属主 | 容器内进程以 uid `10001` 运行；宿主机执行 `chown -R 10001:10001 ./auths ./data`，否则表现为「账号数为 0」 |
+Go 时代的一键脚本 `scripts/deploy.ps1`、任务包装 `scripts/run-unified-v2.cmd` 与 Docker 部署（`Dockerfile` / `docker-compose.yml`）已随 Go 全面退役（2026-11-29）归档至 `_backup/legacy-go-20261129/`，需要时从 git 历史取。
 
 ---
 
@@ -520,23 +465,17 @@ docker compose up -d --build
 | `401` / 鉴权失败 | `api_key` 不匹配，或没带 `Bearer` | 核对密钥；确认启动日志里 `api_key=true` |
 | `503` 所有账号均不可用 | Cookie 过期、账号冷却、WorkBuddy 凭证失效 | 面板看账号状态；更新 Cookie 或重新 OAuth |
 | 面板 404 | `panel.enabled=false` | 改为 `true` 并重启 |
-| 面板反复弹登录框 | 旧二进制（Basic Auth 弹窗） | 重新构建；新版本走 `/login` 表单登录 |
-| 面板「OAuth 登录」报 `oauth_unavailable` | 网关同目录没有 `login.exe` | 执行 `go build -o login.exe ./cmd/login` |
 | 豆包导入本机失败（提示文件被占用） | 豆包客户端仍在运行 | 完全退出豆包客户端（含托盘）后重试 |
-| 豆包首字节等 60 秒以上 | 豆包冷启动 | 保持流式；不要把 `header_timeout_seconds` 压得过小 |
-| 流式在 5 分钟整被截断 | 跑的是旧二进制（`Client.Timeout` 总时长） | 重新构建；启动日志应含 `outbound timeout: total=off` |
 | TRAE 请求 `502` / `503` | `trae2api` 未启动或 `base_url` 错 | `curl http://127.0.0.1:8000/healthz`；看 `trae\data\server.err.log` |
 | TRAE 面板「导入本机 Trae」失败 | 本机 Trae CN 未登录，或装在非默认路径 | 先在本机 Trae 客户端登录；或改用「粘贴凭证」 |
 | CodeArts `503 upstream_credential_expired` | STS 临时凭证过期（约 24h） | 打开码道 IDE 让凭据续期，再执行一次导入 |
 | CodeArts 导入失败：`本机没有找到已登录的码道凭据` | IDE 未登录，或换了 Windows 用户 | 用导入时同一用户登录 IDE 后重试 |
-| Loomy `loomy_profile_missing` | 未运行登录脚本 | 先执行 `.\tools\loomy-login.ps1` |
+| Loomy `loomy_profile_missing` | 未运行登录脚本 | 先执行 `.\scripts\cli\loomy-login.ps1` |
 | Loomy `登录窗口` 关闭后仍读不到 Cookie | 窗口未完全关闭，或只打开了页面没登录 | 完全关闭窗口；确认已登录成功再导入 |
 | 端口占用 / 启动成功但请求打不通 | 旧进程仍监听端口 | 按 [6.2](#62-手工注册计划任务) 按端口结束旧进程 |
 | `/healthz` 一直 503，但进程在跑 | 号池里没有可用账号（`healthy=0`） | 先接账号；看面板账号表是否为空或全部冷却 |
 | 改了别名但 `/v1/models` 没变 | 文件没保存、JSON 写坏，或改的是 `providers` 段（别名才热载） | 看启动日志：`解析失败，保留旧配置` / `配置热载：别名 +N`；provider 变更需重启 |
-| Docker 内账号数为 0 | `auths/`、`data/` 属主不是 10001 | `chown -R 10001:10001 ./auths ./data` |
-| Docker 构建卡在 `go mod download` | 官方 Go 代理不可达 | 传 `GOPROXY=https://goproxy.cn,direct` |
-| 计划任务启动后无日志、请求不通 | 直接注册了 exe，丢了工作目录 | 改注册 `run-unified-v2.cmd` / `trae\run.cmd` |
+| 计划任务启动后无日志、请求不通 | 直接注册了裸进程，丢了工作目录与 `WB2A_*` 开关 | 按 `docs/部署移交清单.md` §2④ 注册（`Trae2API` 走 `trae\run.cmd`，8900 交给 watchdog） |
 
 ---
 
@@ -646,23 +585,16 @@ git diff --cached --name-only | Select-String "config.json|keys.json|auths|accou
 ## 10. 仓库结构
 
 ```
-cmd/server/            统一网关入口（唯一必须部署的二进制）
-cmd/login/             WorkBuddy OAuth 工具（面板 OAuth 依赖）
-cmd/codearts-import/   CodeArts 凭据导入
-cmd/codearts-checkin/  CodeArts 手动签到
-internal/server/       OpenAI 兼容层、别名路由、故障切换、面板、会话标识
-internal/dbserver/     豆包 provider（进程内）
-internal/doubao*/      豆包协议与配置
-internal/traecn/       本机 Trae 凭证解密（面板「导入本机 Trae」）
-internal/codearts/     华为云签名、凭据、续期、签到
-internal/loomy/        Loomy provider 与会话存储
-internal/pool/         账号池（冷却、熔断、降权、粘性）
-internal/scheduler/    定时任务调度
+python_migration/      Python 网关（prod_server）+ watchdog + recover + 362 个测试（纯标准库）
+trae/                  vendor 的 Trae2api（独立 Python 进程，8000）
+browser-runtime/       豆包 BrowserOnly sidecar（Node，8909）
+scripts/               启动与运维入口（prod-launch.cmd、run-browser-runtime.cmd、cli/ 登录工具）
 examples/              上游配置模板（占位符，可直接复制）
-trae/                  vendor 的 Trae2api（独立 Python 进程）
-tools/                 Loomy 登录脚本、无窗口启动器
+auths/ data/ loomy/ codearts/ doubao2api/   运行态（凭据与状态，不入版本库）
 docs/                  设计说明与平台接入清单（不入版本库）
 ```
+
+> 历史：Go 网关源码（`cmd/`、`internal/`）与工具链已于 2026-11-29 全面退役归档，见 git 历史与 `_backup/legacy-go-20261129/`。
 
 ---
 

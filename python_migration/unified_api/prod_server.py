@@ -10,7 +10,7 @@
 一行启动：
   影子(默认,18000): trae/.venv/Scripts/python.exe -m python_migration.unified_api.prod_server
   生产(需 GO,8900): WB2A_PROD=1 WB2A_PROD_GO=1 trae/.venv/Scripts/python.exe -m python_migration.unified_api.prod_server
-回滚到 Go：停本进程 → 由 DevOps 按 runbook 重启 8900 的 unified-api-v2.exe（见 handoff 文档）。
+回滚（Go 已全面退役 2026-11-29，回滚只剩 git 复原 Python）：停本进程 → git 复原到已知绿版本 → 按上述命令重启。
 """
 from __future__ import annotations
 

@@ -1,5 +1,6 @@
 # Guard for BrowserOnly sidecar (8909), called every minute by
-# tools\watchdog.cmd. Keep this file pure ASCII (cmd.exe parses ANSI here).
+# python_migration\unified_api\watchdog.py. Keep this file pure ASCII
+# (powershell.exe parses no-BOM scripts in the system ANSI codepage).
 $ErrorActionPreference = 'Stop'
 
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path

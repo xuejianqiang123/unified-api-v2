@@ -5,7 +5,7 @@ gateway binary is ever started. Three separated stages:
 
     probe (port state) -> decide (pure, no side effect) -> execute (side effects)
 
-8900 gap: launch the Python production gateway via .design/stage4_launch.cmd
+8900 gap: launch the Python production gateway via scripts/prod-launch.cmd
 (which already sets WB2A_PROD=1 / WB2A_PROD_GO=1 / WB2A_RELAY_WRITER=python).
 8909 gap: call browser-runtime/watchdog-sidecar.ps1, keeping the node sidecar
 startup path unchanged (start-hidden.vbs stays inside the ps1).
@@ -14,7 +14,9 @@ Scheduled task Action for DevOps (UnifiedAPIV2-Watchdog):
   "D:/AI-Workspaces/unified-api/unified-api-v2/trae/.venv/Scripts/python.exe" ^
     "D:/AI-Workspaces/unified-api/unified-api-v2/python_migration/unified_api/watchdog.py"
 
-The old tools/watchdog.cmd and watchdog-sidecar.ps1 stay as archived files.
+The old tools/watchdog.cmd retired with the Go stack (2026-11-29, cold backup in
+_backup/legacy-go-20261129); browser-runtime/watchdog-sidecar.ps1 stays the active
+sidecar launcher.
 """
 from __future__ import annotations
 
@@ -31,14 +33,14 @@ from pathlib import Path
 _HERE = Path(__file__).resolve().parent
 _ROOT = _HERE.parents[1]  # unified-api-v2 (HERE = .../python_migration/unified_api)
 
-STAGE4_LAUNCH = _ROOT / ".design" / "stage4_launch.cmd"
+STAGE4_LAUNCH = _ROOT / "scripts" / "prod-launch.cmd"
 SIDECAR_PS1 = _ROOT / "browser-runtime" / "watchdog-sidecar.ps1"
 LOG_FILE = _ROOT / ".design" / "python_watchdog.log"
 
 GW_PORT = 8900
 SC_PORT = 8909
 
-# stage4_launch.cmd runs prod_server in the foreground (blocking), so it must
+# prod-launch.cmd runs prod_server in the foreground (blocking), so it must
 # be detached; the sidecar ps1 returns quickly and only needs a hidden window.
 _CREATE_NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 _DETACHED_PROCESS = 0x00000008 if os.name == "nt" else 0
