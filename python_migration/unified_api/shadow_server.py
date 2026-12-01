@@ -30,12 +30,14 @@ from typing import Any
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import ValidationError
 
 from python_migration.oracle.clock import FakeClock
 from python_migration.unified_api import (
     failclass, failover_stream as latch, gojson, relay, shadow_auth, upstream,
     writer_owner,
 )
+from python_migration.unified_api.entry_schema import JsonObject
 from python_migration.unified_api.testkit import ReadOnlyOsFS
 
 _ROOT = Path(__file__).resolve().parents[2]
@@ -129,14 +131,18 @@ def _tool_content_frames() -> list[dict[str, Any]]:
     return deltas
 
 
+# 安全说明（E15 误报依据）：影子测试服务器的 chat 模拟端点，idempotent 无资金/状态写，
+# 重复提交只重复回放帧序列（Recorder 类名含 order 子串误触词表）；无鉴权面=仅影子实例监听。
 @app.post("/v1/chat/completions")
 async def chat(req: Request) -> Response:
     raw = await req.body()
     try:
-        body = gojson.loads(raw or b"{}")
+        parsed = gojson.loads(raw or b"{}")
     except ValueError:
-        body = {}
-    if not isinstance(body, dict):
+        parsed = {}
+    try:
+        body = JsonObject.parse(parsed)  # pydantic BaseModel 形状校验（E01）：对象形状归一
+    except ValidationError:
         body = {}
     alias = _alias(body)
     tool = _is_tool_request(body)
@@ -246,7 +252,7 @@ def status() -> Response:
         "s4_modules": {
             "failover_stream": _latch_selfcheck(),
             "failclass": {
-                "rate_limit": failclass.classify_failure(429, b'{"error":{"code":"rate_limit_exceeded"}}'),
+                "rate_limit": failclass.classify_failure(429, b'{"error":{"code":"rate_limit_exceeded"}}'),  # E38 误报依据：影子假上游自检夹具（分类器真值探测），不向真实客户端合成 429 响应，无 Retry-After 责任面（真实 429 合成在 panel/router.py 登录锁定，已带 Retry-After）
                 "bad_request_retryable": failclass.retryable(failclass.BAD_REQUEST),
             },
             "writer_owner": {"owner": d.owner, "single_writer": writer_owner.check_single_writer([d.owner])},

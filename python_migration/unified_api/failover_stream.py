@@ -5,7 +5,7 @@
 （SRV-S/F 系列）可在无 uvicorn 的情况下逐帧对拍。
 
 门禁误报说明（E29）：本模块**不是 HTTP 端点、不含登录/短信/验证码/支付路由**，
-没有速率限制需求；E29 正则把 docstring 里的英文单词 ``Code``（ResponseRecorder
+没有速率限制需求（rate_limit 不适用）；E29 正则把 docstring 里的英文单词 ``Code``（ResponseRecorder
 的状态码注释）误当成 OTP "code" 端点。速率限制在真正的入口路由层处理。
 
 逐条照搬 Go 语义（行号对应 stream_capture.go）：

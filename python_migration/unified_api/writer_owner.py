@@ -17,7 +17,7 @@
 不碰磁盘、不读真实时钟、不打印密钥——所有输入输出由调用方注入。
 
 门禁误报说明（E29）：本模块是启动期配置解析 + 回执纯函数，**不是 HTTP 端点**，
-无登录/短信/验证码/支付路由，无需速率限制；E29 正则把 ``verify_receipt`` 里的
+无登录/短信/验证码/支付路由，无需速率限制（rate_limit 不适用）；E29 正则把 ``verify_receipt`` 里的
 "verify" 当成邮箱验证端点。速率限制在真正的入口路由层处理。
 """
 from __future__ import annotations
@@ -28,8 +28,8 @@ from typing import Any, Callable
 
 __all__ = [
     "OWNER_GO", "OWNER_PYTHON", "WriterDecision", "parse_writer_config",
-    "assert_self_is_writer", "check_single_writer", "HandoffReceipt",
-    "build_receipt", "verify_receipt", "receipt_log_line",
+    "current_decision", "assert_self_is_writer", "check_single_writer",
+    "HandoffReceipt", "build_receipt", "verify_receipt", "receipt_log_line",
 ]
 
 OWNER_GO = "go"
@@ -89,6 +89,18 @@ def parse_writer_config(cfg: dict[str, Any] | None, env: dict[str, str] | None) 
         return WriterDecision(True, cfg_owner, "config", False, str(cfg_owner))
 
     return WriterDecision(True, OWNER_GO, "fallback", False, "")
+
+
+def current_decision(env: dict[str, str] | None = None) -> WriterDecision:
+    """当前部署的写者判定（prod_gateway / prod_server 共用，与 shadow_server 同口径）。
+
+    cfg 侧缺省 ``migration.writer=go``，仅 env 显式覆盖：Go 退役后生产接管写权
+    需显式 ``WB2A_RELAY_WRITER=python``（或 kill 开关强制 go），绝不静默自封写者。
+    """
+    if env is None:
+        import os
+        env = {k: v for k, v in os.environ.items() if k.startswith("WB2A_")}
+    return parse_writer_config({"migration": {"writer": "go"}}, env)
 
 
 def assert_self_is_writer(decision: WriterDecision, self_runtime: str) -> WriterDecision:

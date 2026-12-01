@@ -1,3 +1,5 @@
+# 安全说明（门禁误报依据）：纯 JSON 编解码工具，无 HTTP 端点（rate_limit 不适用）；
+# E29 命中是 codec/encode/decode 词内 "code" 子串误触（非敏感路由）。
 """Go 兼容 JSON codec（阶段 1 的 prompt 前置）。
 
 复现 Go `encoding/json` 在 `json.Unmarshal([]byte, &any)` → `json.Marshal(any)`

@@ -4,26 +4,29 @@
 
 客户端只认三件套 `base_url + api_key + model`；「用哪个平台、哪个账号、失败切谁」全部收在服务端，`model` 只写别名。
 
-- **适用场景**：多个 AI 客户端共用一套上游账号；多平台账号池 + 自动故障切换；单机自用，需要面板看账号状态、额度与请求日志。
+- **适用场景**：多个 AI 客户端共用一套上游账号；多平台账号池 + 自动故障切换；单机自用，账号/额度/请求日志走文件与日志核查（见[文件运维手册](docs/文件运维手册.md)；管理面板在建）。
 - **不适用**：面向公众的多租户商用服务；绕过上游付费或风控的用途（见[合规与免责](#12-合规与免责)）。
 
 ## 从哪进（30 秒入口地图）
 
 | 我要…… | 去哪 |
 |--------|------|
-| **跑起来 / 看启动链** | `scripts/prod-launch.cmd`（生产 8900 入口，由 watchdog 拉起）；完整部署走下方 7 步 |
+| **跑起来 / 看启动链** | 根目录 `start.cmd`（幂等快捷入口：在跑就报告，没跑就拉起）→ 底层是 `scripts/prod-launch.cmd`（生产 8900 唯一入口，由 watchdog 自动调它）；完整部署走下方 7 步 |
 | **一键部署 / 注册计划任务** | `docs/部署移交清单.md` §2（逐步可复制） |
 | **改代码** | `python_migration/`（Python 网关与自愈）、`trae/`（Trae provider）、`browser-runtime/`（豆包 sidecar） |
 | **用登录工具** | `scripts/cli/`（doubao-login、loomy-login） |
-| **查交付文档** | `docs/`（部署移交清单、整改方案等） |
+| **查交付文档** | `docs/`（部署移交清单、文件运维手册、整改方案等） |
+| **文件运维（改配置/账号/重启/签到）** | `docs/文件运维手册.md`（面板在建期的操作手册，§0 速查表） |
 | **查运行证据与日志** | `.design/` |
 | **回滚** | git 复原 Python 形态（口径见 `docs/部署移交清单.md` §4） |
 
-**运行态——别手动乱碰（含凭据与数据，均被 `.gitignore` 守住、不入库）**：`config.json`、`keys.json`、`auths/`、`data/`、`doubao2api/`、`loomy/`、`codearts/`。改配置走面板或按文档编辑 `config.json`。
+**运行态——别手动乱碰（含凭据与数据，均被 `.gitignore` 守住、不入库）**：`config.json`、`keys.json`、`auths/`、`data/`、`doubao2api/`、`loomy/`、`codearts/`。改配置按 `docs/文件运维手册.md` 编辑 `config.json`（Python 网关**无热载**，改完须重启生效）。
 
 > **Go 已全面退役（2026-11-29）**：网关本体是纯标准库 Python（`python_migration/`），无需编译。
 > Go 源码、`login.exe` 工具链、Docker 镜像链均已归档（git 历史 + `_backup/legacy-go-20261129/`）。
 > 现行部署逐步骤见 `docs/部署移交清单.md`；下文含少量历史存档段落，已就地标注。
+>
+> **管理面板尚未实现（在建）**：Go 时代的控制面板未随 Python 移植，访问 `http://127.0.0.1:8900/` 只会得到 401（API 鉴权），**不是登录页**。下文凡「面板」操作步骤均为 Go 时代存档表述，当前请按 `docs/文件运维手册.md` 手工操作；面板重建计划见 `docs/面板立项-20261129.md`。
 
 **部署流程（7 步，只接 WorkBuddy 约 10 分钟）**
 
@@ -33,8 +36,8 @@
 | 2 | 拿代码、生成 `config.json` | 文件存在且三项必改已改 |
 | 3 | 无需编译（Python 开箱即跑） | — |
 | 4 | 启动进程 | 日志出现 `listening on ...`；`/healthz` 有账号后为 200 |
-| 5 | 面板接上游账号 | 账号表出现对应行 |
-| 6 | 配别名（约 5 秒自动热载） | `/v1/models` 列出别名 |
+| 5 | 接上游账号（面板在建，暂按《文件运维手册》§8 手工导入） | `/healthz` 转 200（`healthy>0`） |
+| 6 | 配别名（**无热载**，改完重启网关） | 重启后 `/v1/models` 列出别名 |
 | 7 | 客户端接入；需要常驻再注册计划任务 | 一次真实对话返回 200 |
 
 ---
@@ -57,7 +60,7 @@
 
 | 端口 | 用途 | 默认值来源 | 能否改 |
 |------|------|-----------|--------|
-| 8900 | 网关 + 控制面板 | `config.json` → `listen` | 可，改完重启 |
+| 8900 | 网关（管理面板在建，当前只有 API） | `config.json` → `listen` | 可，改完重启 |
 | 8000 | `trae2api`（仅接 TRAE） | `trae/run.py` | 可，需同步 `providers.trae.base_url` |
 | 8765 | Trae 网页授权助手（仅接 TRAE） | `trae/.env` → `WEB_LOGIN_LISTENER_PORT` | 可 |
 
@@ -90,9 +93,9 @@ cp config.example.json config.json
 |------|--------|------|
 | `listen` | `127.0.0.1:8900` | 只允许本机访问用 `127.0.0.1:`；要让局域网客户端连，用 `0.0.0.0:8900` 或 `:8900`，并务必配强 `api_key` |
 | `api_key` | `sk-3f9c1d7a5b2e48c6a0d9f4e7b1c8a2d5` | 下游密钥，客户端用它鉴权。留空 = 不鉴权，仅限本机自用 |
-| `panel.auth` | `admin:Str0ng-Pass-2026` | 面板登录口令，格式 `用户名:密码`；**不要保留示例值** |
+| `panel.auth` | `admin:Str0ng-Pass-2026` | 面板登录口令，格式 `用户名:密码`；**不要保留示例值**。面板在建（此项暂无消费方），但现网若仍是 `admin:123456` 一类弱口令，面板上线前必须改掉 |
 
-> 示例里的 `admin:CHANGE_ME_BEFORE_START` 是公开占位符。原样启动、且 `listen` 绑在 `0.0.0.0` 时，面板等同于对局域网敞开——先改口令再启动。
+> 示例里的 `admin:CHANGE_ME_BEFORE_START` 是公开占位符。面板当前在建；建成后若 `listen` 绑在 `0.0.0.0` 且口令未改，面板等同于对局域网敞开——先改口令再启动。
 
 生成随机密钥：
 
@@ -137,7 +140,7 @@ openssl rand -hex 24
 | 豆包 | `providers.doubao` | `enabled`、`config`、`accounts` |
 | TRAE | `providers.trae` | `enabled`、`base_url`、`api_key`（对应 `trae2api` 的 `RELAY_API_KEYS`，留空 = 本机免鉴权） |
 | CodeArts | `providers.codearts` | `enabled`、`accounts`、`takeover` |
-| 中转站 | `providers.relay` | `enabled`、`state_file`、`key_cooldown`、`max_cooldown`、`endpoints`（含 `base_url` / `model_map` / `keys`）。`base_url` 填到 `/v1` 或不带 `/v1` 均可，网关自动归一到 `/v1/chat/completions`；面板可增删改站点与 key。详见[中转站接入设计](docs/中转站接入设计.md) |
+| 中转站 | `providers.relay` | `enabled`、`state_file`、`key_cooldown`、`max_cooldown`、`endpoints`（含 `base_url` / `model_map` / `keys`）。`base_url` 填到 `/v1` 或不带 `/v1` 均可，网关自动归一到 `/v1/chat/completions`；站点与 key 的增删改当前走《文件运维手册》§5（relay 单写者安全编辑），面板管理在建。详见[中转站接入设计](docs/中转站接入设计.md) |
 
 ### 2.5 别名与路由
 
@@ -200,6 +203,7 @@ copy config.example.json config.json
 
 ```powershell
 mkdir auths, data -Force
+.\start.cmd                        # 根目录快捷入口（幂等：在跑就报告，没跑就转调下面这条）
 .\scripts\prod-launch.cmd          # 生产 8900 唯一入口（watchdog 空窗时自动调它）
 ```
 
@@ -224,11 +228,11 @@ curl -s -H "Authorization: Bearer <你的 api_key>" http://127.0.0.1:8900/v1/mod
 
 `/v1/models` 返回的就是可用 `model` 值；请求里写未注册别名会得到 `400 unknown_model`。
 
-### 步骤 6：打开面板
+### 步骤 6：打开面板（在建，暂不可用）
 
-浏览器访问 `http://127.0.0.1:8900/`，用 `panel.auth` 的用户名密码登录。
+管理面板尚未在 Python 网关实现（重建计划见 `docs/面板立项-20261129.md`）：浏览器访问 `http://127.0.0.1:8900/` 当前会得到 401（API 鉴权），**不是登录页**。
 
-**预期结果**：进入「概览」，能看到 Provider 与路由、实时使用；左侧导航含「上手引导」，逐平台列出注册与导入步骤。
+**当前替代**：账号状态、额度、请求日志、relay 管理一律走 `docs/文件运维手册.md`（速查表见其 §0）。
 
 ### 步骤 7：接入上游账号
 
@@ -236,9 +240,9 @@ curl -s -H "Authorization: Bearer <你的 api_key>" http://127.0.0.1:8900/v1/mod
 
 ### 步骤 8：配置别名
 
-按 [2.5](#25-别名与路由) 写好别名，保存即可：网关每 5 秒检查 `config.json`，**别名表自动热载**，无需重启。`listen`、`providers`、`panel`、`api_key` 这类改变服务形态的字段仍需重启。
+按 [2.5](#25-别名与路由) 写好别名后**必须重启网关**才生效——Python 网关启动时只读一次 `config.json`，**没有热载**（「每 5 秒热载别名」是 Go 时代行为，Go 已于 2026-11-29 全面退役）。改前先校验 JSON：`trae\.venv\Scripts\python.exe -m json.tool config.json`。
 
-**预期结果**：约 5 秒后 `/v1/models` 出现新别名；启动日志出现 `配置热载：别名 +N -M ~K`。JSON 写坏时网关保留旧配置并在日志报 `解析失败，保留旧配置`，不会带着半截配置运行。
+**预期结果**：重启后 `/v1/models` 出现新别名。JSON 写坏时进程启动即报解析错误，不会带着半截配置运行；修好 JSON 再启动即可。
 
 ### 步骤 9：客户端接入
 
@@ -277,7 +281,7 @@ curl -s -H "Authorization: Bearer <你的 api_key>" http://127.0.0.1:8900/v1/mod
 
 **预期结果**：提示「登录成功，已添加账号：<uid>」，约 6 秒后账号表出现新行。
 
-**生效与验证**：网关每 5 秒扫描 `auths/`；面板账号行出现即已加载。用 `model=auto` 发一次对话验证。
+**生效与验证**：Python 网关启动时加载凭证一次（**无周期扫描**，放好 `auths/` 后需重启）。注意：WorkBuddy provider 当前未接线（见顶部「管理面板尚未实现」声明与《文件运维手册》§1），本节流程为 Go 时代存档。
 
 **注意**：命令行 OAuth 工具（`login.exe`）已随 Go 全面退役（2026-11-29），OAuth 导入只走面板；历史工具源码在 git 历史（`cmd/login`）。
 
@@ -463,8 +467,8 @@ Go 时代的一键脚本 `scripts/deploy.ps1`、任务包装 `scripts/run-unifie
 | 启动即退出：`别名 "x" 的 provider "y" 未知` | provider 名拼错 | 只允许 `workbuddy` / `doubao` / `trae` / `loomy` / `codearts` |
 | `400 unknown_model` | `model` 用了上游模型名或拼错 | 用 `/v1/models` 返回的别名 |
 | `401` / 鉴权失败 | `api_key` 不匹配，或没带 `Bearer` | 核对密钥；确认启动日志里 `api_key=true` |
-| `503` 所有账号均不可用 | Cookie 过期、账号冷却、WorkBuddy 凭证失效 | 面板看账号状态；更新 Cookie 或重新 OAuth |
-| 面板 404 | `panel.enabled=false` | 改为 `true` 并重启 |
+| `503` 所有账号均不可用 | Cookie 过期、账号冷却、WorkBuddy 凭证失效 | 按《文件运维手册》§8 查账号状态；更新 Cookie 或重新导入凭证 |
+| 访问 `http://127.0.0.1:8900/` 得到 401 | 面板未实现（在建），根路径落 API 鉴权 | 属预期；操作走《文件运维手册》 |
 | 豆包导入本机失败（提示文件被占用） | 豆包客户端仍在运行 | 完全退出豆包客户端（含托盘）后重试 |
 | TRAE 请求 `502` / `503` | `trae2api` 未启动或 `base_url` 错 | `curl http://127.0.0.1:8000/healthz`；看 `trae\data\server.err.log` |
 | TRAE 面板「导入本机 Trae」失败 | 本机 Trae CN 未登录，或装在非默认路径 | 先在本机 Trae 客户端登录；或改用「粘贴凭证」 |
@@ -473,8 +477,8 @@ Go 时代的一键脚本 `scripts/deploy.ps1`、任务包装 `scripts/run-unifie
 | Loomy `loomy_profile_missing` | 未运行登录脚本 | 先执行 `.\scripts\cli\loomy-login.ps1` |
 | Loomy `登录窗口` 关闭后仍读不到 Cookie | 窗口未完全关闭，或只打开了页面没登录 | 完全关闭窗口；确认已登录成功再导入 |
 | 端口占用 / 启动成功但请求打不通 | 旧进程仍监听端口 | 按 [6.2](#62-手工注册计划任务) 按端口结束旧进程 |
-| `/healthz` 一直 503，但进程在跑 | 号池里没有可用账号（`healthy=0`） | 先接账号；看面板账号表是否为空或全部冷却 |
-| 改了别名但 `/v1/models` 没变 | 文件没保存、JSON 写坏，或改的是 `providers` 段（别名才热载） | 看启动日志：`解析失败，保留旧配置` / `配置热载：别名 +N`；provider 变更需重启 |
+| `/healthz` 一直 503，但进程在跑 | 号池里没有可用账号（`healthy=0`） | 先接账号；按《文件运维手册》§8 查账号池是否为空或全部冷却 |
+| 改了别名但 `/v1/models` 没变 | Python 网关无热载，改完没重启 | 重启网关；改前用 `json.tool` 校验，JSON 写坏会启动即报错 |
 | 计划任务启动后无日志、请求不通 | 直接注册了裸进程，丢了工作目录与 `WB2A_*` 开关 | 按 `docs/部署移交清单.md` §2④ 注册（`Trae2API` 走 `trae\run.cmd`，8900 交给 watchdog） |
 
 ---
@@ -518,7 +522,9 @@ Go 时代的一键脚本 `scripts/deploy.ps1`、任务包装 `scripts/run-unifie
 
 客户端中断或空闲超时时，网关会主动断开上游连接，不留悬挂请求。
 
-### 8.3 面板（`panel`）
+### 8.3 面板（`panel`，在建）
+
+> 面板功能尚未在 Python 网关实现（重建计划见 `docs/面板立项-20261129.md`）；下表为建成后的目标形态。当前 `panel` 配置段无运行时行为。
 
 | 字段 | 作用 |
 |------|------|

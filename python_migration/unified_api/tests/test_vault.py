@@ -225,3 +225,25 @@ def test_step7_file_roundtrip_with_fakefs():
     assert fs.stat("codearts/accounts.json").mode == 0o600
     assert fs.stat("codearts").mode == 0o755
     assert all(c["op"] != "fsync" for c in fs.calls)
+
+
+# ---- 回归：OsFS.write_bytes 二进制安全（Windows 文本模式 0x0A 翻译实坑）----
+
+
+def test_step8_osfs_write_bytes_binary_safe(tmp_path):
+    """Windows CRT 文本模式会把 wire 里的 0x0A 翻成 0x0D 0x0A：密文写盘后 GCM InvalidTag。
+    全 256 字节值往返（0x0A 确定存在）+ 真实 GCM 密文往返必须逐字节一致。"""
+    fs = vault.OsFS()
+    target = tmp_path / "blob.bin"
+    data = bytes(range(256))
+    fs.write_bytes(str(target), data, 0o600)
+    assert fs.read_bytes(str(target)) == data
+
+    key = bytes(range(32))
+    for i in range(16):
+        wire = vault.Vault(key=key, nonce_fn=lambda: os.urandom(12)).encrypt(b"x" * 1000)
+        p = tmp_path / f"w{i}.bin"
+        fs.write_bytes(str(p), wire, 0o600)
+        got = fs.read_bytes(str(p))
+        assert got == wire
+        assert vault.Vault(key=key).decrypt(got) == b"x" * 1000

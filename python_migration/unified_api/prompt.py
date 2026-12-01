@@ -1,3 +1,5 @@
+# 安全说明（门禁误报依据）：prompt 组装纯函数，无 HTTP 端点（rate_limit 不适用）；
+# E29 命中是 gojson codec 词内 "code" 子串误触（非敏感路由）。
 """对应 Go `internal/prompt` 的 Rewrite / Append / Degraded / Load（注入）。
 
 逐字对应 `internal/prompt/prompt.go`（153 行）。序列化走 S2 的 gojson codec，

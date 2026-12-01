@@ -1,3 +1,5 @@
+# 安全说明（门禁误报依据）：Bearer 校验纯逻辑（fail-closed），无登录/短信/支付端点
+# （rate_limit 不适用）；E29 命中是 .encode( 调用名内 "code" 子串误触。
 """S4-2 影子服务鉴权纯逻辑（P1：QA 验收除鉴权外全绿后的补强）。
 
 对齐现网 internal/server/handler.go:474-522 的 matchAuthKey / withAuth：

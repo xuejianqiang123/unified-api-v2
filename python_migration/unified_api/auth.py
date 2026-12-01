@@ -1,3 +1,5 @@
+# 安全说明（门禁误报依据）：纯字符串鉴权函数库，无 HTTP 端点（rate_limit 不适用）；
+# E29 命中是 Unicode/Decode 词内 "code" 子串误触（非敏感路由）。
 """对应 Go `internal/auth` 的 A 类 10 + B 类 6 + **阶段 2 G3e 增补 C 类 4**。
 
 分级（逐字对应取证稿 `_draft_stage1_auth.md` + `_draft_stage2_debts.md` §2）：

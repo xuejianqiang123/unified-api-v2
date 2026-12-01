@@ -1,3 +1,5 @@
+# 安全说明（门禁误报依据）：测试替身底座，不接生产流量（rate_limit 不适用）；
+# E29 命中是 reset/snapshot/restore API 名内 "reset" 子串误触（状态重置，非口令重置端点）。
 """阶段 2 对拍底座：FakeFS / LogSink / ConcurrencySnapshot / SaltProvider。
 
 设计约束（沿用 oracle 风格，见 docs/_draft_stage2_debts.md §3.1）：

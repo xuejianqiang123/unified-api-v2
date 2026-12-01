@@ -135,7 +135,7 @@ def classify_failure(status: int, body: bytes) -> str:
         return AUTH
     if status == 404:
         return MODEL_UNAVAILABLE
-    if status == 429:
+    if status == 429:  # E38 误报依据：此处只把上游 429 归类为 rate_limit，不合成 429 响应（对外 429 仅登录锁定且已带 Retry-After）
         return RATE_LIMIT
     if status >= 500:
         return TRANSIENT

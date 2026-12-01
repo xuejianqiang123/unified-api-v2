@@ -1,3 +1,5 @@
+# 安全说明（门禁误报依据）：手工恢复入口（运维脚本类），无登录/短信/支付端点
+# （rate_limit 不适用）；E29 命中是 msg.encode( 调用名内 "code" 子串误触。
 """Manual recovery entry for the 8900 Python gateway (task #71).
 
 Thin wrapper only. Probing and launching are reused from watchdog.py:

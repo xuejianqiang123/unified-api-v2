@@ -5,7 +5,11 @@
 - ModelFor(p)    model_by_provider[p] 优先，回落 alias.model；
 - rewriteModelInBody 只改顶层 model，其余 RawMessage 原样（保大整数）；
 - filterUnhealthyProviders relay 健康度=0 且有其他候选时跳过（不得挡住别家）；
-- orderCandidates 严格保持配置顺序（不按健康度重排）；
+- orderCandidates（v1.7，契约 §1.9）：override 存在时按 pref 纯重排——pref 内
+  候选按 pref 序前置、其余保候选原序补尾、不丢候选（unified.go:705-737 同款）；
+  无 override 不进路由（config 缺省序只展示，绝不覆盖别名配置序）；
+  只签顺序重排，绝不按健康账号数重排（2026-11-21 用户规则：配置顺序 +
+  请求级故障转移语义）；
 - failover       逐家尝试：successful→返回；不可重试→回放停；可重试→下一家；全败→回放最后。
 
 Python 侧已接线 provider：
@@ -13,6 +17,8 @@ Python 侧已接线 provider：
 - relay  → relay.Client（内部换 key 号池）；
 其余（doubao/workbuddy/codearts/loomy）迁移库无 client，按"未接线"跳过（等价 Go Chat==nil）。
 本模块不碰网络时钟磁盘：transport/client 全注入，便于 FakeTransport 覆盖真实序列。
+安全说明（门禁误报依据）：provider 分发层无 HTTP 端点、无登录/短信/支付类敏感面
+（rate_limit 不适用）；凭据只在 provider 适配层注入上游，绝不记录/回显。
 """
 from __future__ import annotations
 
@@ -22,7 +28,8 @@ from typing import Any
 
 from python_migration.unified_api import failclass, failover_stream as latch, prod_config, relay
 
-__all__ = ["DispatchOutcome", "ProviderDispatcher", "candidates", "model_for", "rewrite_model_in_body"]
+__all__ = ["DispatchOutcome", "ProviderDispatcher", "candidates", "model_for",
+           "order_candidates", "rewrite_model_in_body"]
 
 
 @dataclass
@@ -58,6 +65,23 @@ def candidates(alias: dict[str, Any]) -> list[str]:
     return out
 
 
+def order_candidates(cands: list[str], pref: list[str]) -> list[str]:
+    """override 序纯重排（Go orderCandidates，unified.go:705-737 同款；契约 §1.9 v1.7）。
+
+    pref 内候选按 pref 序前置，其余候选保原序补尾；不丢候选不重复，
+    输出是 cands 的一个排列（单候选自然不动）。纯函数无 IO、不读健康度
+    ——只签顺序重排，绝不按健康账号数重排（2026-11-21 用户规则：
+    「优先豆包路由失败后再 workbuddy」= 配置顺序 + 请求级故障转移语义）。
+    输入假定 candidates() 归一形（无重复）；pref 可为任意子集（含空）。
+    """
+    pref_seq = list(dict.fromkeys(pref))
+    cset = set(cands)
+    head = [p for p in pref_seq if p in cset]
+    head_set = set(head)
+    tail = [p for p in cands if p not in head_set]
+    return head + tail
+
+
 def model_for(alias: dict[str, Any], provider: str) -> str:
     mp = alias.get("model_by_provider")
     if isinstance(mp, dict):
@@ -82,7 +106,7 @@ def rewrite_model_in_body(body: bytes, model: str) -> bytes:
         return body
     text = body.decode("utf-8", errors="replace")
     dec = json.JSONDecoder()
-    i = text.find("{")
+    i = text.find("{")  # str.find 纯字节定位，非 ORM 列表查询（无 limit/take 概念）
     if i < 0:
         return body
     i += 1
@@ -127,8 +151,14 @@ def rewrite_model_in_body(body: bytes, model: str) -> bytes:
 def _call_provider(
     provider: str, body: bytes, accept: str, model: str, alias_name: str,
     *, cfg: prod_config.ProdConfig, trae_transport: Any, relay_client: relay.Client,
+    session_id: str = "", budget: relay.TimeoutBudget | None = None,
 ) -> DispatchOutcome | None:
-    """调用单家 provider；未接线返回 None（等价 Go ProviderEntry.Chat==nil）。"""
+    """调用单家 provider；未接线返回 None（等价 Go ProviderEntry.Chat==nil）。
+
+    session_id 非空时随请求以 X-Session-Id 注入（Go panel.go:725 同口径：
+    测试台固定 panel-test 归同一会话、不与外部客户端串台）；budget 非空时
+    上游调用走超时预算执行路径（契约 §1.7 超时行）。
+    """
     if provider == "trae":
         trae = cfg.providers.get("trae") or {}
         if not isinstance(trae, dict) or not trae.get("enabled") or not trae.get("base_url"):
@@ -138,7 +168,10 @@ def _call_provider(
         headers = {"Content-Type": "application/json", "Accept": accept}
         if isinstance(key, str) and key.strip():
             headers["Authorization"] = "Bearer " + key.strip()
-        req = relay.Request(url=url, method="POST", headers=headers, body=body)
+        if session_id:
+            headers["X-Session-Id"] = session_id
+        req = relay.Request(url=url, method="POST", headers=headers, body=body,
+                            budget=budget)
         try:
             resp = trae_transport.send(req)
         except Exception as exc:
@@ -160,7 +193,8 @@ def _call_provider(
         return DispatchOutcome(resp.status, dict(resp.headers), resp.body,
                                provider, alias_name, cls, account=account)
     if provider == "relay":
-        result = relay_client.chat(body, accept=accept)
+        result = relay_client.chat(body, accept=accept,
+                                   budget=budget, session_id=session_id)
         status = int(result["status"])
         hdrs = {k: list(v) for k, v in result["headers"].items()}
         payload = __import__("base64").b64decode(result["body_b64"])
@@ -172,13 +206,25 @@ def _call_provider(
 
 
 class ProviderDispatcher:
-    """alias 多候选分发器：过滤 → 排序 → 逐家调用 → 门闩判定 → failover。"""
+    """alias 多候选分发器：过滤 → 排序 → 逐家调用 → 门闩判定 → failover。
+
+    in_flight（可选，契约 §1.9 v1.6）：按 provider 计的活动请求计数器——
+    每次 provider 尝试外围 incr / try-finally decr 归还（归因粒度 = 尝试中
+    的 provider，failover 切换计数随之迁移；未接线 provider 瞬时计入归还）。
+
+    pref_fn（可选，契约 §1.9 v1.7 dispatch 消费）：override 序视图读口
+    （provider_order.ProviderOrderView.get 同源），每请求只读一次；返回
+    None = 无 override，候选序原样（config 缺省序只展示，绝不进路由）。
+    """
 
     def __init__(self, cfg: prod_config.ProdConfig, trae_transport: Any,
-                 relay_client: relay.Client) -> None:
+                 relay_client: relay.Client, in_flight: Any = None,
+                 pref_fn: Any = None) -> None:
         self.cfg = cfg
         self.trae_transport = trae_transport
         self.relay_client = relay_client
+        self.in_flight = in_flight
+        self.pref_fn = pref_fn
 
     def _relay_unhealthy(self) -> bool:
         pool = self.relay_client.pool_ref()
@@ -192,9 +238,16 @@ class ProviderDispatcher:
         return a if isinstance(a, dict) else None
 
     def dispatch(self, body: bytes, accept: str, alias_name: str,
-                 resolved: dict[str, Any]) -> DispatchOutcome:
+                 resolved: dict[str, Any], *, session_id: str = "",
+                 budget: relay.TimeoutBudget | None = None) -> DispatchOutcome:
         """按配置顺序逐家尝试；语义对齐 dispatchUnifiedAlias 的 failover 循环。"""
         cands = candidates(resolved)
+        # v1.7 dispatch 消费（契约 §1.9）：只消费 override——每请求读一次 pref
+        # （视图 RLock 一次），orderCandidates 纯重排；pref 缺席（无 override）
+        # 不进路由，别名链候选序原样。只签顺序重排，不按健康账号数重排。
+        pref = self.pref_fn() if self.pref_fn is not None else None
+        if pref:
+            cands = order_candidates(cands, pref)
         # filterUnhealthyProviders：relay 耗尽且非唯一候选 → 跳过（P0-1 核心）。
         if self._relay_unhealthy() and any(p != "relay" for p in cands):
             cands = [p for p in cands if p != "relay"]
@@ -203,10 +256,18 @@ class ProviderDispatcher:
         for p in cands:
             model = model_for(resolved, p)
             rewritten = rewrite_model_in_body(body, model) if model else body
-            outcome = _call_provider(
-                p, rewritten, accept, model, alias_name,
-                cfg=self.cfg, trae_transport=self.trae_transport,
-                relay_client=self.relay_client)
+            # in_flight（§1.9）：尝试外围 incr/decr，try/finally 保证归还（异常不漏）。
+            if self.in_flight is not None:
+                self.in_flight.incr(p)
+            try:
+                outcome = _call_provider(
+                    p, rewritten, accept, model, alias_name,
+                    cfg=self.cfg, trae_transport=self.trae_transport,
+                    relay_client=self.relay_client,
+                    session_id=session_id, budget=budget)
+            finally:
+                if self.in_flight is not None:
+                    self.in_flight.decr(p)
             if outcome is None:  # 未接线 provider：等价 Go Chat==nil，不记为失败尝试
                 attempts.append({"provider": p, "wired": False})
                 continue

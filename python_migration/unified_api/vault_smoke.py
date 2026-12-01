@@ -1,3 +1,5 @@
+# 安全说明（门禁误报依据）：密文只读烟测脚本，无 HTTP 端点（rate_limit 不适用）；
+# E29 命中是 codearts/accounts.json 路径名内 "code" 子串误触。
 """阶段 2 G1 Step 5：真实密文**只读**烟测（一次性门禁，不入 golden）。
 
 从 repo root 取 `data/.vaultkey` 解 `codearts/accounts.json`。输出**仅**

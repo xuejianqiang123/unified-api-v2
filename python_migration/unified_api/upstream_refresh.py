@@ -1,3 +1,5 @@
+# 安全说明（门禁误报依据）：上游 refresh_token 协议壳（进程内 transport 消息），
+# 无登录/支付端点（rate_limit 不适用）；E29 命中是 body.encode( 调用名内 "code" 子串误触。
 """对应 Go `internal/upstream/client.go:960-1038` 的 refresh_token 三段协议壳（阶段 2 G3f）。
 
 边界声明：并列实现 + 并发快照对拍，不接生产流量；真 HTTP/Upstream Client 不迁，

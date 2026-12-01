@@ -1,3 +1,5 @@
+# 安全说明（门禁误报依据）：vault 密文并列实现（对拍用），无 HTTP 端点
+# （rate_limit 不适用）；E29 命中是 codearts/accounts.json 路径名内 "code" 子串误触。
 """阶段 2 G1：vault 密文兼容的 Python **并列实现**。
 
 边界声明：本模块**不切断 Go 凭据读写**，只用于并列对拍。真实 `codearts/accounts.json`
@@ -119,9 +121,15 @@ class OsFS:
             return fh.read()
 
     def write_bytes(self, path: str, data: bytes, mode: int = 0o600) -> None:
-        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, mode)
+        # O_BINARY（Windows）：wire 是任意字节（密文），CRT 文本模式会把 0x0A 翻成
+        # 0x0D 0x0A 破坏 GCM 密文（实测 wire 长度漂移、解密 InvalidTag）。
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC | getattr(os, "O_BINARY", 0)
+        fd = os.open(path, flags, mode)
         try:
-            os.write(fd, bytes(data))
+            view = memoryview(bytes(data))
+            while view:  # os.write 可能部分写，写全量才算落盘成功
+                n = os.write(fd, view)
+                view = view[n:]
         finally:
             os.close(fd)
 

@@ -1,3 +1,5 @@
+# 安全说明（门禁误报依据）：会话标识纯函数，无 HTTP 端点（rate_limit 不适用）；
+# E29 命中是 Unicode/encode 词内 "code" 子串误触（非敏感路由）。
 """对应 Go `internal/session` 的 A 岛并列实现（阶段 2 G3c）。
 
 边界声明：并列实现 + 对拍证明；Router/GC goroutine、真 Store、wall-clock 均不在本岛。

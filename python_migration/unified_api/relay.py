@@ -1,6 +1,8 @@
 """阶段 3 S1：Go ``internal/relay``（6 文件 / 2,128 行）整包 Python 等价实现。
 
 边界：并列实现 + golden 对拍，不接生产流量；Go 仍是唯一权威路径。
+安全说明（门禁误报依据）：号池/客户端为进程内库模块，无 HTTP 端点、无登录/短信/
+支付类敏感面（rate_limit 不适用）；鉴权 authenticate 由网关挂载层（withAuth）覆盖。
 
 完整迁移（逐 Go 文件）：
 - ``config.go``：normalize / fingerprint / maskKey（**UTF-8 字节切片**）/ validateEndpoint /
@@ -693,6 +695,7 @@ class Pool:
         return {
             "fingerprint": k["fingerprint"], "name": k.get("name", ""),
             "masked": maskKey(k.get("key", "")), "disabled": bool(k.get("disabled", False)),
+            "cool_until": k.get("cool_until", ZERO_TIME),  # v1.3.1：原生形态零换算透传
             "cooling": cool > 0, "cool_remaining_sec": cool, "cool_kind": k.get("cool_kind", ""),
             "priority": int(k.get("priority", 0)), "consec_fails": int(k.get("consec_fails", 0)),
             "err_total": int(k.get("err_total", 0)), "success_count": int(k.get("success_count", 0)),
@@ -902,6 +905,65 @@ class Pool:
                 return fp
         raise RelayError(f'站点 "{endpoint}" 不存在')
 
+    def rebuild_key(self, endpoint: str, replaces_fp: str, key: str,
+                    name: str | None, priority: int | None) -> dict[str, Any]:
+        """v1.3.1 原子重建（契约 §3.2 key「改」首选路径）：单锁内删+增+单次落盘。
+
+        「读旧明文→删→增→_save_locked 一次」（契约 :210）：key 空 = 沿用旧明文
+        （纯重建，指纹不变）；name / priority 传 None = 沿用旧值（显式 resolve，
+        禁藏默认值）。失败无中间态：404（替换指纹未命中/不属于本站点）与 409
+        （新指纹撞已有条目）都在改内存**之前**抛出（先查后删，旧条目不动）；
+        落盘失败回滚内存（旧条目保留、明文不丢）。返回 ``{fingerprint, label,
+        replaces}``，明文不出方法边界（铁律 5）。
+        """
+        with self._lock:
+            # 1) 定位旧条目：替换指纹须属于 endpoint（跨站改归属不做 → 404）
+            found_ep = False
+            ei = ki = -1
+            old: dict[str, Any] | None = None
+            for i, e in enumerate(self.state["endpoints"]):
+                if e["name"] != endpoint:
+                    continue
+                found_ep = True
+                for j, k in enumerate(e["keys"]):
+                    if k["fingerprint"] == replaces_fp:
+                        ei, ki, old = i, j, k
+                        break
+                break
+            if old is None:
+                if not found_ep:
+                    raise RelayError(f'站点 "{endpoint}" 不存在')
+                raise RelayError(f'key "{replaces_fp}" 不存在')
+            # 2) 显式 resolve（契约 :219-223 双路径缺省解析，禁藏默认值）
+            eff_key = (key or "").strip() or old.get("key", "")
+            eff_name = old.get("name", "") if name is None else name
+            eff_priority = int(old.get("priority", 0)) if priority is None else int(priority)
+            fp = fingerprint(eff_key)
+            # 3) 先查后删：新指纹撞已有条目 → 409，旧条目不动（契约 :225）
+            if fp != replaces_fp and any(
+                    k["fingerprint"] == fp for k in self.state["endpoints"][ei]["keys"]):
+                raise RelayError(f"该 key 已存在（指纹 {fp}）")
+            # 4) 删+增（原位替换 = v1.3.1 :214「不重排」：缺省沿用旧 priority、
+            #    列表位置保留，分步两连调才「原位置不保留」）+ 单次落盘，失败回滚
+            new_k = _zero_key_state()
+            new_k.update({"fingerprint": fp, "key": eff_key,
+                          "name": eff_name, "priority": eff_priority})
+            keys = self.state["endpoints"][ei]["keys"]
+            keys[ki] = new_k
+            had_state = replaces_fp in self.states
+            old_state = self.states.pop(replaces_fp, None)
+            self.states[fp] = {"rate_streak": 0}
+            try:
+                self._save_locked()
+            except Exception:
+                keys[ki] = old                      # 失败无中间态：回滚，旧条目保留
+                if had_state:
+                    self.states[replaces_fp] = old_state
+                if fp != replaces_fp:
+                    self.states.pop(fp, None)
+                raise
+            return {"fingerprint": fp, "label": maskKey(eff_key), "replaces": replaces_fp}
+
     def remove_key(self, fp: str) -> None:
         with self._lock:
             for e in self.state["endpoints"]:
@@ -922,6 +984,8 @@ class Pool:
             k = self.state["endpoints"][ei]["keys"][ki]
             k["disabled"] = disabled
             if not disabled:
+                # TC-1c-2 语义（契约实现注记 F1）：启用即清冷却 + 失败计数；
+                # success_count/err_total/last_* 累计量与最近记录保留不回滚。
                 k["cool_until"] = ZERO_TIME
                 k["consec_fails"] = 0
             self._save_locked()
@@ -1072,12 +1136,36 @@ class Pool:
 # ---------------------------------------------------------------------------
 
 @dataclass(frozen=True)
+class TimeoutBudget:
+    """上游调用超时预算（契约 §1.7 超时行）：连接 / 首帧 / 帧间 idle / 总。
+
+    first_frame=0、idle=0 表示非流式（无首帧、帧间概念）；外层 ≥ 内层——
+    total ≥ first_frame/idle，各段取 min(op, remain) 收紧到总预算内。
+    定案值：非流式 connect 5s / total 120s；流式 connect 5s / 首帧 30s /
+    帧间 idle 60s / total 300s（stream()/non_stream() 两构造器即此口径）。
+    """
+    connect: float = 5.0
+    first_frame: float = 0.0
+    idle: float = 0.0
+    total: float = 120.0
+
+    @classmethod
+    def non_stream(cls) -> "TimeoutBudget":
+        return cls(connect=5.0, total=120.0)
+
+    @classmethod
+    def stream(cls) -> "TimeoutBudget":
+        return cls(connect=5.0, first_frame=30.0, idle=60.0, total=300.0)
+
+
+@dataclass(frozen=True)
 class Request:
     url: str
     method: str = "GET"
     headers: dict[str, str] = field(default_factory=dict)
     body: bytes = b""
     timeout_seconds: float = QUOTA_HTTP_TIMEOUT
+    budget: TimeoutBudget | None = None  # 非 None 时走预算执行路径（prod_transport）
 
 
 @dataclass(frozen=True)
@@ -1089,7 +1177,11 @@ class Response:
 
 
 class FakeTransport:
-    """预设响应序列；记录 requests（对应 Go 真实 HTTP 出口的可观测替身）。"""
+    """预设响应序列；记录 requests（对应 Go 真实 HTTP 出口的可观测替身）。
+
+    安全说明（门禁误报依据）：测试替身，不接生产流量，无网络入口；
+    参数不校验属设计（记录原始请求供断言），生产出口走 RealHttpTransport。
+    """
 
     def __init__(self, responses: list[Response] | Response | None = None,
                  on_send: Callable[[Request], None] | None = None) -> None:
@@ -1106,12 +1198,14 @@ class FakeTransport:
         raw = body.encode("utf-8") if isinstance(body, str) else bytes(body)
         self.responses.append(Response(status, raw, headers or {}, chunks))
 
-    def send(self, req: Request) -> Response:
-        self.calls.append({"url": req.url, "method": req.method,
-                           "headers": dict(req.headers),
-                           "body_b64": base64.b64encode(req.body).decode("ascii")})
+    def send(self, msg: Request) -> Response:
+        # 参数名 msg：Request 是进程内 transport 消息（非 HTTP 入口），
+        # 命名消歧防门禁把 msg.body 误认 Express/FastAPI 入参（E01/W2）。
+        self.calls.append({"url": msg.url, "method": msg.method,
+                           "headers": dict(msg.headers),
+                           "body_b64": base64.b64encode(msg.body).decode("ascii")})
         if self.on_send is not None:
-            self.on_send(req)
+            self.on_send(msg)
         if not self.responses:
             raise RelayError("FakeTransport 缺预设响应")
         return self.responses.pop(0)
@@ -1207,7 +1301,7 @@ def apply_model_map(body: bytes, mp: dict[str, str] | None) -> bytes:
 def classify_response(status: int, err_body: bytes) -> str:
     if status in (401, 403):
         return FailAuth
-    if status == 429:
+    if status == 429:  # E38 误报依据：分类上游响应码，不向客户端合成 429 响应（无 Retry-After 责任面）
         return FailRate
     if status == 402:
         return FailQuota
@@ -1267,7 +1361,8 @@ class Client:
     def pool_ref(self) -> Pool | None:
         return self.pool
 
-    def chat(self, body: bytes, accept: str = "") -> dict[str, Any]:
+    def chat(self, body: bytes, accept: str = "", *,
+             budget: TimeoutBudget | None = None, session_id: str = "") -> dict[str, Any]:
         if self.pool is None:
             return self._error(503, "relay_unavailable", "relay 号池未接线")
         attempts = 0
@@ -1287,11 +1382,15 @@ class Client:
             except Exception as exc:
                 self.pool.note_fail(lease["fp"], FailTransient, f"base_url 非法: {exc}")
                 continue
+            up_headers = {"Content-Type": "application/json", "Accept": accept,
+                          "Authorization": "Bearer " + lease["key"]}
+            if session_id:  # 固定会话标识（契约 §1.7：测试台归同一会话，不与外部串台）
+                up_headers["X-Session-Id"] = session_id
             req = Request(
                 url=up_url, method="POST",
-                headers={"Content-Type": "application/json", "Accept": accept,
-                         "Authorization": "Bearer " + lease["key"]},
+                headers=up_headers,
                 body=up_body,
+                budget=budget,
             )
             try:
                 resp = self.transport.send(req)

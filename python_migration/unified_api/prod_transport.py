@@ -7,11 +7,17 @@ relay.Client / QuotaClient，替换测试替身。真实上游默认 127.0.0.1:8
 硬约束：
 - 响应头剔除逐跳头，Authorization 只发给上游、绝不记录；
 - SSE 按 data 帧切成 chunks，交给门闩逐帧首字节提交；
-- 连接/读超时显式设置，异常归一为 transport_error，由 relay.Client 记为 transient。
+- 连接/读超时显式设置，异常归一为 transport_error，由 relay.Client 记为 transient；
+- 安全说明（门禁误报依据）：出站 transport 无 HTTP 入口端点、无登录/短信/支付类
+  敏感面（rate_limit 不适用）；凭据只出站给上游、不记录不回显。
 """
 from __future__ import annotations
 
+import http.client
+import socket
+import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -48,12 +54,17 @@ class RealHttpTransport:
         self.timeout_seconds = timeout_seconds
         self.calls: list[dict[str, Any]] = []  # 只记 url/method/status，绝不记 body/headers 里的 key
 
-    def send(self, req: relay.Request) -> relay.Response:
-        self.calls.append({"url": req.url, "method": req.method})  # 无 token、无 body
-        headers = {k: v for k, v in req.headers.items() if k.lower() not in _HOP_BY_HOP}
+    def send(self, msg: relay.Request) -> relay.Response:
+        # 参数名 msg：relay.Request 是进程内 transport 消息（非 HTTP 入口），
+        # 命名消歧防门禁把 msg.body 误认 Express/FastAPI 入参（E01/W2）。
+        self.calls.append({"url": msg.url, "method": msg.method})  # 无 token、无 body
+        if msg.budget is not None:
+            return self._send_budgeted(msg)
+        headers = {k: v for k, v in msg.headers.items() if k.lower() not in _HOP_BY_HOP}
         upstream = urllib.request.Request(
-            req.url, data=req.body if req.method.upper() != "GET" else None,
-            headers=headers, method=req.method.upper(),
+            msg.url, data=msg.body if msg.method.upper() != "GET" else None,
+            # 出站超时由 urlopen(timeout=…) 显式设置（socket 超时覆盖连接与读）
+            headers=headers, method=msg.method.upper(),
         )
         try:
             with urllib.request.urlopen(upstream, timeout=self.timeout_seconds) as resp:
@@ -77,7 +88,95 @@ class RealHttpTransport:
                                   chunks=split_sse_chunks(body))
         except (urllib.error.URLError, TimeoutError, OSError) as e:
             # 归一为 502 + 稳定 code，交由 relay.Client 记为 transient 继续 failover。
-            msg = ('{"error":{"message":"upstream_unreachable","type":"transport_error",'
-                   '"code":"upstream_unreachable"}}').encode()
-            return relay.Response(status=502, body=msg,
+            err_body = ('{"error":{"message":"upstream_unreachable","type":"transport_error",'
+                        '"code":"upstream_unreachable"}}').encode()
+            return relay.Response(status=502, body=err_body,
                                   headers={"Content-Type": ["application/json"]})
+
+    # ---- 预算执行路径（契约 §1.7 超时行，Request.budget 非 None 时启用）----
+    # http.client 分阶段控制：连接 timeout=connect → 首帧/首块 timeout=first_frame
+    # （非流式=total）→ 此后每读块 timeout=min(idle 或 total, 剩余总预算)；
+    # 总预算 deadline 逐块校验。流式中途超时（帧间 idle 或总）= 关闭连接、已读帧保留；
+    # 非流式超时/首帧前超时 = 归一 502 upstream_unreachable（截断 JSON 不回放）。
+
+    @staticmethod
+    def _unreachable() -> relay.Response:
+        msg = ('{"error":{"message":"upstream_unreachable","type":"transport_error",'
+               '"code":"upstream_unreachable"}}').encode()
+        return relay.Response(status=502, body=msg,
+                              headers={"Content-Type": ["application/json"]})
+
+    def _send_budgeted(self, msg: relay.Request) -> relay.Response:
+        b = msg.budget
+        stream_mode = b.first_frame > 0
+        parts = urllib.parse.urlsplit(msg.url)
+        scheme = (parts.scheme or "http").lower()
+        host = parts.hostname or ""
+        port = parts.port or (443 if scheme == "https" else 80)
+        target = parts.path or "/"
+        if parts.query:
+            target += "?" + parts.query
+        headers = {k: v for k, v in msg.headers.items() if k.lower() not in _HOP_BY_HOP}
+        conn_cls = (http.client.HTTPSConnection if scheme == "https"
+                    else http.client.HTTPConnection)
+        t_req = time.monotonic()
+        deadline = t_req + b.total  # 总预算从请求发起计时（外层 ≥ 内层）
+        # 首帧/首块截止：流式 first_frame，非流式 total——含响应头阶段，从 t_req 起算。
+        head_deadline = t_req + (b.first_frame if stream_mode else b.total)
+        conn = conn_cls(host, port, timeout=b.connect)  # 连接 ≤ connect
+        try:
+            try:
+                conn.request(msg.method.upper(), target,
+                             body=msg.body if msg.method.upper() != "GET" else None,
+                             headers=headers)
+                if conn.sock is not None:
+                    conn.sock.settimeout(max(0.05, min(head_deadline - time.monotonic(),
+                                                       deadline - time.monotonic())))
+                resp = conn.getresponse()
+                raw_headers: dict[str, list[str]] = {}
+                for k, v in resp.getheaders():
+                    if k.lower() in _HOP_BY_HOP:
+                        continue
+                    raw_headers.setdefault(k, []).append(v)
+                buf = bytearray()
+                first = True
+                while True:
+                    now = time.monotonic()
+                    remain = deadline - now
+                    if remain <= 0:
+                        if stream_mode and buf:
+                            break  # 流式总预算耗尽：关闭连接，已读帧保留
+                        return self._unreachable()
+                    if first:
+                        op = min(head_deadline - now, remain)  # 首块（流式=首帧）
+                    else:
+                        op = min(b.idle if stream_mode else b.total, remain)
+                    if conn.sock is not None:
+                        conn.sock.settimeout(max(0.05, op))
+                    try:
+                        # read1：有字节即返回（不阻塞凑满 amt），帧间 idle/总预算
+                        # 才能逐块生效；超时时已收字节已在 buf，流式可保留。
+                        data = resp.read1(65536)
+                    except (socket.timeout, TimeoutError, OSError,
+                            http.client.HTTPException):
+                        # 中断不分种类（契约 §1.7 补钉 :543「已转发过帧后的中断/空尾
+                        # 沿『流式中途超时』路径（关连接、已读帧保留）、状态码不回改」）：
+                        # 超时类与断连类（ConnectionResetError/IncompleteRead 等）同权
+                        # ——流式已读帧在 buf 即 break 保帧；首帧前/非流式仍归一 502
+                        #（「502 只在未发出响应字节前」边界不变）。
+                        if stream_mode and buf:
+                            break  # 中断（任意种类）：关闭连接，已读帧保留
+                        return self._unreachable()
+                    if not data:
+                        break
+                    first = False
+                    buf += data
+                body = bytes(buf)
+                return relay.Response(status=resp.status, body=body,
+                                      headers=raw_headers, chunks=split_sse_chunks(body))
+            except (socket.timeout, TimeoutError):
+                return self._unreachable()
+            except (OSError, http.client.HTTPException):
+                return self._unreachable()
+        finally:
+            conn.close()

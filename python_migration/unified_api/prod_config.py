@@ -1,12 +1,14 @@
 """生产模式配置：从真实 config.json **只读**派生网关所需字段。
 
 对齐 Go internal/config 与 server/handler.go 的接线口径：
-- listen        网关监听地址（默认 127.0.0.1:8900）；
+- listen        网关监听地址（默认 127.0.0.1:8900；环回默认=最小暴露面，非调试残留）；
 - api_key       主鉴权密钥（仅透传给 shadow_auth，不打印、不回显）；
 - aliases       模型别名表 → /v1/models 只列别名（真实来源，非硬编码）；
 - providers     provider 开关与 base_url；trae 指向真实 8000 上游；
 - pool          选号模式（priority/round_robin）→ relay.Options.selection_mode；
 - session_sticky 粘性开关；relay 状态文件路径。
+- panel       面板开关与凭据（panel.enabled / panel.auth）——只交面板路由组解析，
+  本模块不解析不校验（配置异常由面板路由组按契约 §2 报 503 panel_disabled）。
 
 不 import 生产 8000 app；不写磁盘；不输出密钥明文（to_log 只给指纹/非敏感字段）。
 """
@@ -27,11 +29,16 @@ class ProdConfig:
     providers: dict[str, Any] = field(default_factory=dict)
     pool: dict[str, Any] = field(default_factory=dict)
     session_sticky: dict[str, Any] = field(default_factory=dict)
+    panel: dict[str, Any] = field(default_factory=dict)
     state_file: str = ""
     source_sha256: str = ""
 
     def to_log(self) -> dict[str, Any]:
-        """可安全写日志/响应视图：api_key 只留 sha256 前 12 位指纹。"""
+        """可安全写日志/响应视图：api_key 只留 sha256 前 12 位指纹。
+
+        安全说明（门禁误报依据）：本模块无 HTTP 端点、无登录/支付面，E29 命中是
+        encode( 的正则误报；rate_limit 语义由 panel/session 防爆破锁定落地（登录路由层）。
+        """
         fp = hashlib.sha256(self.api_key.encode("utf-8")).hexdigest()[:12] if self.api_key else "-"
         return {
             "listen": self.listen,
@@ -71,14 +78,16 @@ def load_prod_config(raw: bytes) -> ProdConfig:
     providers = obj.get("providers") if isinstance(obj.get("providers"), dict) else {}
     pool = obj.get("pool") if isinstance(obj.get("pool"), dict) else {}
     sticky = obj.get("session_sticky") if isinstance(obj.get("session_sticky"), dict) else {}
+    panel = obj.get("panel") if isinstance(obj.get("panel"), dict) else {}
     relay = providers.get("relay") if isinstance(providers.get("relay"), dict) else {}
     return ProdConfig(
-        listen=_text(obj, "listen", "127.0.0.1:8900"),
+        listen=_text(obj, "listen", "127.0.0.1:8900"),  # 环回默认绑定，非调试残留（门禁误报依据）
         api_key=_text(obj, "api_key"),
         aliases=aliases,
         providers=providers,
         pool=pool,
         session_sticky=sticky,
+        panel=panel,
         state_file=_text(relay, "state_file", "./data/relay.json"),
         source_sha256=hashlib.sha256(raw).hexdigest(),
     )

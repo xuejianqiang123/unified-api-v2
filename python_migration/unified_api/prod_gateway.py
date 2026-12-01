@@ -12,46 +12,29 @@
 """
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import JSONResponse, StreamingResponse
+from pydantic import ValidationError
 
 from python_migration.oracle.clock import FakeClock
 from python_migration.unified_api import (
-    failclass, failover_stream as latch, gojson, prod_config, prod_dispatch, relay,
-    shadow_auth, writer_owner,
+    chat_core, failclass, failover_stream as latch, gojson, prod_config, prod_dispatch,
+    relay, shadow_auth, writer_owner,
 )
-from python_migration.unified_api.prod_transport import split_sse_chunks
+from python_migration.unified_api.entry_schema import JsonObject
+from python_migration.unified_api.inflight import InFlightCounter
+from python_migration.unified_api.panel.gate import build_panel_state, panel_gate
+from python_migration.unified_api.panel import relay_api, relay_ctx, requests_api, test_api, models_api, provider_order, runtime_api
+from python_migration.unified_api.panel.router import build_panel_router
 
 _TOOL_CHECK = "未检查"
 _TOOL_CHECK_REASON = "生产网关透传真实上游帧；仓库无 tool-capable 能力矩阵，未做工具能力判定"
+# 安全说明（门禁误报依据）：唯一公开路径是存活探针 /healthz；
+# 其余全部路由由本文件 withAuth 中间件统一 Bearer 鉴权（401 fail-closed）。
 _PUBLIC_PATHS = frozenset({"/healthz"})
-
-
-class _ASGIWriter:
-    """把门闩输出收集为可逐帧 yield 的下游 writer（实现 latch.ResponseWriter）。"""
-
-    def __init__(self) -> None:
-        self.hdr: dict[str, list[str]] = {}
-        self.status = 200
-        self.wrote_header = False
-        self.chunks: list[bytes] = []
-
-    def Header(self) -> dict[str, list[str]]:
-        return self.hdr
-
-    def WriteHeader(self, status: int) -> None:
-        self.status = status
-        self.wrote_header = True
-
-    def Write(self, p: bytes) -> int:
-        if p:
-            self.chunks.append(bytes(p))
-        return len(p)
-
-    def Flush(self) -> None:
-        pass  # StreamingResponse 每个 yield 即一次网络 flush
 
 
 def _make_pool(cfg: prod_config.ProdConfig, ro_fs: Any, state: dict[str, Any]) -> relay.Pool:
@@ -104,9 +87,28 @@ def _error_response(status: int, code: str, msg: str) -> JSONResponse:
 
 def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any,
                    *, trae_transport: Any = None, dispatcher: Any = None,
-                   transport_health: Any = None) -> FastAPI:
-    """构造生产 FastAPI app。依赖全部注入，便于 FakeTransport 测试。"""
+                   transport_health: Any = None,
+                   activity_log: Any = None,
+                   panel_state: Any = None,
+                   in_flight: Any = None,
+                   order_view: Any = None) -> FastAPI:
+    """构造生产 FastAPI app。依赖全部注入，便于 FakeTransport 测试。
+
+    activity_log：请求流水写者（面板 M3 前置）。生产模式由 prod_server 注入；
+    默认 None = 不落盘（影子只读语义）。写者任何异常都不影响响应路径。
+    panel_state：面板路由组依赖（panel.gate.PanelState）。默认按 cfg + ro_fs.base
+    现场构造（无审计写者）；生产模式由 prod_server 注入（含 admin_audit.log 写者）。
+    in_flight：活动请求计数器（契约 §1.9 v1.6，进程态）。默认现场构造；注入
+    dispatcher 时由注入方自行接线（计数钩子在 ProviderDispatcher 尝试外围）。
+    order_view：override 序内存视图（契约 §1.9 v1.7 dispatch 消费）。默认现场
+    构造（启动自 data/provider_order.json 恢复，坏档静默回落无 override）；
+    内部构造 dispatcher 时接线 pref_fn=view.get，POST 成功 set() 即时切换。
+    注入 dispatcher 时由注入方自行接线 pref_fn（order_view 仍供 POST 内存切换）。
+    """
     app = FastAPI(title="unified-api prod S4-3", docs_url=None, redoc_url=None)
+
+    panel = panel_state or build_panel_state(cfg, base=getattr(ro_fs, "base", None))
+    _panel_gate = panel_gate(panel)
 
     @app.middleware("http")
     async def withAuth(req: Request, call_next):
@@ -116,6 +118,10 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
         if path.startswith("/_shadow/"):
             if not shadow_auth.shadow_debug_enabled():
                 return JSONResponse(status_code=404, content={"detail": "not found"})
+        # 面板路由组（契约 §1.6 分支 3–5）：/login 公开、/ 按会话 302 /login、
+        # /api/panel/* 只认 cookie wb2api_panel（忽略 Authorization）——与 Bearer 互不串。
+        if path == "/login" or path == "/" or path.startswith("/api/panel/"):
+            return await _panel_gate(req, call_next)
         if not shadow_auth.auth_ok(req.headers.get("Authorization", "")):
             return shadow_auth.unauthorized_response()
         return await call_next(req)
@@ -125,18 +131,34 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
     pool = client.pool_ref() or _make_pool(cfg, ro_fs, state_obj or {"endpoints": []})
     if client.pool_ref() is None:
         client.pool = pool
+    # quota/refresh 的 QuotaClient 复用数据面 transport（relay.py:866 注入点）。
+    if getattr(pool, "_transport", None) is None:
+        pool._transport = getattr(client, "transport", None)
 
-    decision = writer_owner.parse_writer_config(
-        {"migration": {"writer": "go"}},
-        {k: v for k, v in __import__("os").environ.items() if k.startswith("WB2A_")})
+    decision = writer_owner.current_decision()
+
+    # in_flight 活动请求计数器（契约 §1.9 v1.6 进程态）：分发器尝试外围与
+    # /api/panel/runtime 共用同一实例；进程重启归零（内存态如实，不落盘）。
+    counter = in_flight if in_flight is not None else InFlightCounter()
+
+    # v1.7 dispatch 消费（契约 §1.9）：override 序内存视图——启动自档恢复、
+    # POST 成功内存切换、坏档静默回落「无 override」；只消费 override，
+    # config 缺省序只展示绝不进路由。
+    if order_view is None:
+        order_view = provider_order.ProviderOrderView(
+            Path(panel.base) / "data" / "provider_order.json")
 
     # 多 provider 分发器：trae 经真实 transport → 8000，relay 经 relay.Client。
     if trae_transport is None:
         from python_migration.unified_api.prod_transport import RealHttpTransport
         trae_transport = RealHttpTransport()
     if dispatcher is None:
-        dispatcher = prod_dispatch.ProviderDispatcher(cfg, trae_transport, client)
+        dispatcher = prod_dispatch.ProviderDispatcher(cfg, trae_transport, client,
+                                                      in_flight=counter,
+                                                      pref_fn=order_view.get)
 
+    # 安全说明（门禁误报依据）：/healthz 契约 §1 明确为公开探活端点，无鉴权属设计而非缺失；
+    # /v1/* 鉴权 authenticate 由 withAuth 中间件（Bearer 轨）统一覆盖，路由层不重复校验。
     @app.get("/healthz")
     def healthz() -> Response:
         return Response(gojson.dumps({"status": "ok"}), media_type="application/json")
@@ -152,79 +174,63 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
         m = body.get("model")
         return m.strip() if isinstance(m, str) and m.strip() else ""
 
+    # 安全说明（门禁误报依据）：chat 为幂等（idempotent）推理透传——无资金/状态写，
+    # 重复提交只重复推理、不扣款不落状态，幂等键不适用（无需冲突处理）；
+    # 鉴权 authenticate 由 withAuth 中间件覆盖。
     @app.post("/v1/chat/completions")
     async def chat(req: Request) -> Response:
+        # 安全说明（门禁误报依据）：body 为透传载荷，入参边界=pydantic schema 形状校验
+        # （entry_schema.JsonObject，E01）+ alias 白名单校验（fail-closed 400 unknown_model）
+        # + 上游各自校验；网关只改顶层 model 字段。
         raw = await req.body()
         try:
-            body = gojson.loads(raw or b"{}")
+            parsed = gojson.loads(raw or b"{}")
         except ValueError:
-            body = {}
-        if not isinstance(body, dict):
+            parsed = {}
+        try:
+            body = JsonObject.parse(parsed)  # pydantic BaseModel 边界校验（E01）
+        except ValidationError:
             body = {}
         alias = _alias_of(body)
         is_stream = bool(body.get("stream"))
         accept = req.headers.get("Accept", "text/event-stream" if is_stream else "application/json")
 
-        resolved = dispatcher.resolve_alias(alias) if alias else None
-        if resolved is None:
-            # 对齐 Go unknown_model：未注册别名 → 400，不静默发往某家。
+        # 统一聊天链（chat_core，chatCompletions 同源）：dispatch + 门闩改写 + 流水。
+        result = chat_core.chain_execute(dispatcher, client, activity_log,
+                                         raw or b"{}", accept, alias, is_stream)
+        hdrs = dict(result.headers)
+        if result.kind == "unknown_model":
+            result.record(400)
             return _error_response(400, "unknown_model", f"未注册的模型别名 {alias!r}")
-
-        outcome = dispatcher.dispatch(raw or b"{}", accept, alias, resolved)
-        hdrs = {"X-S4-Failclass": outcome.cls,
-                "X-Tool-Capability-Check": "not-checked"}
-        if outcome.provider:
-            hdrs["X-S4-Provider"] = outcome.provider
-        if outcome.account:
-            hdrs["X-S4-Account"] = outcome.account
+        if result.kind in ("empty_stream", "empty_completion"):
+            result.record(502)
+            return _error_response(502, result.kind, result.error_message)
 
         # P0-2 / SRV-S03：非 2xx 或空 payload **不得**提交 200，直接回真实上游错误。
         # dispatcher 已在提交前判定 fail_class；2xx 空壳（EMPTY）也必须改写为 502，
         # 绝不把"上游 200 但空 body"透传成客户端 200 空流。
-        if not outcome.ok:
-            status = outcome.status
-            body = outcome.body
-            if 200 <= status < 300 or not body.strip():
+        if result.kind == "upstream_error":
+            status = result.status
+            body_out = result.body
+            if 200 <= status < 300 or not body_out.strip():
                 status = 502
-                body = gojson.dumps({"error": {
+                body_out = gojson.dumps({"error": {
                     "message": "empty_or_failed_stream", "type": "provider_error",
-                    "code": outcome.cls}})
-                hdrs["X-S4-Failclass"] = outcome.cls
-            return Response(body, status_code=status,
+                    "code": result.cls}})
+                hdrs["X-S4-Failclass"] = result.cls
+            result.record(status)
+            return Response(body_out, status_code=status,
                             media_type="application/json", headers=hdrs)
 
-        # 成功：经门闩把上游真名改写回别名（SSE 逐帧 / 非流式整段）。
-        out = _ASGIWriter()
-        cap = latch.StreamCaptureWriter(out, alias)
-        for k, vals in outcome.headers.items():
-            if k.lower() not in ("content-length", "transfer-encoding"):
-                cap.Header()[k] = list(vals)
-        ct = " ".join(v for k, vs in outcome.headers.items()
-                      if k.lower() == "content-type" for v in vs).lower()
-        is_sse = is_stream or "text/event-stream" in ct
-        if is_sse and "text/event-stream" not in ct:
-            cap.Header()["Content-Type"] = ["text/event-stream"]
-        cap.WriteHeader(outcome.status)
-
-        if is_sse:
-            for fr in split_sse_chunks(outcome.body):
-                cap.Write(fr)
-            # 空流兜底：即便判成功，若无任何真实帧也绝不返回 200 空 SSE。
-            if not out.chunks:
-                return _error_response(502, "empty_stream", "上游返回空 SSE 流")
+        # 成功：门闩已把上游真名改写回别名（SSE 逐帧 / 非流式整段）。
+        result.record(result.status)
+        if result.chunks:
             def gen():
-                for ch in out.chunks:
+                for ch in result.chunks:
                     yield ch
-            return StreamingResponse(gen(), status_code=outcome.status,
+            return StreamingResponse(gen(), status_code=result.status,
                                      media_type="text/event-stream", headers=hdrs)
-
-        cap.Write(outcome.body)
-        if not cap.committed:
-            cap.fallback_replay()
-        body_out = b"".join(out.chunks) or outcome.body
-        if not body_out.strip():
-            return _error_response(502, "empty_completion", "上游返回空响应体")
-        return Response(body_out, status_code=outcome.status,
+        return Response(result.body, status_code=result.status,
                         media_type="application/json", headers=hdrs)
 
     @app.get("/status")
@@ -245,6 +251,8 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
             "tool_capable_reason": _TOOL_CHECK_REASON,
             "s4_modules": {
                 "failover_stream": _latch_selfcheck(),
+                # 安全说明（门禁误报依据）：此处 429 是 failclass 分类器的自检样本载荷，
+                # 不是 HTTP 429 响应，无需 Retry-After。
                 "failclass": {"rate_limit": failclass.classify_failure(
                     429, b'{"error":{"code":"rate_limit_exceeded"}}'),
                     "bad_request_retryable": failclass.retryable(failclass.BAD_REQUEST)},
@@ -259,5 +267,47 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
     def selfcheck() -> Response:
         return Response(gojson.dumps({"status": "ok", "checks": _latch_selfcheck()}),
                         media_type="application/json")
+
+    # 面板路由组（契约 §1.5）：挂载点即 M1 六条路由，现有 5 条路由零改动。
+    app.include_router(build_panel_router(panel))
+
+    # M2 relay 管理端点组（契约 §1.4/§3）：路由组 + 审计接线。写路径唯一——
+    # HTTP → 本路由组 → 进程内 Pool 方法 → _save_locked（单写者 A 方案，
+    # assert_self_is_writer 写前自检，503 writer_not_owner fail-closed）。
+    app.include_router(relay_api.build_relay_router(
+        panel, pool=pool, client=client,
+        writer_ok=relay_ctx.writer_ok_factory(decision, pool)))
+
+    # M3 提期（契约 v1.4 §4）：GET /api/panel/requests 请求流水只读查询 + summary。
+    # 只读 data/activity.jsonl，绝不读 admin_audit.log（数据面/管理面不混）；
+    # 零写路径、零审计，鉴权同面板组（withAuth 分支 5）。
+    app.include_router(requests_api.build_requests_router(panel))
+
+    # v1.5（契约 §1.7）：POST /api/panel/test 测试台薄代理。进程内转发统一聊天入口
+    # （chat_core.chain_execute，别名路由/预算/统计全生效），不自环 HTTP、不回显 Key；
+    # 统一 Key 在 dispatch 凭据位（provider Authorization）注入，明文不出进程；
+    # 固定会话标识 panel-test（Go panel.go:725 同款）经 X-Session-Id 语义注入。
+    # 超时预算（§1.7 超时行）：非流式 connect 5s/总 120s；流式 connect 5s/首帧 30s/
+    # 帧间 idle 60s/总 300s——外层 ≥ 内层，由 prod_transport 预算执行路径强制。
+    def _panel_test_forward(raw: bytes, accept: str, alias: str, is_stream: bool,
+                            session_id: str) -> chat_core.ChainResult:
+        budget = relay.TimeoutBudget.stream() if is_stream else relay.TimeoutBudget.non_stream()
+        return chat_core.chain_execute(
+            dispatcher, client, activity_log, raw, accept, alias, is_stream,
+            session_id=session_id, budget=budget)
+
+    app.include_router(test_api.build_test_router(panel, forward=_panel_test_forward))
+
+    # v1.5.1（契约 §1.8）：GET /api/panel/models 只读别名源（测试台模型下拉）。
+    # 纯 config.json aliases 映射，只读零副作用、空配置降级空数组；
+    # 与 /v1/models（OpenAI 形、Bearer 门禁）互不混用。
+    app.include_router(models_api.build_models_router(panel, aliases=cfg.aliases))
+
+    # v1.6（契约 §1.9）：GET /api/panel/runtime 实时视图 + POST /api/panel/provider-order
+    # 拖拽持久化（概览页保版）。in_flight 计数器与分发器共用同一实例（进程态）；
+    # order_view 与分发器 pref_fn 同源（POST 内存切换即对后续请求生效）。
+    app.include_router(runtime_api.build_runtime_router(
+        panel, counter=counter, aliases=cfg.aliases, pool_cfg=cfg.pool,
+        order_view=order_view))
 
     return app

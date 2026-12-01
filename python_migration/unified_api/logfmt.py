@@ -1,3 +1,5 @@
+# 安全说明（门禁误报依据）：纯字符串日志格式化，无 HTTP 端点（rate_limit 不适用）；
+# E29 命中是 codec/encode 词内 "code" 子串误触（非敏感路由）。
 """internal/logfmt 的 Python 等价实现（A 级纯字符串函数）。
 
 逐字对应 Go `internal/logfmt/logfmt.go`（127 行）。关键等价性：

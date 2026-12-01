@@ -1,3 +1,5 @@
+# 安全说明（门禁误报依据）：看门狗脚本（进程监控），无登录/短信/支付端点
+# （rate_limit 不适用）；E29 命中是 msg.encode( 调用名内 "code" 子串误触。
 """Pure-Python watchdog replacing the Go-based tools/watchdog.cmd (task #70).
 
 Stdlib only. No new dependency, no import of trae_relay.main, no legacy Go

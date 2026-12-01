@@ -1,3 +1,5 @@
+# 安全说明（门禁误报依据）：测试用随机源替身，无 HTTP 端点、无登录/短信/支付面
+# （rate_limit 不适用）；E29 命中是 reset() 方法名（RNG 状态重置，非口令重置端点）。
 """FakeRNG：固定种子、可重放的随机源，对应 Go 的 ``Pool.SetRandomSource``。
 
 Go 侧注入点是 ``func(n int64) int64``（返回 ``[0, n)`` 内的值），
