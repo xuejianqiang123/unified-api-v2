@@ -24,9 +24,9 @@ os.environ["RELAY_API_KEYS"] = "smoke-key"
 from fastapi.testclient import TestClient
 from fastapi.responses import JSONResponse, StreamingResponse
 
-from src import main as main_module
-from src.main import app, _checkin_claim_error, _checkin_claim_ok
-from src.cli_client import CliEvent
+from trae_relay import main as main_module
+from trae_relay.main import app, _checkin_claim_error, _checkin_claim_ok
+from trae_relay.cli_client import CliEvent
 
 AUTH_HEADERS = {"Authorization": "Bearer smoke-key"}
 
@@ -60,10 +60,10 @@ class CheckinResultTests(unittest.TestCase):
             "checkin": {"checked_in": False, "credits": 200},
         }
         with (
-            patch("src.main.auth.get_account_record", return_value=record),
-            patch("src.main.trae_client.fetch_checkin_credits_status", new=status),
-            patch("src.main.CHECKIN_RETRY_AFTER", 60),
-            patch("src.main.time.monotonic", return_value=100.0),
+            patch("trae_relay.main.auth.get_account_record", return_value=record),
+            patch("trae_relay.main.trae_client.fetch_checkin_credits_status", new=status),
+            patch("trae_relay.main.CHECKIN_RETRY_AFTER", 60),
+            patch("trae_relay.main.time.monotonic", return_value=100.0),
         ):
             first = asyncio.run(main_module.api_checkin_account_status("account-1"))
             second = asyncio.run(main_module.api_checkin_account_status("account-1"))
@@ -90,14 +90,14 @@ class CheckinResultTests(unittest.TestCase):
         }
         cleared = []
         with (
-            patch("src.main.auth.get_account_record", return_value=record),
-            patch("src.main.auth.merge_account_checkin", return_value={}),
+            patch("trae_relay.main.auth.get_account_record", return_value=record),
+            patch("trae_relay.main.auth.merge_account_checkin", return_value={}),
             patch(
-                "src.main.trae_client.fetch_checkin_credits_status",
+                "trae_relay.main.trae_client.fetch_checkin_credits_status",
                 new=AsyncMock(return_value={"code": 0, "enable": True, "checked_in": True}),
             ),
             patch(
-                "src.main._checkin_clear_retry_state",
+                "trae_relay.main._checkin_clear_retry_state",
                 side_effect=lambda aid: cleared.append(aid),
             ),
             patch.dict(
@@ -132,10 +132,10 @@ class CheckinResultTests(unittest.TestCase):
             "checkin": {"checked_in": False, "credits": 200},
         }
         with (
-            patch("src.main.auth.get_account_record", return_value=record),
-            patch("src.main.auth.merge_account_checkin", return_value={}),
-            patch("src.main.trae_client.fetch_checkin_credits_status", new=status),
-            patch("src.main.CHECKIN_RETRY_AFTER", 60),
+            patch("trae_relay.main.auth.get_account_record", return_value=record),
+            patch("trae_relay.main.auth.merge_account_checkin", return_value={}),
+            patch("trae_relay.main.trae_client.fetch_checkin_credits_status", new=status),
+            patch("trae_relay.main.CHECKIN_RETRY_AFTER", 60),
             patch.dict(
                 main_module._CHECKIN_COOLDOWN_UNTIL,
                 {"account-1": time.monotonic() + 600},
@@ -170,23 +170,23 @@ class CheckinResultTests(unittest.TestCase):
             "credits_updated_at": now,
         }
 
-        with patch("src.main.time.time", return_value=now):
+        with patch("trae_relay.main.time.time", return_value=now):
             self.assertFalse(main_module._checkin_cache_is_today(record))
 
         legacy_record = {
             "checkin_updated_at": now,
             "credits_updated_at": now,
         }
-        with patch("src.main.time.time", return_value=now):
+        with patch("trae_relay.main.time.time", return_value=now):
             self.assertFalse(main_module._checkin_cache_is_today(legacy_record))
 
     def test_bulk_credit_refresh_reports_when_upstream_fails(self):
         raw_accounts = [("account-1", {"token": "test-token"})]
         with (
-            patch("src.main.auth.get_accounts_raw", return_value=raw_accounts),
-            patch("src.main.auth.get_active_account_id", return_value="account-1"),
+            patch("trae_relay.main.auth.get_accounts_raw", return_value=raw_accounts),
+            patch("trae_relay.main.auth.get_active_account_id", return_value="account-1"),
             patch(
-                "src.main.trae_client.fetch_account_credits",
+                "trae_relay.main.trae_client.fetch_account_credits",
                 new=AsyncMock(side_effect=RuntimeError("general failed")),
             ),
         ):
@@ -200,18 +200,18 @@ class CheckinResultTests(unittest.TestCase):
         raw_accounts = [("account-1", {"token": "t", "user_id": "account-1", "label": "old"})]
         sync = MagicMock(return_value=("new-name", True))
         with (
-            patch("src.main.auth.get_accounts_raw", return_value=raw_accounts),
-            patch("src.main.auth.get_active_account_id", return_value="account-1"),
-            patch("src.main.auth.get_account_record", return_value=raw_accounts[0][1]),
+            patch("trae_relay.main.auth.get_accounts_raw", return_value=raw_accounts),
+            patch("trae_relay.main.auth.get_active_account_id", return_value="account-1"),
+            patch("trae_relay.main.auth.get_account_record", return_value=raw_accounts[0][1]),
             patch(
-                "src.main._fetch_checkin_status_snapshot",
+                "trae_relay.main._fetch_checkin_status_snapshot",
                 new=AsyncMock(return_value={"checked_in": True}),
             ),
             patch(
-                "src.main.trae_client.fetch_user_info",
+                "trae_relay.main.trae_client.fetch_user_info",
                 new=AsyncMock(return_value={"ScreenName": "new-name", "UserID": "account-1"}),
             ),
-            patch("src.main.auth.sync_account_screen_name", new=sync),
+            patch("trae_relay.main.auth.sync_account_screen_name", new=sync),
         ):
             response = asyncio.run(main_module.api_checkin_accounts())
 
@@ -224,15 +224,15 @@ class CheckinResultTests(unittest.TestCase):
     def test_status_refresh_keeps_row_when_user_info_fails(self):
         raw_accounts = [("account-1", {"token": "t", "user_id": "account-1", "label": "old"})]
         with (
-            patch("src.main.auth.get_accounts_raw", return_value=raw_accounts),
-            patch("src.main.auth.get_active_account_id", return_value="account-1"),
-            patch("src.main.auth.get_account_record", return_value=raw_accounts[0][1]),
+            patch("trae_relay.main.auth.get_accounts_raw", return_value=raw_accounts),
+            patch("trae_relay.main.auth.get_active_account_id", return_value="account-1"),
+            patch("trae_relay.main.auth.get_account_record", return_value=raw_accounts[0][1]),
             patch(
-                "src.main._fetch_checkin_status_snapshot",
+                "trae_relay.main._fetch_checkin_status_snapshot",
                 new=AsyncMock(return_value={"checked_in": False}),
             ),
             patch(
-                "src.main.trae_client.fetch_user_info",
+                "trae_relay.main.trae_client.fetch_user_info",
                 new=AsyncMock(side_effect=RuntimeError("Trae user info [500]: x")),
             ),
         ):
@@ -247,15 +247,15 @@ class CheckinResultTests(unittest.TestCase):
         raw_accounts = [("account-1", {"token": "t", "user_id": "account-1", "label": "old"})]
         user_info = AsyncMock()
         with (
-            patch("src.main.auth.get_accounts_raw", return_value=raw_accounts),
-            patch("src.main.auth.get_active_account_id", return_value="account-1"),
-            patch("src.main.auth.get_account_record", return_value=raw_accounts[0][1]),
+            patch("trae_relay.main.auth.get_accounts_raw", return_value=raw_accounts),
+            patch("trae_relay.main.auth.get_active_account_id", return_value="account-1"),
+            patch("trae_relay.main.auth.get_account_record", return_value=raw_accounts[0][1]),
             patch(
-                "src.main._fetch_full_credits",
+                "trae_relay.main._fetch_full_credits",
                 new=AsyncMock(return_value={"user_name": "pay-name"}),
             ),
-            patch("src.main.trae_client.fetch_user_info", new=user_info),
-            patch("src.main.auth.merge_account_credits", return_value={}),
+            patch("trae_relay.main.trae_client.fetch_user_info", new=user_info),
+            patch("trae_relay.main.auth.merge_account_credits", return_value={}),
         ):
             response = asyncio.run(main_module.api_checkin_credits_accounts())
 
@@ -265,7 +265,7 @@ class CheckinResultTests(unittest.TestCase):
         self.assertNotIn("user_name", row)
 
     def test_bulk_credits_static_route_is_not_captured_as_account_id(self):
-        with patch("src.main.auth.get_accounts_raw", return_value=[]):
+        with patch("trae_relay.main.auth.get_accounts_raw", return_value=[]):
             with TestClient(app) as client:
                 response = client.get(
                     "/api/checkin/credits/accounts", headers=AUTH_HEADERS
@@ -278,29 +278,29 @@ class CheckinResultTests(unittest.TestCase):
         claim = AsyncMock(return_value={"code": 9074, "message": "too frequent"})
         with (
             patch(
-                "src.main.auth.get_account_record",
+                "trae_relay.main.auth.get_account_record",
                 return_value={"token": "test-token"},
             ),
             patch(
-                "src.main.trae_client.claim_checkin_credits",
+                "trae_relay.main.trae_client.claim_checkin_credits",
                 new=claim,
             ),
             patch(
-                "src.main.trae_client.fetch_checkin_credits_status",
+                "trae_relay.main.trae_client.fetch_checkin_credits_status",
                 new=AsyncMock(return_value={"checked_in": False, "credits": 200}),
             ),
             patch(
-                "src.main.trae_client.fetch_account_credits",
+                "trae_relay.main.trae_client.fetch_account_credits",
                 new=AsyncMock(side_effect=RuntimeError("skip credits")),
             ),
             patch(
-                "src.main.trae_client.fetch_account_work_credits",
+                "trae_relay.main.trae_client.fetch_account_work_credits",
                 new=AsyncMock(side_effect=RuntimeError("skip work credits")),
             ),
-            patch("src.main.auth.set_account_checkin"),
+            patch("trae_relay.main.auth.set_account_checkin"),
             # A persistent 9074 must still surface; rotation is covered
             # separately.
-            patch("src.main._checkin_device_rotation_enabled", return_value=False),
+            patch("trae_relay.main._checkin_device_rotation_enabled", return_value=False),
         ):
             response = asyncio.run(main_module.api_checkin_account("account-1"))
 
@@ -317,7 +317,7 @@ class CheckinResultTests(unittest.TestCase):
         claim = AsyncMock(side_effect=AssertionError("claim must be skipped"))
         with (
             patch(
-                "src.main.auth.get_account_record",
+                "trae_relay.main.auth.get_account_record",
                 return_value={
                     "token": "test-token",
                     "user_id": "user-1",
@@ -327,11 +327,11 @@ class CheckinResultTests(unittest.TestCase):
                 },
             ),
             patch(
-                "src.main.trae_client.fetch_checkin_credits_status",
+                "trae_relay.main.trae_client.fetch_checkin_credits_status",
                 new=AsyncMock(return_value={"checked_in": True, "credits": 200}),
             ),
             patch(
-                "src.main._fetch_full_credits",
+                "trae_relay.main._fetch_full_credits",
                 new=AsyncMock(
                     return_value={
                         "account_credits": {"remaining": 10},
@@ -340,8 +340,8 @@ class CheckinResultTests(unittest.TestCase):
                     }
                 ),
             ),
-            patch("src.main.auth.set_account_checkin"),
-            patch("src.main.trae_client.claim_checkin_credits", new=claim),
+            patch("trae_relay.main.auth.set_account_checkin"),
+            patch("trae_relay.main.trae_client.claim_checkin_credits", new=claim),
         ):
             response = asyncio.run(main_module.api_checkin_account("account-1"))
 
@@ -362,15 +362,15 @@ class CheckinResultTests(unittest.TestCase):
         )
         with (
             patch(
-                "src.main.auth.get_account_record",
+                "trae_relay.main.auth.get_account_record",
                 return_value={"token": "only-this-token", "user_id": "user-1"},
             ),
             patch(
-                "src.main.trae_client.fetch_checkin_credits_status", new=status
+                "trae_relay.main.trae_client.fetch_checkin_credits_status", new=status
             ),
-            patch("src.main._fetch_full_credits", new=full),
+            patch("trae_relay.main._fetch_full_credits", new=full),
             patch(
-                "src.main.auth.merge_account_checkin",
+                "trae_relay.main.auth.merge_account_checkin",
                 side_effect=lambda _aid, data: dict(data),
             ) as save,
         ):
@@ -388,27 +388,27 @@ class CheckinResultTests(unittest.TestCase):
     def test_single_account_endpoint_keeps_code_zero_success_when_status_lags(self):
         with (
             patch(
-                "src.main.auth.get_account_record",
+                "trae_relay.main.auth.get_account_record",
                 return_value={"token": "test-token"},
             ),
             patch(
-                "src.main.trae_client.claim_checkin_credits",
+                "trae_relay.main.trae_client.claim_checkin_credits",
                 new=AsyncMock(return_value={"code": 0, "message": "success"}),
             ),
             patch(
-                "src.main.trae_client.fetch_checkin_credits_status",
+                "trae_relay.main.trae_client.fetch_checkin_credits_status",
                 new=AsyncMock(return_value={"checked_in": False, "credits": 200}),
             ),
             patch(
-                "src.main.trae_client.fetch_account_credits",
+                "trae_relay.main.trae_client.fetch_account_credits",
                 new=AsyncMock(side_effect=RuntimeError("skip credits")),
             ),
             patch(
-                "src.main.trae_client.fetch_account_work_credits",
+                "trae_relay.main.trae_client.fetch_account_work_credits",
                 new=AsyncMock(side_effect=RuntimeError("skip work credits")),
             ),
-            patch("src.main.auth.set_account_checkin"),
-            patch("src.main._CHECKIN_VERIFY_DELAYS", ()),
+            patch("trae_relay.main.auth.set_account_checkin"),
+            patch("trae_relay.main._CHECKIN_VERIFY_DELAYS", ()),
         ):
             response = asyncio.run(main_module.api_checkin_account("account-1"))
 
@@ -432,17 +432,17 @@ class CheckinResultTests(unittest.TestCase):
                 raise AssertionError(f"credit probe must not run: {token}")
 
             with (
-                patch("src.main.auth.get_accounts_raw", return_value=raw_accounts),
-                patch("src.main.auth.get_account_record", side_effect=lambda aid: dict(records.get(aid, {}))),
-                patch("src.main.auth.get_active_account_id", return_value="acct-0"),
-                patch("src.main.trae_client.fetch_checkin_credits_status", new=status),
-                patch("src.main._fetch_full_credits", new=full),
-                patch("src.main.auth.set_account_checkin"),
+                patch("trae_relay.main.auth.get_accounts_raw", return_value=raw_accounts),
+                patch("trae_relay.main.auth.get_account_record", side_effect=lambda aid: dict(records.get(aid, {}))),
+                patch("trae_relay.main.auth.get_active_account_id", return_value="acct-0"),
+                patch("trae_relay.main.trae_client.fetch_checkin_credits_status", new=status),
+                patch("trae_relay.main._fetch_full_credits", new=full),
+                patch("trae_relay.main.auth.set_account_checkin"),
                  patch(
-                     "src.main.trae_client.claim_checkin_credits",
+                     "trae_relay.main.trae_client.claim_checkin_credits",
                      new=AsyncMock(return_value={"code": 0, "message": "success"}),
                  ),
-                patch("src.main.CHECKIN_INTERVAL", 0),
+                patch("trae_relay.main.CHECKIN_INTERVAL", 0),
             ):
                 response = await main_module.api_checkin_claim_all()
             return response
@@ -495,16 +495,16 @@ class CheckinResultTests(unittest.TestCase):
                 clock[0] += delay
 
             with (
-                patch("src.main.auth.get_accounts_raw", return_value=raw_accounts),
-                patch("src.main.auth.get_account_record", side_effect=lambda aid: dict(records.get(aid, {}))),
-                patch("src.main.auth.get_active_account_id", return_value="acct-0"),
-                patch("src.main.trae_client.fetch_checkin_credits_status", new=status),
-                patch("src.main._fetch_full_credits", new=full),
-                patch("src.main.trae_client.claim_checkin_credits", new=claim),
-                patch("src.main.auth.set_account_checkin"),
-                patch("src.main.CHECKIN_INTERVAL", 7),
-                patch("src.main.time.monotonic", side_effect=lambda: clock[0]),
-                patch("src.main.asyncio.sleep", new=fake_sleep),
+                patch("trae_relay.main.auth.get_accounts_raw", return_value=raw_accounts),
+                patch("trae_relay.main.auth.get_account_record", side_effect=lambda aid: dict(records.get(aid, {}))),
+                patch("trae_relay.main.auth.get_active_account_id", return_value="acct-0"),
+                patch("trae_relay.main.trae_client.fetch_checkin_credits_status", new=status),
+                patch("trae_relay.main._fetch_full_credits", new=full),
+                patch("trae_relay.main.trae_client.claim_checkin_credits", new=claim),
+                patch("trae_relay.main.auth.set_account_checkin"),
+                patch("trae_relay.main.CHECKIN_INTERVAL", 7),
+                patch("trae_relay.main.time.monotonic", side_effect=lambda: clock[0]),
+                patch("trae_relay.main.asyncio.sleep", new=fake_sleep),
             ):
                 response = await main_module.api_checkin_claim_all()
             return response, claim_order, sleep_calls, status_calls
@@ -534,24 +534,24 @@ class CheckinResultTests(unittest.TestCase):
                 ]
             )
             with (
-                patch("src.main.auth.get_account_record", return_value=dict(record)),
+                patch("trae_relay.main.auth.get_account_record", return_value=dict(record)),
                 patch(
-                    "src.main.trae_client.fetch_checkin_credits_status",
+                    "trae_relay.main.trae_client.fetch_checkin_credits_status",
                     new=AsyncMock(return_value={"checked_in": False, "credits": 200}),
                 ),
                 patch(
-                    "src.main._fetch_full_credits",
+                    "trae_relay.main._fetch_full_credits",
                     new=AsyncMock(return_value={"account_credits": {"remaining": 10}}),
                 ),
-                patch("src.main.auth.set_account_checkin"),
-                patch("src.main.trae_client.claim_checkin_credits", new=claim),
-                patch("src.main.CHECKIN_INTERVAL", 0),
-                patch("src.main.CHECKIN_RETRY_AFTER", 60),
-                patch("src.main._CHECKIN_VERIFY_DELAYS", ()),
-                patch("src.main.time.monotonic", side_effect=lambda: clock[0]),
+                patch("trae_relay.main.auth.set_account_checkin"),
+                patch("trae_relay.main.trae_client.claim_checkin_credits", new=claim),
+                patch("trae_relay.main.CHECKIN_INTERVAL", 0),
+                patch("trae_relay.main.CHECKIN_RETRY_AFTER", 60),
+                patch("trae_relay.main._CHECKIN_VERIFY_DELAYS", ()),
+                patch("trae_relay.main.time.monotonic", side_effect=lambda: clock[0]),
                 # Device rotation is covered separately; keep this focused on
                 # the cooldown gate.
-                patch("src.main._checkin_device_rotation_enabled", return_value=False),
+                patch("trae_relay.main._checkin_device_rotation_enabled", return_value=False),
             ):
                 first = await main_module.api_checkin_account("account-1")
                 second = await main_module.api_checkin_account("account-1")
@@ -580,21 +580,21 @@ class CheckinResultTests(unittest.TestCase):
         rotate = MagicMock(return_value="9999888877776666")
         with (
             patch(
-                "src.main.auth.get_account_record",
+                "trae_relay.main.auth.get_account_record",
                 return_value={"token": "test-token"},
             ),
-            patch("src.main.trae_client.claim_checkin_credits", new=claim),
-            patch("src.main.trae_client.rotate_checkin_device_id", new=rotate),
+            patch("trae_relay.main.trae_client.claim_checkin_credits", new=claim),
+            patch("trae_relay.main.trae_client.rotate_checkin_device_id", new=rotate),
             patch(
-                "src.main.trae_client.fetch_checkin_credits_status",
+                "trae_relay.main.trae_client.fetch_checkin_credits_status",
                 new=AsyncMock(return_value={"checked_in": False, "credits": 200}),
             ),
             patch(
-                "src.main._fetch_full_credits",
+                "trae_relay.main._fetch_full_credits",
                 new=AsyncMock(return_value={"account_credits": {"remaining": 10}}),
             ),
-            patch("src.main.auth.set_account_checkin"),
-            patch("src.main.CHECKIN_INTERVAL", 0),
+            patch("trae_relay.main.auth.set_account_checkin"),
+            patch("trae_relay.main.CHECKIN_INTERVAL", 0),
             patch.dict(main_module._CHECKIN_COOLDOWN_UNTIL, {}, clear=True),
         ):
             data, retry_after = asyncio.run(
@@ -611,13 +611,13 @@ class CheckinResultTests(unittest.TestCase):
         rotate = MagicMock(return_value="9999888877776666")
         with (
             patch(
-                "src.main.auth.get_account_record",
+                "trae_relay.main.auth.get_account_record",
                 return_value={"token": "test-token"},
             ),
-            patch("src.main.trae_client.claim_checkin_credits", new=claim),
-            patch("src.main.trae_client.rotate_checkin_device_id", new=rotate),
-            patch("src.main.CHECKIN_INTERVAL", 0),
-            patch("src.main.CHECKIN_RETRY_AFTER", 60),
+            patch("trae_relay.main.trae_client.claim_checkin_credits", new=claim),
+            patch("trae_relay.main.trae_client.rotate_checkin_device_id", new=rotate),
+            patch("trae_relay.main.CHECKIN_INTERVAL", 0),
+            patch("trae_relay.main.CHECKIN_RETRY_AFTER", 60),
             patch.dict(main_module._CHECKIN_COOLDOWN_UNTIL, {}, clear=True),
         ):
             data, retry_after = asyncio.run(
@@ -632,9 +632,9 @@ class CheckinResultTests(unittest.TestCase):
         def scenario():
             record = {"token": "test-token", "user_id": "user-1"}
             with (
-                patch("src.main.auth.get_account_record", return_value=record),
-                patch("src.main.CHECKIN_RETRY_AFTER", 60),
-                patch("src.main.CHECKIN_9074_MAX_BACKOFF", 3600),
+                patch("trae_relay.main.auth.get_account_record", return_value=record),
+                patch("trae_relay.main.CHECKIN_RETRY_AFTER", 60),
+                patch("trae_relay.main.CHECKIN_9074_MAX_BACKOFF", 3600),
             ):
                 first = main_module._checkin_next_backoff("account-1")
                 second = main_module._checkin_next_backoff("account-1")
@@ -652,9 +652,9 @@ class CheckinResultTests(unittest.TestCase):
                 "checkin": {"retry_9074_count": count},
             }
             with (
-                patch("src.main.auth.get_account_record", return_value=record),
-                patch("src.main.CHECKIN_RETRY_AFTER", 60),
-                patch("src.main.CHECKIN_9074_MAX_BACKOFF", 3600),
+                patch("trae_relay.main.auth.get_account_record", return_value=record),
+                patch("trae_relay.main.CHECKIN_RETRY_AFTER", 60),
+                patch("trae_relay.main.CHECKIN_9074_MAX_BACKOFF", 3600),
             ):
                 return main_module._checkin_next_backoff("account-1")
 
@@ -673,10 +673,10 @@ class CheckinResultTests(unittest.TestCase):
             "checkin": {"retry_9074_count": 24},
         }
         with (
-            patch("src.main.auth.get_account_record", return_value=record),
-            patch("src.main.CHECKIN_RETRY_AFTER", 60),
-            patch("src.main.CHECKIN_9074_MAX_BACKOFF", 120),
-            patch("src.main.CHECKIN_9074_BACKOFF_EXPONENT_CAP", 10),
+            patch("trae_relay.main.auth.get_account_record", return_value=record),
+            patch("trae_relay.main.CHECKIN_RETRY_AFTER", 60),
+            patch("trae_relay.main.CHECKIN_9074_MAX_BACKOFF", 120),
+            patch("trae_relay.main.CHECKIN_9074_BACKOFF_EXPONENT_CAP", 10),
         ):
             self.assertEqual(main_module._checkin_next_backoff("account-1"), 120)
 
@@ -690,18 +690,18 @@ class CheckinResultTests(unittest.TestCase):
             },
         }
         with (
-            patch("src.main.auth.get_account_record", return_value=record),
-            patch("src.main.time.monotonic", return_value=now),
-            patch("src.main.time.time", return_value=now + 120),
+            patch("trae_relay.main.auth.get_account_record", return_value=record),
+            patch("trae_relay.main.time.monotonic", return_value=now),
+            patch("trae_relay.main.time.time", return_value=now + 120),
         ):
             remaining = main_module._checkin_cooldown_remaining("account-1")
         self.assertGreater(remaining, 0)
         self.assertLessEqual(remaining, 180)
 
         with (
-            patch("src.main.auth.get_account_record", return_value=record),
-            patch("src.main.time.monotonic", return_value=now),
-            patch("src.main.time.time", return_value=now + 400),
+            patch("trae_relay.main.auth.get_account_record", return_value=record),
+            patch("trae_relay.main.time.monotonic", return_value=now),
+            patch("trae_relay.main.time.time", return_value=now + 400),
         ):
             remaining = main_module._checkin_cooldown_remaining("account-1")
         self.assertEqual(remaining, 0)
@@ -721,14 +721,14 @@ class CheckinResultTests(unittest.TestCase):
 
         with (
             patch(
-                "src.main.auth.get_account_record",
+                "trae_relay.main.auth.get_account_record",
                 side_effect=lambda _: dict(state["record"]),
             ),
-            patch("src.main.auth.merge_account_retry", side_effect=fake_merge),
-            patch("src.main.CHECKIN_RETRY_AFTER", 60),
-            patch("src.main.CHECKIN_9074_MAX_BACKOFF", 3600),
-            patch("src.main.time.monotonic", return_value=100.0),
-            patch("src.main.time.time", return_value=1_000_000.0),
+            patch("trae_relay.main.auth.merge_account_retry", side_effect=fake_merge),
+            patch("trae_relay.main.CHECKIN_RETRY_AFTER", 60),
+            patch("trae_relay.main.CHECKIN_9074_MAX_BACKOFF", 3600),
+            patch("trae_relay.main.time.monotonic", return_value=100.0),
+            patch("trae_relay.main.time.time", return_value=1_000_000.0),
         ):
             first = main_module._checkin_start_cooldown("account-1")
             second = main_module._checkin_start_cooldown("account-1")
@@ -758,14 +758,14 @@ class CheckinResultTests(unittest.TestCase):
 
         async def cycle():
             with (
-                patch("src.main.auth.get_accounts_raw", return_value=raw_accounts),
+                patch("trae_relay.main.auth.get_accounts_raw", return_value=raw_accounts),
                 patch(
-                    "src.main._claim_checkin_account",
+                    "trae_relay.main._claim_checkin_account",
                     side_effect=fake_claim,
                 ),
-                patch("src.main._checkin_cooldown_remaining", return_value=0),
-                patch("src.main._checkin_cache_is_today", return_value=False),
-                patch("src.main._checkin_clear_retry_state"),
+                patch("trae_relay.main._checkin_cooldown_remaining", return_value=0),
+                patch("trae_relay.main._checkin_cache_is_today", return_value=False),
+                patch("trae_relay.main._checkin_clear_retry_state"),
             ):
                 await main_module._checkin_auto_retry_cycle()
 
@@ -791,11 +791,11 @@ class CheckinResultTests(unittest.TestCase):
 
         async def cycle():
             with (
-                patch("src.main.auth.get_accounts_raw", return_value=raw_accounts),
-                patch("src.main._claim_checkin_account", side_effect=fake_claim),
-                patch("src.main._checkin_cooldown_remaining", return_value=0),
-                patch("src.main._checkin_cache_is_today", return_value=False),
-                patch("src.main._checkin_clear_retry_state"),
+                patch("trae_relay.main.auth.get_accounts_raw", return_value=raw_accounts),
+                patch("trae_relay.main._claim_checkin_account", side_effect=fake_claim),
+                patch("trae_relay.main._checkin_cooldown_remaining", return_value=0),
+                patch("trae_relay.main._checkin_cache_is_today", return_value=False),
+                patch("trae_relay.main._checkin_clear_retry_state"),
             ):
                 await main_module._checkin_auto_retry_cycle()
 
@@ -829,15 +829,15 @@ class CheckinResultTests(unittest.TestCase):
                 return {"code": 0, "message": "success"}
 
             with (
-                patch("src.main.auth.get_account_record", return_value=dict(record)),
-                patch("src.main.auth.get_accounts_raw", return_value=raw_accounts),
-                patch("src.main.auth.get_active_account_id", return_value="account-1"),
-                patch("src.main.trae_client.fetch_checkin_credits_status", new=status),
-                patch("src.main._fetch_full_credits", new=full),
-                patch("src.main.auth.set_account_checkin"),
-                patch("src.main.trae_client.claim_checkin_credits", new=claim),
-                patch("src.main.CHECKIN_INTERVAL", 0),
-                patch("src.main._CHECKIN_VERIFY_DELAYS", ()),
+                patch("trae_relay.main.auth.get_account_record", return_value=dict(record)),
+                patch("trae_relay.main.auth.get_accounts_raw", return_value=raw_accounts),
+                patch("trae_relay.main.auth.get_active_account_id", return_value="account-1"),
+                patch("trae_relay.main.trae_client.fetch_checkin_credits_status", new=status),
+                patch("trae_relay.main._fetch_full_credits", new=full),
+                patch("trae_relay.main.auth.set_account_checkin"),
+                patch("trae_relay.main.trae_client.claim_checkin_credits", new=claim),
+                patch("trae_relay.main.CHECKIN_INTERVAL", 0),
+                patch("trae_relay.main._CHECKIN_VERIFY_DELAYS", ()),
             ):
                 single_task = asyncio.create_task(main_module.api_checkin_account("account-1"))
                 await claim_started.wait()
@@ -871,14 +871,14 @@ class CheckinResultTests(unittest.TestCase):
 
         async def scenario():
             with (
-                patch("src.main.auth.get_accounts_raw", return_value=raw_accounts),
-                patch("src.main.auth.get_active_account_id", return_value="account-1"),
+                patch("trae_relay.main.auth.get_accounts_raw", return_value=raw_accounts),
+                patch("trae_relay.main.auth.get_active_account_id", return_value="account-1"),
                 patch(
-                    "src.main.trae_client.fetch_checkin_credits_status",
+                    "trae_relay.main.trae_client.fetch_checkin_credits_status",
                     new=AsyncMock(side_effect=AssertionError("claim-credits must not query status")),
                 ),
                 patch(
-                    "src.main._fetch_full_credits",
+                    "trae_relay.main._fetch_full_credits",
                     new=AsyncMock(
                         return_value={
                             "account_credits": {"remaining": 10},
@@ -887,8 +887,8 @@ class CheckinResultTests(unittest.TestCase):
                         }
                     ),
                 ),
-                patch("src.main.auth.merge_account_credits", side_effect=lambda aid, data: saved.append(dict(data)) or dict(data)),
-                patch("src.main.trae_client.claim_checkin_credits", new=AsyncMock()),
+                patch("trae_relay.main.auth.merge_account_credits", side_effect=lambda aid, data: saved.append(dict(data)) or dict(data)),
+                patch("trae_relay.main.trae_client.claim_checkin_credits", new=AsyncMock()),
             ):
                 response = await main_module.api_checkin_claim_credits()
             return response
@@ -969,10 +969,10 @@ class UsageRecordTests(unittest.TestCase):
 
         async def scenario(path):
             with (
-                patch("src.main.auth.get_active_account_id", return_value="selected-account"),
-                patch("src.main.auth.get_user_id", return_value="selected-account"),
-                patch("src.main.auth.get_token", return_value=self._jwt_for_account("selected-account")),
-                patch("src.main._fetch_used_credits", new=AsyncMock(return_value=None)),
+                patch("trae_relay.main.auth.get_active_account_id", return_value="selected-account"),
+                patch("trae_relay.main.auth.get_user_id", return_value="selected-account"),
+                patch("trae_relay.main.auth.get_token", return_value=self._jwt_for_account("selected-account")),
+                patch("trae_relay.main._fetch_used_credits", new=AsyncMock(return_value=None)),
             ):
                 tracker = main_module._UsageTracker(
                     "glm-5.3",
@@ -1025,11 +1025,11 @@ class UsageRecordTests(unittest.TestCase):
 
         async def scenario(path):
             with (
-                patch("src.main.auth.get_active_account_id", return_value="acct-1"),
-                patch("src.main.auth.get_user_id", return_value="user-1"),
-                patch("src.main.auth.get_token", return_value="jwt-token"),
+                patch("trae_relay.main.auth.get_active_account_id", return_value="acct-1"),
+                patch("trae_relay.main.auth.get_user_id", return_value="user-1"),
+                patch("trae_relay.main.auth.get_token", return_value="jwt-token"),
                 patch(
-                    "src.main._fetch_used_credits",
+                    "trae_relay.main._fetch_used_credits",
                     new=AsyncMock(side_effect=[10, 13]),
                 ),
                 patch.dict(os.environ, {"TRAE_USAGE_CREDIT_SETTLE_SECONDS": "0"}),
@@ -1075,9 +1075,9 @@ class UsageRecordTests(unittest.TestCase):
                 }
             )
             with (
-                patch("src.main._fetch_used_credits", new=credit_snapshot),
+                patch("trae_relay.main._fetch_used_credits", new=credit_snapshot),
                 patch(
-                    "src.main.trae_client.fetch_session_usage",
+                    "trae_relay.main.trae_client.fetch_session_usage",
                     new=turn_usage,
                 ),
                 patch.dict(
@@ -1138,8 +1138,8 @@ class UsageRecordTests(unittest.TestCase):
                 ]
             )
             with (
-                patch("src.main._fetch_used_credits", new=AsyncMock(return_value=None)),
-                patch("src.main.trae_client.fetch_session_usage", new=turn_usage),
+                patch("trae_relay.main._fetch_used_credits", new=AsyncMock(return_value=None)),
+                patch("trae_relay.main.trae_client.fetch_session_usage", new=turn_usage),
                 patch.dict(
                     os.environ,
                     {
@@ -1218,7 +1218,7 @@ class UsageRecordTests(unittest.TestCase):
                     return_value={"token": "bound-token"},
                 ),
                 patch(
-                    "src.main.trae_client.fetch_session_usage",
+                    "trae_relay.main.trae_client.fetch_session_usage",
                     new=AsyncMock(return_value={"credits_consumed": "0.7"}),
                 ),
                 patch.dict(
@@ -1343,11 +1343,11 @@ class UsageRecordTests(unittest.TestCase):
             )
             with (
                 patch(
-                    "src.main._fetch_used_credits",
+                    "trae_relay.main._fetch_used_credits",
                     new=AsyncMock(return_value=None),
                 ),
                 patch(
-                    "src.main.trae_client.fetch_session_usage",
+                    "trae_relay.main.trae_client.fetch_session_usage",
                     new=turn_usage,
                 ),
                 patch.dict(
@@ -1412,9 +1412,9 @@ class UsageRecordTests(unittest.TestCase):
                 }
             )
             with (
-                patch("src.main._fetch_used_credits", new=credit_snapshot),
+                patch("trae_relay.main._fetch_used_credits", new=credit_snapshot),
                 patch(
-                    "src.main.trae_client.fetch_session_usage",
+                    "trae_relay.main.trae_client.fetch_session_usage",
                     new=turn_usage,
                 ),
                 patch.dict(
@@ -1503,7 +1503,7 @@ class UsageRecordTests(unittest.TestCase):
                 "_auth_token": "bound-token",
             }
             with (
-                patch("src.main._fetch_used_credits", new=credit_snapshot),
+                patch("trae_relay.main._fetch_used_credits", new=credit_snapshot),
                 patch.dict(
                     os.environ,
                     {"TRAE_USAGE_CREDIT_SETTLE_SECONDS": "0"},
@@ -1573,7 +1573,7 @@ class UsageRecordTests(unittest.TestCase):
         async def scenario(path):
             with (
                 patch(
-                    "src.main._fetch_used_credits",
+                    "trae_relay.main._fetch_used_credits",
                     new=AsyncMock(return_value=10),
                 ),
                 patch.object(main_module, "_USAGE_RECORDS_PATH", path),
@@ -1694,15 +1694,15 @@ class UsageRecordTests(unittest.TestCase):
             )
             with (
                 patch(
-                    "src.main.raw_client.send_raw_chat_request",
+                    "trae_relay.main.raw_client.send_raw_chat_request",
                     new=send_raw,
                 ),
                 patch(
-                    "src.main._fetch_used_credits",
+                    "trae_relay.main._fetch_used_credits",
                     new=AsyncMock(return_value=None),
                 ),
                 patch(
-                    "src.main.trae_client.fetch_session_usage",
+                    "trae_relay.main.trae_client.fetch_session_usage",
                     new=turn_usage,
                 ),
                 patch.dict(
@@ -1783,9 +1783,9 @@ class UsageRecordTests(unittest.TestCase):
         async def scenario(path):
             credit_snapshot = AsyncMock(side_effect=[10, 13])
             with (
-                patch("src.main._fetch_used_credits", new=credit_snapshot),
+                patch("trae_relay.main._fetch_used_credits", new=credit_snapshot),
                 patch(
-                    "src.main.trae_client.fetch_session_usage",
+                    "trae_relay.main.trae_client.fetch_session_usage",
                     new=AsyncMock(side_effect=RuntimeError("usage unavailable")),
                 ),
                 patch.dict(
@@ -1849,10 +1849,10 @@ class UsageRecordTests(unittest.TestCase):
                     stopped.set()
 
             with (
-                patch("src.main.auth.get_active_account_id", return_value="acct-1"),
-                patch("src.main.auth.get_user_id", return_value="user-1"),
-                patch("src.main.auth.get_token", return_value="jwt-token"),
-                patch("src.main._fetch_used_credits", new=pending_snapshot),
+                patch("trae_relay.main.auth.get_active_account_id", return_value="acct-1"),
+                patch("trae_relay.main.auth.get_user_id", return_value="user-1"),
+                patch("trae_relay.main.auth.get_token", return_value="jwt-token"),
+                patch("trae_relay.main._fetch_used_credits", new=pending_snapshot),
             ):
                 tracker = main_module._UsageTracker(
                     "glm-5.3", "/v1/chat/completions", False
@@ -1914,7 +1914,7 @@ class UsageRecordTests(unittest.TestCase):
                 await asyncio.sleep(0)
             return enrich_task, snapshot_task, stopped
 
-        with patch("src.main.init_app", new=AsyncMock()):
+        with patch("trae_relay.main.init_app", new=AsyncMock()):
             enrich_task, snapshot_task, stopped = asyncio.run(scenario())
 
         self.assertTrue(enrich_task.cancelled())
@@ -2353,18 +2353,18 @@ class SessionLeaseTests(unittest.TestCase):
     def test_continuation_reuses_initial_account_and_token_snapshot(self):
         messages = [{"role": "user", "content": "inspect the workspace"}]
         with (
-            patch("src.main.UPSTREAM_MODE", "raw"),
-            patch("src.main.auth.next_polling_account") as rotate,
-            patch("src.main.auth.get_active_account_id", return_value="account-1"),
+            patch("trae_relay.main.UPSTREAM_MODE", "raw"),
+            patch("trae_relay.main.auth.next_polling_account") as rotate,
+            patch("trae_relay.main.auth.get_active_account_id", return_value="account-1"),
             patch(
-                "src.main.auth.get_active_account_snapshot",
+                "trae_relay.main.auth.get_active_account_snapshot",
                 return_value=("account-1", {"token": "first-jwt"}),
             ),
             patch(
-                "src.main.auth.get_account_record",
+                "trae_relay.main.auth.get_account_record",
                 return_value={"token": "first-jwt"},
             ) as account,
-            patch("src.main.auth.get_token", return_value="fallback-jwt"),
+            patch("trae_relay.main.auth.get_token", return_value="fallback-jwt"),
         ):
             first = main_module._bind_chat_session(
                 messages, {}, requested_session_id="terminal-1"
@@ -2396,14 +2396,14 @@ class SessionLeaseTests(unittest.TestCase):
                 main_module._CHAT_HISTORY_SESSIONS.clear()
                 main_module._UPSTREAM_SESSION_LEASES.clear()
                 with (
-                    patch("src.main.UPSTREAM_MODE", mode),
+                    patch("trae_relay.main.UPSTREAM_MODE", mode),
                     patch(
-                        "src.main.auth.get_polling_status",
+                        "trae_relay.main.auth.get_polling_status",
                         return_value={"enabled": True},
                     ),
-                    patch("src.main.auth.next_polling_account") as rotate,
+                    patch("trae_relay.main.auth.next_polling_account") as rotate,
                     patch(
-                        "src.main.auth.get_active_account_snapshot",
+                        "trae_relay.main.auth.get_active_account_snapshot",
                         return_value=("account-1", {"token": "first-jwt"}),
                     ),
                 ):
@@ -2428,10 +2428,10 @@ class SessionLeaseTests(unittest.TestCase):
     def test_session_binding_uses_jwt_billing_identity_for_raw_uid(self):
         token = UsageRecordTests._jwt_for_account("billing-account")
         with (
-            patch("src.main.UPSTREAM_MODE", "raw"),
-            patch("src.main.auth.next_polling_account"),
+            patch("trae_relay.main.UPSTREAM_MODE", "raw"),
+            patch("trae_relay.main.auth.next_polling_account"),
             patch(
-                "src.main.auth.get_active_account_snapshot",
+                "trae_relay.main.auth.get_active_account_snapshot",
                 return_value=("store-account", {"token": token}),
             ),
         ):
@@ -2448,10 +2448,10 @@ class SessionLeaseTests(unittest.TestCase):
     def test_inferred_history_rebinds_after_account_switch_but_explicit_session_stays_pinned(self):
         messages = [{"role": "user", "content": "inspect the workspace"}]
         with (
-            patch("src.main.UPSTREAM_MODE", "raw"),
-            patch("src.main.auth.next_polling_account"),
+            patch("trae_relay.main.UPSTREAM_MODE", "raw"),
+            patch("trae_relay.main.auth.next_polling_account"),
             patch(
-                "src.main.auth.get_active_account_snapshot",
+                "trae_relay.main.auth.get_active_account_snapshot",
                 side_effect=[
                     ("account-a", {"token": "token-a"}),
                     ("account-b", {"token": "token-b"}),
@@ -2477,10 +2477,10 @@ class SessionLeaseTests(unittest.TestCase):
         main_module._CHAT_HISTORY_SESSIONS.clear()
         main_module._UPSTREAM_SESSION_LEASES.clear()
         with (
-            patch("src.main.UPSTREAM_MODE", "raw"),
-            patch("src.main.auth.next_polling_account"),
+            patch("trae_relay.main.UPSTREAM_MODE", "raw"),
+            patch("trae_relay.main.auth.next_polling_account"),
             patch(
-                "src.main.auth.get_active_account_snapshot",
+                "trae_relay.main.auth.get_active_account_snapshot",
                 side_effect=[
                     ("account-a", {"token": "token-a"}),
                 ],
@@ -2492,7 +2492,7 @@ class SessionLeaseTests(unittest.TestCase):
                 requested_session_id="terminal-1",
             )
             with patch(
-                "src.main.auth.get_active_account_snapshot",
+                "trae_relay.main.auth.get_active_account_snapshot",
                 return_value=("account-b", {"token": "token-b"}),
             ):
                 continuation = main_module._bind_chat_session(
@@ -2589,7 +2589,7 @@ class MainCliSmokeTests(unittest.TestCase):
 
     def test_chat_nonstream(self):
         with patch(
-            "src.main._fetch_used_credits", new=AsyncMock(return_value=None)
+            "trae_relay.main._fetch_used_credits", new=AsyncMock(return_value=None)
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -2655,7 +2655,7 @@ class MainCliSmokeTests(unittest.TestCase):
                 },
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", side_effect=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", side_effect=fake_stream):
             response = self.client.post(
                 "/v1/chat/completions",
                 json={
@@ -2717,7 +2717,7 @@ class MainCliSmokeTests(unittest.TestCase):
             "User-Agent": "codex_cli_rs/0.148.0",
             "X-Stainless-OS": "Windows",
         }
-        with patch("src.main.cli_client.stream_cli_chat", side_effect=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", side_effect=fake_stream):
             response = self.client.post(
                 "/v1/chat/completions",
                 json={
@@ -2816,11 +2816,11 @@ class MainCliSmokeTests(unittest.TestCase):
         ide = AsyncMock(return_value=JSONResponse({"route": "ide"}))
 
         with (
-            patch("src.main.UPSTREAM_MODE", "auto"),
-            patch("src.main.run_raw_chat", raw),
-            patch("src.main.run_cli_chat", cli),
-            patch("src.main._run_web_with_retry", web),
-            patch("src.main.run_ide_chat", ide),
+            patch("trae_relay.main.UPSTREAM_MODE", "auto"),
+            patch("trae_relay.main.run_raw_chat", raw),
+            patch("trae_relay.main.run_cli_chat", cli),
+            patch("trae_relay.main._run_web_with_retry", web),
+            patch("trae_relay.main.run_ide_chat", ide),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -2847,11 +2847,11 @@ class MainCliSmokeTests(unittest.TestCase):
         ide = AsyncMock(side_effect=RuntimeError("ide unavailable"))
 
         with (
-            patch("src.main.UPSTREAM_MODE", "auto"),
-            patch("src.main.run_raw_chat", raw),
-            patch("src.main.run_cli_chat", cli),
-            patch("src.main._run_web_with_retry", web),
-            patch("src.main.run_ide_chat", ide),
+            patch("trae_relay.main.UPSTREAM_MODE", "auto"),
+            patch("trae_relay.main.run_raw_chat", raw),
+            patch("trae_relay.main.run_cli_chat", cli),
+            patch("trae_relay.main._run_web_with_retry", web),
+            patch("trae_relay.main.run_ide_chat", ide),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -2889,11 +2889,11 @@ class MainCliSmokeTests(unittest.TestCase):
         ide = AsyncMock(return_value=JSONResponse({"route": "ide"}))
 
         with (
-            patch("src.main.UPSTREAM_MODE", "auto"),
-            patch("src.main.run_raw_chat", raw),
-            patch("src.main.run_cli_chat", cli),
-            patch("src.main._run_web_with_retry", web),
-            patch("src.main.run_ide_chat", ide),
+            patch("trae_relay.main.UPSTREAM_MODE", "auto"),
+            patch("trae_relay.main.run_raw_chat", raw),
+            patch("trae_relay.main.run_cli_chat", cli),
+            patch("trae_relay.main._run_web_with_retry", web),
+            patch("trae_relay.main.run_ide_chat", ide),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -2946,11 +2946,11 @@ class MainCliSmokeTests(unittest.TestCase):
         ]
 
         with (
-            patch("src.main.UPSTREAM_MODE", "auto"),
-            patch("src.main.run_raw_chat", raw),
-            patch("src.main.run_cli_chat", cli),
-            patch("src.main._run_web_with_retry", web),
-            patch("src.main.run_ide_chat", ide),
+            patch("trae_relay.main.UPSTREAM_MODE", "auto"),
+            patch("trae_relay.main.run_raw_chat", raw),
+            patch("trae_relay.main.run_cli_chat", cli),
+            patch("trae_relay.main._run_web_with_retry", web),
+            patch("trae_relay.main.run_ide_chat", ide),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -2970,10 +2970,10 @@ class MainCliSmokeTests(unittest.TestCase):
         remote = AsyncMock(side_effect=AssertionError("remote must not run in auto mode"))
         cli = AsyncMock(side_effect=AssertionError("cli must not run in auto mode"))
         with (
-            patch("src.main.UPSTREAM_MODE", "auto"),
-            patch("src.main.run_raw_chat", raw),
-            patch("src.main._run_remote_with_retry", remote),
-            patch("src.main.run_cli_chat", cli),
+            patch("trae_relay.main.UPSTREAM_MODE", "auto"),
+            patch("trae_relay.main.run_raw_chat", raw),
+            patch("trae_relay.main._run_remote_with_retry", remote),
+            patch("trae_relay.main.run_cli_chat", cli),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -2991,9 +2991,9 @@ class MainCliSmokeTests(unittest.TestCase):
         web = AsyncMock(side_effect=AssertionError("caller tools require native IDE"))
         ide = AsyncMock(return_value=JSONResponse({"route": "ide"}))
         with (
-            patch("src.main.UPSTREAM_MODE", "web"),
-            patch("src.main._run_web_with_retry", web),
-            patch("src.main.run_ide_chat", ide),
+            patch("trae_relay.main.UPSTREAM_MODE", "web"),
+            patch("trae_relay.main._run_web_with_retry", web),
+            patch("trae_relay.main.run_ide_chat", ide),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -3021,8 +3021,8 @@ class MainCliSmokeTests(unittest.TestCase):
 
     def test_ide_mode_accepts_caller_owned_tools(self):
         ide = AsyncMock(return_value=JSONResponse({"route": "ide"}))
-        with patch("src.main.UPSTREAM_MODE", "ide"), patch(
-            "src.main.run_ide_chat", ide
+        with patch("trae_relay.main.UPSTREAM_MODE", "ide"), patch(
+            "trae_relay.main.run_ide_chat", ide
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -3049,9 +3049,9 @@ class MainCliSmokeTests(unittest.TestCase):
         web = AsyncMock(side_effect=AssertionError("tool policy requires native IDE"))
         ide = AsyncMock(return_value=JSONResponse({"route": "ide"}))
         with (
-            patch("src.main.UPSTREAM_MODE", "web"),
-            patch("src.main._run_web_with_retry", web),
-            patch("src.main.run_ide_chat", ide),
+            patch("trae_relay.main.UPSTREAM_MODE", "web"),
+            patch("trae_relay.main._run_web_with_retry", web),
+            patch("trae_relay.main.run_ide_chat", ide),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -3076,9 +3076,9 @@ class MainCliSmokeTests(unittest.TestCase):
         cli = AsyncMock(side_effect=AssertionError("cli must not receive invalid tools"))
 
         with (
-            patch("src.main.UPSTREAM_MODE", "auto"),
-            patch("src.main.run_raw_chat", raw),
-            patch("src.main.run_cli_chat", cli),
+            patch("trae_relay.main.UPSTREAM_MODE", "auto"),
+            patch("trae_relay.main.run_raw_chat", raw),
+            patch("trae_relay.main.run_cli_chat", cli),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -3121,7 +3121,7 @@ class MainCliSmokeTests(unittest.TestCase):
 
         with (
             patch.object(main_module, "UPSTREAM_MODE", "raw"),
-            patch("src.main.run_ide_chat", new=fake_ide),
+            patch("trae_relay.main.run_ide_chat", new=fake_ide),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -3213,11 +3213,11 @@ class MainCliSmokeTests(unittest.TestCase):
         ]
 
         with (
-            patch("src.main.UPSTREAM_MODE", "raw"),
+            patch("trae_relay.main.UPSTREAM_MODE", "raw"),
             # This focused parser test bypasses endpoint policy so it can keep
             # exercising the explicit raw diagnostic transport.
-            patch("src.main._apply_auto_route", side_effect=lambda messages, options: options),
-            patch("src.main.raw_client.send_raw_chat_request", send_raw),
+            patch("trae_relay.main._apply_auto_route", side_effect=lambda messages, options: options),
+            patch("trae_relay.main.raw_client.send_raw_chat_request", send_raw),
             self.client.stream(
                 "POST",
                 "/v1/chat/completions",
@@ -3293,8 +3293,8 @@ class MainCliSmokeTests(unittest.TestCase):
         send_raw = AsyncMock(side_effect=[first, second])
 
         with (
-            patch("src.main.UPSTREAM_MODE", "raw"),
-            patch("src.main.raw_client.send_raw_chat_request", send_raw),
+            patch("trae_relay.main.UPSTREAM_MODE", "raw"),
+            patch("trae_relay.main.raw_client.send_raw_chat_request", send_raw),
             self.client.stream(
                 "POST",
                 "/v1/chat/completions",
@@ -3369,8 +3369,8 @@ class MainCliSmokeTests(unittest.TestCase):
         send_raw = AsyncMock(side_effect=[first, second])
 
         with (
-            patch("src.main.UPSTREAM_MODE", "raw"),
-            patch("src.main.raw_client.send_raw_chat_request", send_raw),
+            patch("trae_relay.main.UPSTREAM_MODE", "raw"),
+            patch("trae_relay.main.raw_client.send_raw_chat_request", send_raw),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -3413,8 +3413,8 @@ class MainCliSmokeTests(unittest.TestCase):
         send_raw = AsyncMock(return_value=first)
 
         with (
-            patch("src.main.UPSTREAM_MODE", "raw"),
-            patch("src.main.raw_client.send_raw_chat_request", send_raw),
+            patch("trae_relay.main.UPSTREAM_MODE", "raw"),
+            patch("trae_relay.main.raw_client.send_raw_chat_request", send_raw),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -3452,8 +3452,8 @@ class MainCliSmokeTests(unittest.TestCase):
         send_raw = AsyncMock(side_effect=[first, second])
 
         with (
-            patch("src.main.UPSTREAM_MODE", "raw"),
-            patch("src.main.raw_client.send_raw_chat_request", send_raw),
+            patch("trae_relay.main.UPSTREAM_MODE", "raw"),
+            patch("trae_relay.main.raw_client.send_raw_chat_request", send_raw),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -3536,11 +3536,11 @@ class MainCliSmokeTests(unittest.TestCase):
         ]
 
         with (
-            patch("src.main.UPSTREAM_MODE", "raw"),
+            patch("trae_relay.main.UPSTREAM_MODE", "raw"),
             # Keep this parser regression on the explicit raw diagnostic
             # transport; global tool requests are intentionally rerouted.
-            patch("src.main._apply_auto_route", side_effect=lambda messages, options: options),
-            patch("src.main.raw_client.send_raw_chat_request", send_raw),
+            patch("trae_relay.main._apply_auto_route", side_effect=lambda messages, options: options),
+            patch("trae_relay.main.raw_client.send_raw_chat_request", send_raw),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -3572,8 +3572,8 @@ class MainCliSmokeTests(unittest.TestCase):
         send_raw = AsyncMock(side_effect=attempts)
 
         with (
-            patch("src.main.UPSTREAM_MODE", "raw"),
-            patch("src.main.raw_client.send_raw_chat_request", send_raw),
+            patch("trae_relay.main.UPSTREAM_MODE", "raw"),
+            patch("trae_relay.main.raw_client.send_raw_chat_request", send_raw),
             self.client.stream(
                 "POST",
                 "/v1/chat/completions",
@@ -3626,7 +3626,7 @@ class MainCliSmokeTests(unittest.TestCase):
             raise main_module.RemoteQueryTooLarge(700_000, 480_000)
 
         with (
-            patch("src.main.UPSTREAM_MODE", "remote"),
+            patch("trae_relay.main.UPSTREAM_MODE", "remote"),
             patch.object(main_module, "run_remote_session", new=oversized_remote),
         ):
             response = self.client.post(
@@ -3699,7 +3699,7 @@ class MainCliSmokeTests(unittest.TestCase):
             await stream.aclose()
             return first
 
-        with patch("src.main._dispatch_chat", new=fake_dispatch):
+        with patch("trae_relay.main._dispatch_chat", new=fake_dispatch):
             first = asyncio.run(collect_first())
 
         self.assertEqual(
@@ -3724,7 +3724,7 @@ class MainCliSmokeTests(unittest.TestCase):
             }
         )
         text_dispatch = AsyncMock(return_value=text_reply)
-        with patch("src.main._dispatch_chat", new=text_dispatch):
+        with patch("trae_relay.main._dispatch_chat", new=text_dispatch):
             body = self.client.post(
                 "/api/model-test",
                 json={
@@ -3764,7 +3764,7 @@ class MainCliSmokeTests(unittest.TestCase):
             }
         )
         tool_dispatch = AsyncMock(return_value=tool_reply)
-        with patch("src.main._dispatch_chat", new=tool_dispatch):
+        with patch("trae_relay.main._dispatch_chat", new=tool_dispatch):
             body = self.client.post(
                 "/api/model-test",
                 json={
@@ -3806,7 +3806,7 @@ class MainCliSmokeTests(unittest.TestCase):
                 }
             )
 
-        with patch("src.main._dispatch_chat", new=fake_dispatch):
+        with patch("trae_relay.main._dispatch_chat", new=fake_dispatch):
             body = self.client.post(
                 "/api/model-test",
                 json={"model": "glm-5.3", "reasoning_effort": "low", "thinking": True},
@@ -3842,7 +3842,7 @@ class MainCliSmokeTests(unittest.TestCase):
                 "usage": {},
             }
         )
-        with patch("src.main._dispatch_chat", new=AsyncMock(return_value=empty)):
+        with patch("trae_relay.main._dispatch_chat", new=AsyncMock(return_value=empty)):
             body = self.client.post(
                 "/api/model-test", json={"model": "m"}, headers=AUTH_HEADERS
             ).json()
@@ -3853,7 +3853,7 @@ class MainCliSmokeTests(unittest.TestCase):
             {"error": {"message": "All upstream paths failed: raw", "type": "api_error"}},
             status_code=502,
         )
-        with patch("src.main._dispatch_chat", new=AsyncMock(return_value=upstream_502)):
+        with patch("trae_relay.main._dispatch_chat", new=AsyncMock(return_value=upstream_502)):
             body = self.client.post(
                 "/api/model-test", json={"model": "m"}, headers=AUTH_HEADERS
             ).json()
@@ -3861,7 +3861,7 @@ class MainCliSmokeTests(unittest.TestCase):
         self.assertIn("All upstream paths failed", body["error"])
 
         with patch(
-            "src.main._dispatch_chat", new=AsyncMock(side_effect=RuntimeError("boom"))
+            "trae_relay.main._dispatch_chat", new=AsyncMock(side_effect=RuntimeError("boom"))
         ):
             body = self.client.post(
                 "/api/model-test", json={"model": "m"}, headers=AUTH_HEADERS

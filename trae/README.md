@@ -63,7 +63,7 @@ Trae CN / Trae Solo CN 模型反代。把 Trae 的 Remote / IDE / Work 模型通
 cp .env.example .env
 # 编辑 .env 配置 TRAE_AUTH_SOURCE 和上游模式
 pip install -r requirements.txt
-uvicorn src.main:app --host 0.0.0.0 --port 8000
+uvicorn trae_relay.main:app --host 0.0.0.0 --port 8000
 ```
 
 开发环境使用 `pip install -r requirements-dev.txt`，Windows TraeWork native
@@ -467,7 +467,7 @@ export ANTHROPIC_MODEL=glm-5.3
 正式可部署源码只有以下边界：
 
 ```text
-src/                    relay 服务与协议转换
+trae_relay/             relay 服务与协议转换
   main.py               路由、端点调度、网页控制台、签到与消费记录
   trae_remote_client.py Remote / Work Agent 会话协议
   trae_client.py        IDE 端点、账号槽位、模型列表

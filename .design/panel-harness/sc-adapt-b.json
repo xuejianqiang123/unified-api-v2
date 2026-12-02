@@ -1,0 +1,16 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8948/", "width": 375, "height": 812, "tag": "open-375" },
+    { "op": "wait", "ms": 2600 },
+    { "op": "eval", "tag": "check-375", "expr": "(()=>{const m=document.getElementById('login-mask');return{maskOn:!!(m&&m.classList.contains('on')),health:document.getElementById('health').textContent}})()" },
+    { "op": "shot", "path": "adapt-375-overview.png", "fullPage": true, "tag": "shot-375-overview" },
+    { "op": "eval", "tag": "go-relay-375", "expr": "(()=>{goView('relay');return{ok:true}})()" },
+    { "op": "wait", "ms": 1600 },
+    { "op": "shot", "path": "adapt-375-relay.png", "fullPage": true, "tag": "shot-375-relay" },
+    { "op": "eval", "tag": "logout-375", "expr": "(async()=>{const r=await fetch('/api/panel/logout',{method:'POST',headers:{'Content-Type':'application/json'},body:'{}'});return{status:r.status}})()" },
+    { "op": "eval", "tag": "reload-375", "expr": "(()=>{location.reload();return{ok:true}})()" },
+    { "op": "wait", "ms": 3000 },
+    { "op": "shot", "path": "adapt-login-375.png", "tag": "shot-login-375" },
+    { "op": "eval", "tag": "login375-check", "expr": "(()=>{const m=document.getElementById('login-mask');return{maskOn:!!(m&&m.classList.contains('on')),userField:!!document.getElementById('lg-user'),path:location.pathname}})()" }
+  ]
+}

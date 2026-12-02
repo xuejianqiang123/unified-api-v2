@@ -14,8 +14,8 @@ from fastapi.testclient import TestClient
 os.environ["TRAE_AUTH_SOURCE"] = "cli"
 os.environ["UPSTREAM_MODE"] = "cli"
 
-from src import main, raw_client
-from src.sse import EmptyUpstreamResponse
+from trae_relay import main, raw_client
+from trae_relay.sse import EmptyUpstreamResponse
 
 
 REAL_HTTPX_CLIENT = httpx.Client
@@ -140,8 +140,8 @@ class OfflineRawChainReplayTests(unittest.TestCase):
             client = TestClient(main.app)
             try:
                 with (
-                    patch("src.main.API_KEYS", ["offline-chain-key"]),
-                    patch("src.main.UPSTREAM_MODE", "raw"),
+                    patch("trae_relay.main.API_KEYS", ["offline-chain-key"]),
+                    patch("trae_relay.main.UPSTREAM_MODE", "raw"),
                     # Replay the explicit legacy diagnostic transport; ordinary
                     # tool-bearing HTTP requests now select the native IDE path.
                     patch.object(
@@ -191,10 +191,10 @@ class OfflineRawChainReplayTests(unittest.TestCase):
                         new=AsyncMock(return_value=False),
                     ),
                     patch(
-                        "src.trae_client.resolve_model_config", new=model_lookup
+                        "trae_relay.trae_client.resolve_model_config", new=model_lookup
                     ),
-                    patch("src.trae_client.build_headers", return_value={}),
-                    patch("src.raw_client.httpx.Client", side_effect=client_factory),
+                    patch("trae_relay.trae_client.build_headers", return_value={}),
+                    patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
                     patch.object(main, "_fetch_used_credits", new=credit_probe),
                     patch.object(
                         main.trae_client,

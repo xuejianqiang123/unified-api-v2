@@ -1,0 +1,9 @@
+{ "steps": [
+  { "op": "tab", "url": "http://127.0.0.1:8954/", "width": 1440, "height": 900 },
+  { "op": "wait", "ms": 1700 },
+  { "op": "eval", "tag": "install-override", "expr": "(() => { const orig = window.fetch; window.fetch = async (...a) => { const res = await orig(...a); if (String(a[0]).includes('/api/panel/accounts')) { const j = await res.json(); const now = new Date().toISOString(); j.data.pools.push({pool:'zerotest', source:'z/zero.json', exists:true, updated_at:now, status:'healthy', status_reason:null, quota:null, summary:{count:0,enabled:0,healthy:0}, rows:[]}); j.data.pools.push({pool:'deadtest', source:'z/dead.json', exists:false, updated_at:null, status:'unknown', status_reason:null, quota:null, summary:{count:0,enabled:0,healthy:0}, rows:[]}); return new Response(JSON.stringify(j), {status:200, headers:{'Content-Type':'application/json'}}); } return res; }; document.getElementById('btn-refresh').click(); return 'installed'; })()" },
+  { "op": "wait", "ms": 1500 },
+  { "op": "eval", "tag": "zero-rows", "expr": "JSON.stringify([...document.querySelectorAll('tr.pool-row')].map(tr=>({txt:tr.innerText.replace(/\\s*\\n\\s*/g,' | ').slice(0,150)})).filter(r=>/zerotest|deadtest/.test(r.txt)))" },
+  { "op": "shot", "path": "qa-b2-zero-1440.png" },
+  { "op": "close" }
+] }

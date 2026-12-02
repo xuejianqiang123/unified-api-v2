@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 
 import anyio
 
-from src import trae_client
+from trae_relay import trae_client
 
 
 class WebReaperCancellationTests(unittest.IsolatedAsyncioTestCase):
@@ -186,7 +186,7 @@ class WebReaperCancellationTests(unittest.IsolatedAsyncioTestCase):
             aclose=AsyncMock(),
         )
         await self._register_idle(client)
-        with self.assertLogs("src.trae_client", level="WARNING") as logs:
+        with self.assertLogs("trae_relay.trae_client", level="WARNING") as logs:
             self.assertEqual(await trae_client.reap_idle_web_sessions(), 1)
         self.assertTrue(
             any(

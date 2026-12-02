@@ -2,7 +2,7 @@ import os
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from src import main
+from trae_relay import main
 
 
 class TaskModelRoutingTests(unittest.TestCase):

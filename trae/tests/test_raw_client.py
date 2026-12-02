@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import httpx
 
-from src import raw_client, sse, trae_client
+from trae_relay import raw_client, sse, trae_client
 
 
 REAL_HTTPX_CLIENT = httpx.Client
@@ -533,7 +533,7 @@ class RawClientBuildTests(unittest.TestCase):
         )
         with (
             patch.object(raw_client.auth, "get_user_id", return_value="user-1"),
-            patch("src.trae_client.build_headers", return_value={}),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
         ):
             headers = raw_client.build_raw_headers(
                 "https://raw.example",
@@ -563,11 +563,11 @@ class RawClientBuildTests(unittest.TestCase):
 
     def test_stable_session_has_no_request_id_in_body(self):
         messages = [{"role": "user", "content": "hello"}]
-        with patch("src.raw_client.uuid.uuid4", side_effect=[uuid.UUID(int=1), uuid.UUID(int=2)]):
+        with patch("trae_relay.raw_client.uuid.uuid4", side_effect=[uuid.UUID(int=1), uuid.UUID(int=2)]):
             first = raw_client.build_raw_chat_body(
                 messages, "auto", session_id="client-session"
             )
-        with patch("src.raw_client.uuid.uuid4", side_effect=[uuid.UUID(int=3), uuid.UUID(int=4)]):
+        with patch("trae_relay.raw_client.uuid.uuid4", side_effect=[uuid.UUID(int=3), uuid.UUID(int=4)]):
             second = raw_client.build_raw_chat_body(
                 messages, "auto", session_id="client-session"
             )
@@ -794,7 +794,7 @@ class RawClientBuildTests(unittest.TestCase):
         with (
             patch.dict(os.environ, {}, clear=True),
             patch.object(raw_client.auth, "get_user_id", return_value="user-1"),
-            patch("src.trae_client.build_headers", return_value={}),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
         ):
             headers = raw_client.build_raw_headers(
                 "https://raw.example",
@@ -828,7 +828,7 @@ class RawClientBuildTests(unittest.TestCase):
             ),
             patch.object(raw_client.auth, "get_user_id", return_value="user-1"),
             patch(
-                "src.trae_client.build_headers",
+                "trae_relay.trae_client.build_headers",
                 return_value={"x-app-id": "old", "x-request-id": "old"},
             ),
         ):
@@ -868,7 +868,7 @@ class RawClientBuildTests(unittest.TestCase):
         )
         with (
             patch.object(raw_client.auth, "get_user_id", return_value="user-1"),
-            patch("src.trae_client.build_headers", return_value={}),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
         ):
             headers = raw_client.build_raw_headers(
                 "https://raw.example",
@@ -887,7 +887,7 @@ class RawClientBuildTests(unittest.TestCase):
         model = raw_client.RawModel("config", "raw-model", "Display")
         with (
             patch.object(raw_client.auth, "get_user_id", return_value="global-user"),
-            patch("src.trae_client.build_headers", return_value={}),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
         ):
             headers = raw_client.build_raw_headers(
                 "https://raw.example",
@@ -1032,7 +1032,7 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_model_lookup_uses_bound_billing_identity(self):
         with patch(
-            "src.trae_client.resolve_model_config",
+            "trae_relay.trae_client.resolve_model_config",
             new=AsyncMock(
                 return_value={
                     "name": "DeepSeek-V4-Pro-Official",
@@ -1082,9 +1082,9 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
             patch.dict(
                 os.environ, {"TRAE_RAW_BASE_URL": "https://raw.example"}, clear=False
             ),
-            patch("src.trae_client.build_headers", return_value={}),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
             patch(
-                "src.trae_client.resolve_model_config",
+                "trae_relay.trae_client.resolve_model_config",
                 new=AsyncMock(
                     return_value={
                         "name": "GLM-5.3 Flash",
@@ -1094,7 +1094,7 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
                     }
                 ),
             ) as lookup,
-            patch("src.raw_client.httpx.Client", side_effect=client_factory),
+            patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
         ):
             wrapped = await raw_client.send_raw_chat_request(
                 [{"role": "user", "content": "hello"}],
@@ -1129,9 +1129,9 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
             patch.object(raw_client.auth, "get_token", return_value="jwt-token"),
             patch.object(raw_client.auth, "get_user_id", return_value="user-1"),
             patch.dict(os.environ, {"TRAE_RAW_BASE_URL": "https://raw.example"}, clear=False),
-            patch("src.trae_client.build_headers", return_value={}),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
             patch(
-                "src.trae_client.resolve_model_config",
+                "trae_relay.trae_client.resolve_model_config",
                 new=AsyncMock(
                     return_value={
                         "name": "DeepSeek-V4-Pro-Official",
@@ -1141,7 +1141,7 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
                     }
                 ),
             ) as lookup,
-            patch("src.raw_client.httpx.Client", side_effect=client_factory),
+            patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
         ):
             wrapped = await raw_client.send_raw_chat_request(
                 [{"role": "user", "content": "hello"}],
@@ -1176,9 +1176,9 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
             patch.object(raw_client.auth, "get_token", return_value="jwt-token"),
             patch.object(raw_client.auth, "get_user_id", return_value="user-1"),
             patch.dict(os.environ, {"TRAE_RAW_BASE_URL": "https://raw.example"}, clear=False),
-            patch("src.trae_client.build_headers", return_value={}),
-            patch("src.trae_client.resolve_model_config", new=AsyncMock()) as lookup,
-            patch("src.raw_client.httpx.Client", side_effect=client_factory),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
+            patch("trae_relay.trae_client.resolve_model_config", new=AsyncMock()) as lookup,
+            patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
         ):
             wrapped = await raw_client.send_raw_chat_request(
                 [{"role": "user", "content": "hello"}],
@@ -1229,8 +1229,8 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
             patch.object(raw_client.auth, "get_token", return_value="jwt-token"),
             patch.object(raw_client.auth, "get_user_id", return_value="user-1"),
             patch.dict(os.environ, {"TRAE_RAW_BASE_URL": "https://raw.example/"}, clear=False),
-            patch("src.trae_client.build_headers", return_value={}),
-            patch("src.raw_client.httpx.Client", side_effect=client_factory),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
+            patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
         ):
             wrapped = await raw_client.send_raw_chat_request(
                 [{"role": "user", "content": "hello"}], "Kimi-K2.6", options
@@ -1309,8 +1309,8 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
             patch.object(raw_client.auth, "get_token", return_value="bad-token"),
             patch.object(raw_client.auth, "get_user_id", return_value=""),
             patch.dict(os.environ, {"TRAE_RAW_BASE_URL": "https://raw.example"}, clear=False),
-            patch("src.trae_client.build_headers", return_value={}),
-            patch("src.raw_client.httpx.Client", side_effect=client_factory),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
+            patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
         ):
             with self.assertRaisesRegex(RuntimeError, "401: invalid token"):
                 await raw_client.send_raw_chat_request(
@@ -1348,8 +1348,8 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(trae_client, "_WEB_PARALLEL_LIMIT", 1),
-            patch("src.trae_client.build_headers", return_value={}),
-            patch("src.raw_client.httpx.Client", side_effect=client_factory),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
+            patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
         ):
             first = await raw_client.send_raw_chat_request(
                 [{"role": "user", "content": "first"}], "glm-5.1", options
@@ -1397,8 +1397,8 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
             tasks = []
             results = []
             with (
-                patch("src.trae_client.build_headers", return_value={}),
-                patch("src.raw_client.httpx.Client", side_effect=client_factory),
+                patch("trae_relay.trae_client.build_headers", return_value={}),
+                patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
             ):
                 tasks = [
                     asyncio.create_task(
@@ -1453,8 +1453,8 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
             return client
 
         with (
-            patch("src.trae_client.build_headers", return_value={}),
-            patch("src.raw_client.httpx.Client", side_effect=client_factory),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
+            patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
         ):
             with self.assertRaisesRegex(RuntimeError, "offline send failed"):
                 await raw_client.send_raw_chat_request(
@@ -1483,9 +1483,9 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
 
         with (
             patch.object(trae_client, "_WEB_PARALLEL_LIMIT", 1),
-            patch("src.trae_client.build_headers", return_value={}),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
             patch(
-                "src.raw_client.httpx.Client",
+                "trae_relay.raw_client.httpx.Client",
                 side_effect=lambda **_kwargs: OfflineRawClient(send),
             ),
         ):
@@ -1626,8 +1626,8 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
                     with (
                         patch.object(trae_client, "_WEB_PARALLEL_LIMIT", capacity),
                         patch.object(trae_client, "_WEB_SLOTS", {}),
-                        patch("src.trae_client.build_headers", return_value={}),
-                        patch("src.raw_client.httpx.Client", side_effect=client_factory),
+                        patch("trae_relay.trae_client.build_headers", return_value={}),
+                        patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
                         patch.object(
                             raw_client,
                             "resolve_raw_model_for_request",
@@ -1783,8 +1783,8 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
 
                     with (
                         patch.object(trae_client, "_WEB_PARALLEL_LIMIT", 2),
-                        patch("src.trae_client.build_headers", return_value={}),
-                        patch("src.raw_client.httpx.Client", side_effect=client_factory),
+                        patch("trae_relay.trae_client.build_headers", return_value={}),
+                        patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
                         patch.object(
                             raw_client,
                             "resolve_raw_model_for_request",
@@ -1889,8 +1889,8 @@ class RawClientRequestTests(unittest.IsolatedAsyncioTestCase):
             return client
 
         with (
-            patch("src.trae_client.build_headers", return_value={}),
-            patch("src.raw_client.httpx.Client", side_effect=client_factory),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
+            patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
         ):
             request_task = asyncio.create_task(
                 raw_client.send_raw_chat_request(

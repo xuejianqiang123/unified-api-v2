@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src import auth
-from src.auth import AuthState, _merge_state_record
+from trae_relay import auth
+from trae_relay.auth import AuthState, _merge_state_record
 
 
 class AuthStateMergeTests(unittest.TestCase):
@@ -103,7 +103,7 @@ class AuthStateMergeTests(unittest.TestCase):
         with (
             patch.object(auth, "_accounts", {"account-1": record}),
             patch.object(auth, "_save_accounts"),
-            patch("src.auth.time.time", return_value=200.0),
+            patch("trae_relay.auth.time.time", return_value=200.0),
         ):
             merged = auth.merge_account_credits(
                 "account-1", {"account_credits": {"remaining": 10}}
@@ -180,7 +180,7 @@ class RefreshTokenRaceTests(unittest.IsolatedAsyncioTestCase):
             patch.object(auth, "_auth", auth._record_to_state(account_a)),
             patch.object(auth, "_save_accounts"),
             patch.object(auth, "_save_env_snapshot"),
-            patch("src.auth.httpx.AsyncClient", FakeClient),
+            patch("trae_relay.auth.httpx.AsyncClient", FakeClient),
         ):
             refresh_task = asyncio.create_task(auth.refresh_token())
             await request_started.wait()

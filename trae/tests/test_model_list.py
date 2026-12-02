@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from src import trae_client
+from trae_relay import trae_client
 
 
 UPSTREAM = {

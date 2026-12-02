@@ -1,0 +1,18 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8951/", "width": 1440, "height": 900, "tag": "open-1440" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "measure-1440", "exprFile": "measure.js" },
+    { "op": "shot", "path": "qa-main-1440.png", "fullPage": true },
+
+    { "op": "tab", "url": "http://127.0.0.1:8951/", "width": 768, "height": 1024, "tag": "open-768" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "measure-768", "exprFile": "measure.js" },
+    { "op": "shot", "path": "qa-main-768.png", "fullPage": true },
+
+    { "op": "tab", "url": "http://127.0.0.1:8951/", "width": 375, "height": 812, "tag": "open-375" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "measure-375", "exprFile": "measure.js" },
+    { "op": "shot", "path": "qa-main-375.png", "fullPage": true }
+  ]
+}

@@ -10,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 import pytest
 
-from src import auth_helper
+from trae_relay import auth_helper
 
 
 @pytest.mark.parametrize("kind", ["bat", "sh"])

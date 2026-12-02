@@ -1,0 +1,21 @@
+﻿=== STEP4 DISABLE GO MAIN TASK @ 2026-11-29T16:02:22.0112225+08:00 ===
+cmd: Disable-ScheduledTask -TaskName 'UnifiedAPIV2'
+exit: $?=True
+--- VERIFY (task definition retained) ---
+State=Disabled
+TaskPath=\ TaskName=UnifiedAPIV2
+Action.Execute=D:\AI-Workspaces\unified-api\unified-api-v2\unified-api-v2.exe
+Action.Arguments=-config config.json -detach
+EXE exists (seal, not deleted)=True
+GoCount=0
+--- PORTS (must be unchanged) ---
+
+LocalPort OwningProcess
+--------- -------------
+     8909         64572
+     8900         61780
+     8000         71100
+
+
+
+relay_sha256=8548DCADACF842CE9E29ED5F44F3754289C2415072C4DF4597038F0AD73B35B0

@@ -165,6 +165,8 @@ def _call_provider(
     provider: str, body: bytes, accept: str, model: str, alias_name: str,
     *, cfg: prod_config.ProdConfig, trae_transport: Any, relay_client: relay.Client,
     session_id: str = "", budget: relay.TimeoutBudget | None = None,
+    workbuddy_client: Any = None, workbuddy_account: Any = None,
+    codearts_client: Any = None, codearts_account: Any = None,
 ) -> DispatchOutcome | None:
     """调用单家 provider；未接线返回 None（等价 Go ProviderEntry.Chat==nil）。
 
@@ -233,14 +235,27 @@ def _call_provider(
         # 缺省首条 user 消息 sha1 派生。与豆包五档**不得合并 helper**（派单硬约束）。
         _sess = session_ids.loomy_session_key(body, session_id)
         return None  # 未接线（DISPATCH_WIRED.loomy=False）
-    # workbuddy/codearts：迁移库无 client，未接线。
+    if provider == "workbuddy":
+        # G19-B：头族装配/网络失败归一在 workbuddy_client 内（单文件 ≤300 行纪律）；
+        # 未注入 client（现役默认）→ None 未接线，零行为变化。
+        from python_migration.unified_api.workbuddy_client import dispatch_workbuddy
+        return dispatch_workbuddy(workbuddy_client, workbuddy_account, body, accept,
+                                  provider, alias_name)
+    if provider == "codearts":
+        # codearts 真接线 P3：单账号进程内 provider，凭据由注入缝给（不走账号池选号）；
+        # 未注入 client/cred（PR1 现役默认）→ None 未接线，零行为变化。
+        # session_id 不进 codearts 出站头族（codearts_client 天然无 X-Session-Id，G19 红线）。
+        from python_migration.unified_api.codearts_client import dispatch_codearts
+        return dispatch_codearts(codearts_client, codearts_account, body, accept,
+                                 provider, alias_name)
+    # doubao / loomy / codearts 之外的残余：迁移库无 client，未接线。
     return None
 
 
 # 接线真值单一事实源（/api/panel/accounts dispatch_wired 字段，契约修订 v1.7.2）。
-# 锚定 _call_provider 的 trae/relay 已接线分支与未接线注释（doubao/workbuddy/
-# codearts/loomy 迁移库无 client，阶段 4 签字 R1 残余；doubao/loomy 分支只做
-# G19 会话键派生，仍返回 None）：本表是「请求分发是否接线」的唯一真值，
+# 锚定 _call_provider 的 trae/relay 已接线分支与未接线注释（doubao/loomy 分支只做
+# G19 会话键派生仍返回 None；workbuddy/codearts 已有 client 但 PR1 未注入 → None）：
+# 本表是「请求分发是否接线」的唯一真值，
 # accounts 路由只读引用、禁止硬编码副本。将来接线新 provider 必须同步本表——
 # tests/test_accounts_dispatch_wired.py 一致性守卫会直调 _call_provider 核对
 # （未接线分支无 I/O 可安全直调），不同步必红。
@@ -268,12 +283,25 @@ class ProviderDispatcher:
 
     def __init__(self, cfg: prod_config.ProdConfig, trae_transport: Any,
                  relay_client: relay.Client, in_flight: Any = None,
-                 pref_fn: Any = None) -> None:
+                 pref_fn: Any = None, workbuddy_client: Any = None,
+                 workbuddy_account: Any = None, selector: Any = None,
+                 codearts_client: Any = None, codearts_account: Any = None) -> None:
         self.cfg = cfg
         self.trae_transport = trae_transport
         self.relay_client = relay_client
         self.in_flight = in_flight
         self.pref_fn = pref_fn
+        # G19-B：workbuddy 出站缝（client + 账号），需生产装配显式注入才接线。
+        # 账号来源依赖账号池选号链（L7 第 3 闸同源缺口），未注入时保持未接线零行为。
+        self.workbuddy_client = workbuddy_client
+        self.workbuddy_account = workbuddy_account
+        # 账号池接线批地基 PR1：selector 缝（AccountSource.select）。仅 workbuddy 候选
+        # 被选中且 client 已注入时消费；未注入（PR1 现役）→ None，零行为变化。
+        self.selector = selector
+        # codearts 真接线 P3：单账号 provider 的 client + credential 注入缝。PR1 不注入 →
+        # _call_provider 走未接线 None；selector 也不为 codearts 池选号。
+        self.codearts_client = codearts_client
+        self.codearts_account = codearts_account
 
     def _relay_unhealthy(self) -> bool:
         pool = self.relay_client.pool_ref()
@@ -288,8 +316,13 @@ class ProviderDispatcher:
 
     def dispatch(self, body: bytes, accept: str, alias_name: str,
                  resolved: dict[str, Any], *, session_id: str = "",
-                 budget: relay.TimeoutBudget | None = None) -> DispatchOutcome:
+                 budget: relay.TimeoutBudget | None = None,
+                 groups: list[str] | None = None) -> DispatchOutcome:
         """按配置顺序逐家尝试；语义对齐 dispatchUnifiedAlias 的 failover 循环。"""
+        # 账号池接线批地基 PR1：双键在 rewrite_model_in_body 之前从原 body 取（Go
+        # handler.go:603/630 明文要求改写前取），不改 body、不写回 sessKey。
+        sess_key = session_ids.extract_key(body) if self.selector is not None else ""
+        sticky_key = (sess_key or session_ids.sticky_fallback_key(body)) if self.selector is not None else ""
         cands = candidates(resolved)
         # G20 兜底移位落点（Go unified.go:369-372 残余同款：name=="" → "workbuddy"）。
         # G28 启动校验后空候选别名启动即 fatal，此处实际不可达——保留仅为镜像 Go。
@@ -305,9 +338,23 @@ class ProviderDispatcher:
         if self._relay_unhealthy() and any(p != "relay" for p in cands):
             cands = [p for p in cands if p != "relay"]
         attempts: list[dict[str, Any]] = []
+        attempt_accounts: list[str] = []  # selector tried：本请求已尝试 uid（防重复号）
         last: DispatchOutcome | None = None
         for p in cands:
             model = model_for(resolved, p)
+            # 账号池接线批地基 PR1：selector 仅 workbuddy 候选消费（PR1 未注入 client →
+            # 下文 _call_provider 仍走未接线 None，selector 不执行，现役零跳变）。
+            # 每候选独立选号，tried 累积防重复号（Go handler.go:748-767）。
+            selected_account = None
+            if self.selector is not None and p == "workbuddy":
+                selected_account = self.selector(model, groups or [], sticky_key, set(attempt_accounts))
+                if selected_account is None:
+                    # 无号/缺凭证 → 503 作为该候选的失败尝试（对齐 Go :764-767），
+                    # 不走 outcome is None 静默跳过（那是未接线语义）。
+                    attempts.append({"provider": p, "wired": True, "status": 503,
+                                     "cls": failclass.TRANSIENT, "reason": "no_account"})
+                    continue
+                attempt_accounts.append(getattr(selected_account, "uid", ""))
             rewritten = rewrite_model_in_body(body, model) if model else body
             # in_flight（§1.9）：尝试外围 incr/decr，try/finally 保证归还（异常不漏）。
             if self.in_flight is not None:
@@ -317,7 +364,11 @@ class ProviderDispatcher:
                     p, rewritten, accept, model, alias_name,
                     cfg=self.cfg, trae_transport=self.trae_transport,
                     relay_client=self.relay_client,
-                    session_id=session_id, budget=budget)
+                    session_id=session_id, budget=budget,
+                    workbuddy_client=self.workbuddy_client,
+                    workbuddy_account=selected_account or self.workbuddy_account,
+                    codearts_client=self.codearts_client,
+                    codearts_account=self.codearts_account)
             finally:
                 if self.in_flight is not None:
                     self.in_flight.decr(p)

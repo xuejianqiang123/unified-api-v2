@@ -1,0 +1,16 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8948/", "width": 375, "height": 812, "tag": "open-375" },
+    { "op": "wait", "ms": 2800 },
+    { "op": "eval", "tag": "logout-for-login-shot-375", "expr": "(async()=>{await doLogout();return{maskOn:document.getElementById('login-mask').classList.contains('on')}})()" },
+    { "op": "wait", "ms": 800 },
+    { "op": "shot", "path": "adapt-login-375.png", "tag": "shot-login-375" },
+    { "op": "eval", "tag": "login-375", "expr": "(()=>{const m=document.getElementById('login-mask');if(m&&m.classList.contains('on')){document.getElementById('lg-user').value='admin';document.getElementById('lg-pass').value='8093252e88aefe8358293b10';document.getElementById('lg-btn').click();return{login:true}}return{login:false}})()" },
+    { "op": "wait", "ms": 3200 },
+    { "op": "eval", "tag": "ov-375-check", "expr": "(()=>{const t=document.body.innerText;const rows=document.querySelectorAll('#ov-providers tr.prow').length;const chips=document.querySelectorAll('#ov-chips .chip').length;const de=document.documentElement;return{provRows:rows,chips,overflowX:de.scrollWidth>de.clientWidth+1,bad:[rows===6,chips===3,!(de.scrollWidth>de.clientWidth+1),!(t.match(/undefined|NaN|\\[object/g)||[]).length].filter(x=>!x).length}})()" },
+    { "op": "shot", "path": "adapt-375-overview.png", "fullPage": true, "tag": "shot-375-ov" },
+    { "op": "eval", "tag": "go-relay-375", "expr": "(()=>{goView('relay');return{ok:true}})()" },
+    { "op": "wait", "ms": 2200 },
+    { "op": "shot", "path": "adapt-375-relay.png", "fullPage": true, "tag": "shot-375-relay" }
+  ]
+}

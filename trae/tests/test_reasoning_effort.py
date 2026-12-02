@@ -1,6 +1,6 @@
 import unittest
 
-from src.reasoning_effort import apply_reasoning_effort, normalize_options, requested_level
+from trae_relay.reasoning_effort import apply_reasoning_effort, normalize_options, requested_level
 
 
 class ReasoningEffortTests(unittest.TestCase):

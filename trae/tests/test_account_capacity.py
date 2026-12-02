@@ -4,7 +4,7 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from src import auth, main as main_module, raw_client, trae_client
+from trae_relay import auth, main as main_module, raw_client, trae_client
 
 
 def _token(account_id: str) -> str:

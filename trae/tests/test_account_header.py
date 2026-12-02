@@ -1,6 +1,6 @@
 """Guard the account header that lets the unified gateway label Trae requests."""
 
-from src.main import _account_header, _sse_headers
+from trae_relay.main import _account_header, _sse_headers
 
 
 def test_sse_headers_without_account_keeps_legacy_shape():

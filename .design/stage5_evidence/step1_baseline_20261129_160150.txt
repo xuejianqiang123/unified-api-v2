@@ -1,0 +1,64 @@
+﻿=== STEP1 BASELINE @ 2026-11-29T16:01:50.4077614+08:00 ===
+--- TASKS (TaskName, State, Enabled) ---
+
+TaskName                State Enabled
+--------                ----- -------
+S4ProdGateway3        Running        
+UnifiedAPIV2            Ready        
+UnifiedAPIV2-Watchdog   Ready        
+
+
+
+--- WATCHDOG ACTION (Execute / Arguments / WorkingDirectory) ---
+Execute=C:\Windows\System32\cmd.exe
+Arguments=/c "D:\AI-Workspaces\unified-api\unified-api-v2\tools\watchdog.cmd"
+WorkingDirectory=D:\AI-Workspaces\unified-api\unified-api-v2
+--- WATCHDOG TRIGGERS ---
+
+
+Enabled            : True
+EndBoundary        : 
+ExecutionTimeLimit : 
+Id                 : 
+Repetition         : MSFT_TaskRepetitionPattern
+StartBoundary      : 2026-11-22T12:13:27+08:00
+RandomDelay        : 
+PSComputerName     : 
+
+
+
+
+--- PORTS 8900/8909/8000 LISTEN ---
+
+LocalPort OwningProcess
+--------- -------------
+     8909         64572
+     8900         61780
+     8000         71100
+
+
+
+--- GO PROCESS COUNT ---
+unified-api-v2.exe count = 0
+--- PID COMMANDLINES (8900=61780, 8909=64572, 8000=71100) ---
+
+
+ProcessId   : 64572
+Name        : node.exe
+CommandLine : node  server.js 
+
+ProcessId   : 71100
+Name        : pythonw.exe
+CommandLine : ".venv\Scripts\pythonw.exe"  run.py
+
+ProcessId   : 61780
+Name        : python.exe
+CommandLine : "D:/AI-Workspaces/unified-api/unified-api-v2/trae/.venv/Scripts/p
+              ython.exe"  -m python_migration.unified_api.prod_server 
+
+
+
+
+--- RELAY SHA256 ---
+relay_sha256=8548DCADACF842CE9E29ED5F44F3754289C2415072C4DF4597038F0AD73B35B0
+anchor_expected=8548dcadacf842ce9e29ed5f44f3754289c2415072c4df4597038f0ad73b35b0

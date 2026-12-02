@@ -1,0 +1,17 @@
+﻿=== STEP2 DISABLE WATCHDOG @ 2026-11-29T16:02:05.1316824+08:00 ===
+cmd: Disable-ScheduledTask -TaskName 'UnifiedAPIV2-Watchdog'
+exit: $?=True
+State=Disabled Enabled=
+Action.Execute=C:\Windows\System32\cmd.exe
+Action.Arguments=/c "D:\AI-Workspaces\unified-api\unified-api-v2\tools\watchdog.cmd"
+--- PORTS (must be unchanged) ---
+
+LocalPort OwningProcess
+--------- -------------
+     8909         64572
+     8900         61780
+     8000         71100
+
+
+
+GoCount=0

@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, patch
 
 from fastapi.testclient import TestClient
 
-from src import auth
-from src import main as main_module
+from trae_relay import auth
+from trae_relay import main as main_module
 
 TOOLS = [
     {

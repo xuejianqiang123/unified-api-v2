@@ -16,7 +16,7 @@ import os
 import unittest
 from unittest import mock
 
-from src import (
+from trae_relay import (
     anthropic_api,
     cli_client,
     continuation,

@@ -6,7 +6,7 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from src import cli_client
+from trae_relay import cli_client
 
 FAKE_CMD = str(Path(__file__).resolve().parent / "fake" / "fake_cli.cmd")
 

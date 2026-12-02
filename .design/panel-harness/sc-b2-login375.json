@@ -1,0 +1,8 @@
+{ "steps": [
+  { "op": "tab", "url": "http://127.0.0.1:8956/login", "width": 375, "height": 812 },
+  { "op": "wait", "ms": 900 },
+  { "op": "eval", "tag": "login-inputs", "expr": "JSON.stringify([...document.querySelectorAll('input')].map(i=>({id:i.id,type:i.type,fs:getComputedStyle(i).fontSize,h:Math.round(i.getBoundingClientRect().height),w:Math.round(i.getBoundingClientRect().width)})))" },
+  { "op": "eval", "tag": "login-card", "expr": "JSON.stringify((()=>{const c=document.querySelector('.login-card')||document.querySelector('form')||document.body;const r=c.getBoundingClientRect();return {w:Math.round(r.width),h:Math.round(r.height),scrollW:document.scrollingElement.scrollWidth,vw:document.documentElement.clientWidth}})())" },
+  { "op": "shot", "path": "qa-b2-login375.png" },
+  { "op": "close" }
+] }

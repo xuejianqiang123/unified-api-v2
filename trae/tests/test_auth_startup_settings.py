@@ -6,7 +6,7 @@ from contextlib import ExitStack
 from pathlib import Path
 from unittest.mock import patch
 
-from src import auth, cli_client
+from trae_relay import auth, cli_client
 
 
 class AuthFallbackSettingsTests(unittest.TestCase):

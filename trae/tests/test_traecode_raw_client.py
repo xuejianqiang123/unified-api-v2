@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock, patch
 
 import httpx
 
-from src import raw_client, sse
+from trae_relay import raw_client, sse
 
 
 REAL_HTTPX_CLIENT = httpx.Client
@@ -343,7 +343,7 @@ class TraeCodeRawBodyTests(unittest.TestCase):
         self.assertEqual(body["config_source"], 2)
 
     def test_traecode_headers_use_new_app_id_without_legacy_extra(self):
-        with patch("src.trae_client.build_headers", return_value={}):
+        with patch("trae_relay.trae_client.build_headers", return_value={}):
             headers = raw_client.build_traecode_headers(
                 "https://gateway.example",
                 "jwt",
@@ -366,7 +366,7 @@ class TraeCodeRawBodyTests(unittest.TestCase):
     def test_traecode_headers_fall_back_to_billing_identity(self):
         with (
             patch.object(raw_client.auth, "get_user_id", return_value="stale-global-user"),
-            patch("src.trae_client.build_headers", return_value={}),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
         ):
             headers = raw_client.build_traecode_headers(
                 "https://gateway.example",
@@ -385,7 +385,7 @@ class TraeCodeRawBodyTests(unittest.TestCase):
         token = _jwt({"sub": "jwt-user", "data": {"id": "nested-user"}})
         with (
             patch.object(raw_client.auth, "get_user_id", return_value="global-user"),
-            patch("src.trae_client.build_headers", return_value={}) as build_headers,
+            patch("trae_relay.trae_client.build_headers", return_value={}) as build_headers,
         ):
             headers = raw_client.build_traecode_headers(
                 "https://gateway.example",
@@ -421,7 +421,7 @@ class TraeCodeRawBodyTests(unittest.TestCase):
                 "ppeEnvName": "boe-test",
             },
         }
-        with patch("src.trae_client.build_headers", return_value={}):
+        with patch("trae_relay.trae_client.build_headers", return_value={}):
             headers = raw_client.build_traecode_headers(
                 "https://gateway.example",
                 "opaque-token",
@@ -449,7 +449,7 @@ class TraeCodeRawBodyTests(unittest.TestCase):
 
     def test_traecode_custom_headers_cannot_override_bound_identity_or_function(self):
         token = _jwt({"data": {"id": "bound-user"}})
-        with patch("src.trae_client.build_headers", return_value={}):
+        with patch("trae_relay.trae_client.build_headers", return_value={}):
             headers = raw_client.build_traecode_headers(
                 "https://gateway.example",
                 token,
@@ -538,8 +538,8 @@ class TraeCodeRawTransportTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(raw_client.auth, "get_token", return_value="jwt"),
             patch.object(raw_client.auth, "get_user_id", return_value="user-1"),
-            patch("src.trae_client.build_headers", return_value={}),
-            patch("src.raw_client.httpx.Client", side_effect=client_factory),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
+            patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
         ):
             response = await raw_client.send_traecode_chat_request(
                 [{"role": "user", "content": "hello"}],
@@ -599,7 +599,7 @@ class TraeCodeRawTransportTests(unittest.IsolatedAsyncioTestCase):
                     return client
 
                 with (
-                    patch("src.trae_client.build_headers", return_value={}),
+                    patch("trae_relay.trae_client.build_headers", return_value={}),
                     patch.object(
                         raw_client,
                         "resolve_traecode_base_urls",
@@ -615,7 +615,7 @@ class TraeCodeRawTransportTests(unittest.IsolatedAsyncioTestCase):
                             return_value=raw_client.resolve_traecode_model("glm-5.2")
                         ),
                     ),
-                    patch("src.raw_client.httpx.Client", side_effect=client_factory),
+                    patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
                 ):
                     with self.assertRaises(raw_client.TraeCodeRateLimitError) as raised:
                         await raw_client.send_traecode_chat_request(
@@ -667,7 +667,7 @@ class TraeCodeRawTransportTests(unittest.IsolatedAsyncioTestCase):
                     return client
 
                 with (
-                    patch("src.trae_client.build_headers", return_value={}),
+                    patch("trae_relay.trae_client.build_headers", return_value={}),
                     patch.object(
                         raw_client,
                         "resolve_traecode_base_urls",
@@ -680,7 +680,7 @@ class TraeCodeRawTransportTests(unittest.IsolatedAsyncioTestCase):
                             return_value=raw_client.resolve_traecode_model("glm-5.2")
                         ),
                     ),
-                    patch("src.raw_client.httpx.Client", side_effect=client_factory),
+                    patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
                 ):
                     with self.assertRaises(raw_client.TraeCodeRateLimitError) as raised:
                         await raw_client.send_traecode_chat_request(
@@ -732,7 +732,7 @@ class TraeCodeRawTransportTests(unittest.IsolatedAsyncioTestCase):
                     return REAL_HTTPX_CLIENT(transport=transport, **kwargs)
 
                 with (
-                    patch("src.trae_client.build_headers", return_value={}),
+                    patch("trae_relay.trae_client.build_headers", return_value={}),
                     patch.object(
                         raw_client,
                         "resolve_traecode_base_urls",
@@ -745,7 +745,7 @@ class TraeCodeRawTransportTests(unittest.IsolatedAsyncioTestCase):
                             return_value=raw_client.resolve_traecode_model("glm-5.2")
                         ),
                     ),
-                    patch("src.raw_client.httpx.Client", side_effect=client_factory),
+                    patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
                 ):
                     response = await raw_client.send_traecode_chat_request(
                         [{"role": "user", "content": "hello"}],
@@ -802,8 +802,8 @@ class TraeCodeRawTransportTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(raw_client.auth, "get_token", return_value="jwt"),
             patch.object(raw_client.auth, "get_user_id", return_value="user-1"),
-            patch("src.trae_client.build_headers", return_value={}),
-            patch("src.raw_client.httpx.Client", side_effect=client_factory),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
+            patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
         ):
             request_task = asyncio.create_task(
                 raw_client.send_traecode_chat_request(
@@ -902,7 +902,7 @@ class TraeCodeRawTransportTests(unittest.IsolatedAsyncioTestCase):
     async def test_native_function_prefers_live_traecode_provider_model_id(self):
         with (
             patch(
-                "src.trae_client.resolve_traecode_model_config",
+                "trae_relay.trae_client.resolve_traecode_model_config",
                 new=AsyncMock(
                     return_value={
                         "config_name": "glm-5",
@@ -942,7 +942,7 @@ class TraeCodeRawTransportTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_native_function_selects_max_provider_model_id(self):
         with patch(
-            "src.trae_client.resolve_traecode_model_config",
+            "trae_relay.trae_client.resolve_traecode_model_config",
             new=AsyncMock(
                 return_value={
                     "config_name": "glm-5.2",
@@ -992,13 +992,13 @@ class TraeCodeRawTransportTests(unittest.IsolatedAsyncioTestCase):
             ),
             patch.object(raw_client.auth, "get_token", return_value="jwt"),
             patch.object(raw_client.auth, "get_user_id", return_value="user-1"),
-            patch("src.trae_client.build_headers", return_value={}),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
             patch.dict(
                 os.environ,
                 {"TRAE_CODE_BASE_URL": "", "TRAE_MODEL_API_HOST": ""},
                 clear=False,
             ),
-            patch("src.raw_client.httpx.Client", side_effect=client_factory),
+            patch("trae_relay.raw_client.httpx.Client", side_effect=client_factory),
             patch.object(
                 raw_client,
                 "resolve_traecode_model_for_request",

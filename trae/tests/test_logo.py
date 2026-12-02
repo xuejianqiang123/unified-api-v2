@@ -7,7 +7,7 @@ from pathlib import Path
 
 from fastapi.testclient import TestClient
 
-from src import main as main_module
+from trae_relay import main as main_module
 
 
 class LogoFaviconTests(unittest.TestCase):

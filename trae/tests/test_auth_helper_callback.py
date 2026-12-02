@@ -18,7 +18,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 from fastapi.testclient import TestClient
 
-from src import main
+from trae_relay import main
 
 
 def _available_listener_port() -> int:

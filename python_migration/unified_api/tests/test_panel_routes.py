@@ -240,8 +240,10 @@ def test_accounts_aggregates_five_pools_against_fixture(tmp_path):
     c = _make_app(tmp_path)
     _login(c)
     data = c.get("/api/panel/accounts").json()["data"]["pools"]
-    assert [p["pool"] for p in data] == ["trae", "relay", "doubao", "loomy", "codearts"]
-    assert all(p["exists"] for p in data)
+    # M4 一期：workbuddy 读面接入（Spec §3②），由五池扩为六池；fixture 无 auths/ 故该池 exists:false。
+    assert [p["pool"] for p in data] == ["trae", "relay", "doubao", "loomy", "codearts", "workbuddy"]
+    assert all(p["exists"] for p in data[:5])
+    assert data[-1]["exists"] is False and data[-1]["rows"] == []
     by = {p["pool"]: p for p in data}
 
     t = by["trae"]

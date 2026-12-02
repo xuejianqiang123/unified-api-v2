@@ -70,6 +70,8 @@ class ProdConfig:
     auth_dir: str = "./auths"
     api_keys: list[dict[str, Any]] = field(default_factory=list)
     daily_credit_limit: float = 0.0
+    # —— L7 增量字段（global 段；enabled 缺省 true = Go 默认，逃生门显式 false）——
+    global_cfg: dict[str, Any] = field(default_factory=dict)
 
     def to_log(self) -> dict[str, Any]:
         """可安全写日志/响应视图：api_key 只留 sha256 前 12 位指纹。
@@ -89,6 +91,7 @@ class ProdConfig:
             "pool_selection_mode": self.pool.get("selection_mode", ""),
             "relay_selection_mode": relay_selection_mode(self),
             "session_sticky_enabled": bool(self.session_sticky.get("enabled")),
+            "global_enabled": global_enabled(self),  # L7：仅布尔指纹，base/key 绝不入日志
             "admin_enabled": bool(self.admin.get("enabled")),
             "metrics_enabled": bool(self.metrics.get("enabled")),
             "state_file": self.state_file,
@@ -183,6 +186,57 @@ def model_ids(cfg: ProdConfig) -> list[str]:
                   if isinstance(k, str) and k and isinstance(v, dict))
 
 
+def _duration_seconds(value: Any, field_name: str, default: str) -> int:
+    """Go duration 串解析（"30m"/"5m"/"45s"/"1h"）；缺省回落 Go 默认。
+
+    只接受非负整数 + 单后缀 s/m/h；非法值大声拒启动（不在运行期静默当默认）。
+    """
+    text = value.strip().lower() if isinstance(value, str) else default
+    if text.endswith("s"):
+        mult, body = 1, text[:-1]
+    elif text.endswith("m"):
+        mult, body = 60, text[:-1]
+    elif text.endswith("h"):
+        mult, body = 3600, text[:-1]
+    else:
+        raise ValueError(f"session_sticky.{field_name}: 需为时长串（如 30m/5m/45s）")
+    if not body.isdigit():
+        raise ValueError(f"session_sticky.{field_name}: 需为非负整数 + 单位（如 30m）")
+    return int(body) * mult
+
+
+def sticky_ttl_seconds(cfg: ProdConfig) -> int:
+    """session_sticky.ttl（缺省 "30m" = Go DefaultConfig:365）。"""
+    sticky = cfg.session_sticky if isinstance(cfg.session_sticky, dict) else {}
+    return _duration_seconds(sticky.get("ttl"), "ttl", "30m")
+
+
+def sticky_gc_seconds(cfg: ProdConfig) -> int:
+    """session_sticky.gc_interval（缺省 "5m" = Go DefaultConfig:366）。"""
+    sticky = cfg.session_sticky if isinstance(cfg.session_sticky, dict) else {}
+    return _duration_seconds(sticky.get("gc_interval"), "gc_interval", "5m")
+
+
+def global_enabled(cfg: ProdConfig) -> bool:
+    """L7 global.enabled（Go config.go:332-334 缺省 true）；仅显式 false 为逃生门。
+
+    raw JSON 的 bool 语义：缺省/非 dict → true；显式 false → false；非 bool 值
+    （字符串/数字）大声拒绝，不静默当 false（配错开关比配错值更危险）。
+    """
+    gp = cfg.global_cfg if isinstance(cfg.global_cfg, dict) else {}
+    raw = gp.get("enabled", True)
+    if isinstance(raw, bool):
+        return raw
+    raise ValueError("global.enabled: 需为布尔值（缺省 true；false = 纯 CN 逃生门）")
+
+
+def global_base(cfg: ProdConfig, kind: str) -> str:
+    """L7 chat_base/billing_base 覆盖；空 = 回落调用方内置默认（Go D5）。"""
+    gp = cfg.global_cfg if isinstance(cfg.global_cfg, dict) else {}
+    value = gp.get(f"{kind}_base", "")
+    return value.strip() if isinstance(value, str) else ""
+
+
 def relay_selection_mode(cfg: ProdConfig) -> str:
     """relay 选号模式：providers.relay.selection_mode，空 → "sticky"（G12）。
 
@@ -216,6 +270,11 @@ def load_prod_config(raw: bytes) -> ProdConfig:
     admin = obj.get("admin") if isinstance(obj.get("admin"), dict) else {}
     metrics = obj.get("metrics") if isinstance(obj.get("metrics"), dict) else {}
     budget = obj.get("budget") if isinstance(obj.get("budget"), dict) else {}
+    global_cfg = obj.get("global") if isinstance(obj.get("global"), dict) else {}
+    # L7 global.enabled：加载期大声校验（缺省 true），非 bool 拒启动；赋回 dict 让
+    # global_enabled()/global_base() 单一取数口径（默认值只在该函数落一次）。
+    if "enabled" in global_cfg and not isinstance(global_cfg["enabled"], bool):
+        raise ValueError("global.enabled: 需为布尔值（缺省 true；false = 纯 CN 逃生门）")
     relay = providers.get("relay") if isinstance(providers.get("relay"), dict) else {}
     # budget.daily_credit_limit（L8）：0 = 「不限」哨兵**不回落默认**（把 0 改写成
     # 某个默认上限 = 在老部署上凭空开始拒请求）；负值拒启动（Go config.go:702-703）。
@@ -242,4 +301,5 @@ def load_prod_config(raw: bytes) -> ProdConfig:
         auth_dir=_text(obj, "auth_dir", "./auths"),
         api_keys=_normalize_api_keys(obj.get("api_keys"), _text(obj, "api_key")),
         daily_credit_limit=daily_limit,
+        global_cfg=global_cfg,
     )

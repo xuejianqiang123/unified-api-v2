@@ -1,0 +1,8 @@
+{ "steps": [
+  { "op": "tab", "url": "http://127.0.0.1:8954/", "width": 375, "height": 900 },
+  { "op": "wait", "ms": 1700 },
+  { "op": "eval", "tag": "buttons-375", "expr": "JSON.stringify([...document.querySelectorAll('button')].map(b=>{const r=b.getBoundingClientRect();return {id:b.id||'',cls:(typeof b.className==='string'?b.className:'').split(' ')[0],w:Math.round(r.width),h:Math.round(r.height)}}))" },
+  { "op": "eval", "tag": "refresh-375", "expr": "JSON.stringify((()=>{const b=document.getElementById('btn-refresh');const r=b.getBoundingClientRect();return {w:Math.round(r.width),h:Math.round(r.height)}})())" },
+  { "op": "shot", "path": "qa-b2-main375.png" },
+  { "op": "close" }
+] }

@@ -1,4 +1,4 @@
-FROM python:3.11-slim
+FROM python:3.13-slim
 
 ARG RELAY_BUILD_REVISION=local
 
@@ -22,13 +22,13 @@ RUN groupadd --system --gid 999 relay \
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
-COPY src ./src
+COPY trae_relay ./trae_relay
 
 COPY web_login.py .
 COPY start_auth.bat .
 COPY start_auth.sh .
 
-RUN python -m src.auth_helper \
+RUN python -m trae_relay.auth_helper \
     && chown -R relay:relay /app /home/app \
     && chmod -R u+rwX,go+rX /app
 
@@ -39,4 +39,4 @@ EXPOSE 8000
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD python -c "import os, urllib.request; urllib.request.urlopen('http://127.0.0.1:' + os.environ.get('PORT', '8000') + '/healthz', timeout=2)"
 
-CMD ["sh", "-c", "uvicorn src.main:app --host ${HOST:-0.0.0.0} --port ${PORT:-8000}"]
+CMD ["sh", "-c", "uvicorn trae_relay.main:app --host ${HOST:-0.0.0.0} --port ${PORT:-8000}"]

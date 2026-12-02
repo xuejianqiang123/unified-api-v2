@@ -250,16 +250,17 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
     </section>
 
     <section data-v="accounts" hidden>
-      <div class="panel"><div class="panel-h"><span>账号 <span class="small muted">只读汇总 · 管理操作在 M4 排期</span></span>
+      <div class="panel"><div class="panel-h"><span>账号 <span class="small muted">导入已开放 · 启停/排序二期</span></span>
         <span class="row" style="gap:6px;flex-wrap:wrap">
-          <span class="dd" id="dd-wb" style="display:none">
+          <button class="ghost" onclick="openM4Import()">导入账号</button>
+          <span class="dd" id="dd-wb">
             <button class="ghost" onclick="toggleDD('dd-wb')">WorkBuddy ▾</button>
             <div class="dd-menu">
               <a onclick="closeDD();openWBImport()">JSON 导入</a>
               <a onclick="closeDD();openWBOAuth()">OAuth 登录</a>
             </div>
           </span>
-          <span class="dd" id="dd-db" style="display:none">
+          <span class="dd" id="dd-db">
             <button class="ghost" onclick="toggleDD('dd-db')">豆包 ▾</button>
             <div class="dd-menu">
               <a onclick="closeDD();doubaoImportClient()">从豆包客户端导入（推荐）</a>
@@ -269,7 +270,7 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
               <a onclick="closeDD();importDoubaoLocal(this)">导入本机豆包</a>
             </div>
           </span>
-          <span class="dd" id="dd-trae" style="display:none">
+          <span class="dd" id="dd-trae">
             <button class="ghost" onclick="toggleDD('dd-trae')">Trae ▾</button>
             <div class="dd-menu">
               <a onclick="closeDD();traeWebLogin()">Web 登录（推荐）</a>
@@ -277,14 +278,14 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
               <a onclick="closeDD();importTraeLocal(this)">导入本机 Trae</a>
             </div>
           </span>
-          <span class="dd" id="dd-loomy" style="display:none">
+          <span class="dd" id="dd-loomy">
             <button class="ghost" onclick="toggleDD('dd-loomy')">Loomy ▾</button>
             <div class="dd-menu">
               <a onclick="closeDD();loomyWebLogin()">Web 登录（推荐）</a>
               <a onclick="closeDD();importLoomyLocal(this)">导入本机 Loomy</a>
             </div>
           </span>
-          <span class="dd" id="dd-ca" style="display:none">
+          <span class="dd" id="dd-ca">
             <button class="ghost" onclick="toggleDD('dd-ca')">CodeArts ▾</button>
             <div class="dd-menu">
               <a onclick="closeDD();codeArtsWebLogin()">Web 登录（推荐）</a>
@@ -300,7 +301,7 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
           <button class="ghost" id="acc-mode-btn" onclick="cycleMode(this)" style="display:none">选号：—</button>
         </span></div>
         <div class="panel-b" style="padding:0"><div class="scroll"><table id="acc-all"></table></div>
-          <div class="hint" style="padding:0 16px 10px;margin:0">拖拽排序与启停暂不可用（写口在 M4 排期），当前为固定序只读。请求列最近 500 条落盘保存，重启不清零；豆包积分列为额度（hover 看口径）。relay 行只读：站点与 key 在「中转站」页管理，成功/失败取 relay.json 累计值。WorkBuddy 账号暂无读面（M4 排期），不在表内。导入/启停/排序等管理操作在 M4 排期，当前页为只读。</div>
+          <div class="hint" style="padding:0 16px 10px;margin:0">「导入账号」已开放（代码凭证写入对应 provider 文件，codearts 加密存储；写入后重启生效）。拖拽排序与启停属二期，暂不可用。请求列最近 500 条落盘保存，重启不清零；豆包积分列为额度（hover 看口径）。relay 行只读：站点与 key 在「中转站」页管理，成功/失败取 relay.json 累计值。WorkBuddy 读面已接入（auths/ 账号显示在本表）。「—」表示该 provider 无此统计，不是故障。</div>
         </div></div>
     </section>
 
@@ -2033,6 +2034,40 @@ function openDlg(title,bodyHtml,footHtml){
   document.getElementById('acct-mask').classList.add('on');
 }
 function closeDlg(){document.getElementById('acct-mask').classList.remove('on');}
+
+/* M4 一期：账号导入（POST /api/panel/import/{provider}，Spec §1）。
+   明文只在浏览器与服务端之间传输一次；codearts 服务端 UVLT1 加密落盘、明文不落日志。 */
+function openM4Import(){
+  openDlg('导入账号',
+    '<div class="note">按 provider 写入对应账号文件。codearts 凭证服务端加密存储（UVLT1），明文不落日志；写入后需重启生效。</div>'+
+    '<div class="field"><label>Provider <span class="req">*</span></label>'+
+    '<select id="imp-provider"><option value="codearts">CodeArts（加密）</option><option value="trae">Trae</option>'+
+    '<option value="doubao">豆包</option><option value="loomy">Loomy</option><option value="workbuddy">WorkBuddy</option></select></div>'+
+    '<div class="field"><label>账号 JSON（对象或数组） <span class="req">*</span></label>'+
+    '<textarea id="imp-json" placeholder=\'[{"name":"账号名","access_key_id":"...","secret_access_key":"..."}]\' style="min-height:140px"></textarea></div>'+
+    '<div class="field"><label>策略</label><select id="imp-strategy"><option value="append">追加（跳过已存在）</option>'+
+    '<option value="replace">覆盖</option></select></div>',
+    '<button class="ghost" onclick="closeDlg()">取消</button>'+
+    '<button onclick="submitM4Import()">导入</button>');
+}
+async function submitM4Import(){
+  const provider=(document.getElementById('imp-provider').value||'').trim();
+  const strategy=document.getElementById('imp-strategy').value||'append';
+  const txt=(document.getElementById('imp-json').value||'').trim();
+  if(!txt){toast('请粘贴账号 JSON',true);return;}
+  let accounts;try{accounts=JSON.parse(txt);}catch(e){toast('JSON 格式错误：'+e.message,true);return;}
+  if(!Array.isArray(accounts))accounts=[accounts];
+  if(!confirm('确认导入 '+accounts.length+' 个 '+provider+' 账号？\n写入后需重启生效，原文件已备份。'))return;
+  try{
+    const r=await post('/import/'+encodeURIComponent(provider),{accounts,strategy});
+    closeDlg();
+    toast('导入成功：新增 '+(r.imported||0)+' / 跳过 '+(r.skipped||0)+'（重启生效）');
+    loadAccounts();
+  }catch(e){
+    const m=String(e.message||'');
+    toast(m.includes('writer')?'本进程不是写者，导入被拒绝':m.includes('unauthorized')?'请先登录':m,true);
+  }
+}
 
 function openWBImport(){
   openDlg('WorkBuddy · JSON 导入',

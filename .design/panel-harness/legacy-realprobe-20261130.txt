@@ -1,0 +1,184 @@
+== UNAUTH GET /api/panel/overview
+{"ok":false,"error":{"code":"panel_unauthorized","message":"未登录或会话已过期"}}
+HTTP 401
+
+== LOGIN (POST /api/panel/login {username,password})
+{"ok":true,"data":{"expires_at":"2026-11-30T18:59:31+08:00"}}
+HTTP 200
+
+== GET /overview
+{"detail":"Not Found"}
+HTTP 404
+
+== GET /activity
+{"detail":"Not Found"}
+HTTP 404
+
+== GET /accounts
+{"ok":true,"data":{"pools":[{"pool":"trae","source":"trae/data/accounts.json","exists":true,"updated_at":"2026-11-30T16:57:54+08:00","summary":{"count":1,"enabled":1,"healthy":1},"rows":[{"id":"2091742335607939","label":"本机 cn · 2091742335607939","masked_credential":"***HuT6uc","status":"healthy","enabled":true,"updated_at":"2026-11-30T16:57:54+08:00","status_reason":null,"quota":{"value":2732.7,"unit":"点"},"credits_expiring":null,"cool_until":null,"last_err":null,"success_count":null,"err_total":null}],"status":"healthy","status_reason":null,"quota":{"value":2732.7,"unit":"点"}},{"pool":"relay","source":"data/relay.json","exists":true,"updated_at":"2026-11-29T15:18:02+08:00","summar
+== GET /pool
+{"detail":"Not Found"}
+HTTP 404
+
+== GET /trae/accounts
+{"detail":"Not Found"}
+HTTP 404
+
+== GET /loomy/accounts
+{"detail":"Not Found"}
+HTTP 404
+
+== GET /codearts/accounts
+{"detail":"Not Found"}
+HTTP 404
+
+== GET /relay/status
+{"ok":true,"data":{"endpoints":[{"name":"智能网关","base_url":"https://api.ai778899.top/v1","model_map":{"deepseek-v4-flash":"deepseek-v4.1-flash-pay10pct"},"priority":1,"key_counts":{"healthy":0,"total":1},"quota_configured":true,"quota":{"enabled":true,"mode":"amount","window_hours":5,"window_used":0,"weekly_used":1.334,"level_name":"白银权益","window_limit":1,"weekly_limit":5,"next_level_name":"黄金权益","next_level_at":25000000,"fetched_at":"2026-11-29T15:18:02.7724689+08:00","err":"","window_exhausted":false,"weekly_exhausted":false,"exhausted":false,"window_reset_in":0,"week_reset_in":28742399,"week_reset_at":"2026-11-29T15:59:59.772468Z"},"keys":[{"fingerprint":"fc89db9963
+== GET /keys
+{"detail":"Not Found"}
+HTTP 404
+
+== GET /models
+{"detail":"Not Found"}
+HTTP 404
+
+== GET /logs
+{"detail":"Not Found"}
+HTTP 404
+
+== GET /checkin
+{"detail":"Not Found"}
+HTTP 404
+
+== GET /quota
+{"detail":"Not Found"}
+HTTP 404
+
+== GET /trae/login-url
+{"detail":"Not Found"}
+HTTP 404
+
+== GET /codearts/login
+{"detail":"Not Found"}
+HTTP 404
+
+== GET /session
+{"ok":true,"data":{"username":"admin","expires_at":"2026-11-30T18:59:33+08:00"}}
+HTTP 200
+
+
+== FULL GET /api/panel/relay/status
+{
+    "ok": true,
+    "data": {
+        "endpoints": [
+            {
+                "name": "\u667a\u80fd\u7f51\u5173",
+                "base_url": "https://api.ai778899.top/v1",
+                "model_map": {
+                    "deepseek-v4-flash": "deepseek-v4.1-flash-pay10pct"
+                },
+                "priority": 1,
+                "key_counts": {
+                    "healthy": 0,
+                    "total": 1
+                },
+                "quota_configured": true,
+                "quota": {
+                    "enabled": true,
+                    "mode": "amount",
+                    "window_hours": 5,
+                    "window_used": 0,
+                    "weekly_used": 1.334,
+                    "level_name": "\u767d\u94f6\u6743\u76ca",
+                    "window_limit": 1,
+                    "weekly_limit": 5,
+                    "next_level_name": "\u9ec4\u91d1\u6743\u76ca",
+                    "next_level_at": 25000000,
+                    "fetched_at": "2026-11-29T15:18:02.7724689+08:00",
+                    "err": "",
+                    "window_exhausted": false,
+                    "weekly_exhausted": false,
+                    "exhausted": false,
+                    "window_reset_in": 0,
+                    "week_reset_in": 28742399,
+                    "week_reset_at": "2026-11-29T15:59:59.772468Z"
+                },
+                "keys": [
+                    {
+                        "fingerprint": "fc89db99637031db",
+                        "label": "sk-***kz0n",
+                        "name": "",
+                        "priority": 0,
+                        "state": "disabled",
+                        "enabled": false,
+                        "cool_until": "2026-11-28T23:05:23.2917519+08:00",
+                        "cool_remaining_sec": 28652723,
+                        "cool_kind": "auth",
+                        "consec_fails": 3,
+                        "success_count": 325,
+                        "err_total": 3,
+                        "last_err": "[insufficient_user_quota] \u5f53\u524d\u4f59\u989d\u4e3a\u8d1f 2.3357 \u5143\uff0c\u65e0\u6cd5\u4f7f\u7528\u6743\u76ca\u62b5\u6263\uff0c\u8bf7\u5148\u5145\u503c (request id: 202611281305219400086558268d9d6A3jWfMm0)",
+                        "last_success": "2026-11-28T18:02:51.3612545+08:00",
+                        "last_used": "2026-11-28T21:05:22.4960197+08:00"
+                    }
+                ]
+            },
+            {
+                "name": "\u68f1\u955cAPI",
+                "base_url": "https://prismdraw.com/v1",
+                "model_map": {
+                    "deepseek-v4-flash": "deepseek-v4.1-flash"
+                },
+                "priority": 2,
+                "key_counts": {
+                    "healthy": 0,
+                    "total": 1
+                },
+                "quota_configured": false,
+                "quota": null,
+                "keys": [
+                    {
+                        "fingerprint": "9026872d673da52d",
+                        "label": "sk-***2048",
+                        "name": "",
+                        "priority": 0,
+                        "state": "disabled",
+                        "enabled": false,
+                        "cool_until": "2026-11-29T01:35:54.1207954+08:00",
+                        "cool_remaining_sec": 28661754,
+                        "cool_kind": "transient",
+== FULL GET /api/panel/accounts (pools names + first row keys)
+pool names: ['trae', 'relay', 'doubao', 'loomy', 'codearts']
+row keys: ['id', 'label', 'masked_credential', 'status', 'enabled', 'updated_at', 'status_reason', 'quota', 'credits_expiring', 'cool_until', 'last_err', 'success_count', 'err_total']
+top-level data keys: ['pools']
+== POST /relay/key/priority {fingerprint,priority:2}
+{"ok":false,"error":{"code":"writer_not_owner","message":"本进程不是 relay.json 写者，写操作已被单写者护栏拒绝"}}
+HTTP 503
+
+== POST /relay/quota/credential {name,user,pass} (legacy 字段名)
+{"ok":false,"error":{"code":"writer_not_owner","message":"本进程不是 relay.json 写者，写操作已被单写者护栏拒绝"}}
+HTTP 503
+
+== POST /relay/quota/clear {name} (legacy 路径)
+{"detail":"Not Found"}
+HTTP 404
+
+== POST /relay/key/test {fingerprint,model}
+{"ok":false,"error":{"code":"writer_not_owner","message":"本进程不是 relay.json 写者，写操作已被单写者护栏拒绝"}}
+HTTP 503
+
+== POST /pool/mode {mode}
+{"detail":"Not Found"}
+HTTP 404
+
+== POST /checkin
+{"detail":"Not Found"}
+HTTP 404
+
+== POST /test {model,messages,stream}
+{"detail":"Not Found"}
+HTTP 404
+
+== POST /relay/key/priority 还原 priority:1
+{"ok":false,"error":{"code":"writer_not_owner","message":"本进程不是 relay.json 写者，写操作已被单写者�

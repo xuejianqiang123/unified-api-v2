@@ -3,7 +3,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from src import auth, main as main_module
+from trae_relay import auth, main as main_module
 
 
 def _token(account_id: str) -> str:

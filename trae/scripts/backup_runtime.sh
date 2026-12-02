@@ -22,11 +22,11 @@ if [[ "$was_running" == "true" ]]; then
 fi
 
 docker commit --pause=false "$container" "$image" >"$backup_dir/IMAGE_ID"
-docker cp "$container:/app/src" "$backup_dir/container-src" >/dev/null
+docker cp "$container:/app/trae_relay" "$backup_dir/container-src" >/dev/null
 tar -C "$backup_dir" -czf "$backup_dir/container-src.tar.gz" container-src
 rm -rf "$backup_dir/container-src"
 
-host_items=(src Dockerfile docker-compose.yml requirements.txt web_login.py start_auth.bat)
+host_items=(trae_relay Dockerfile docker-compose.yml requirements.txt web_login.py start_auth.bat)
 [[ -f "$project_root/.env" ]] && host_items+=(.env)
 [[ -d "$project_root/data" ]] && host_items+=(data)
 tar -C "$project_root" -czf "$backup_dir/host-state.tar.gz" "${host_items[@]}"

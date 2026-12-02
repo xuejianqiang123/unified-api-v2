@@ -1,0 +1,20 @@
+{
+  "steps": [
+    { "op": "tab", "url": "about:blank", "width": 1440, "height": 900, "tag": "open" },
+    { "op": "network", "latency": 2500, "download": 80000, "tag": "throttle" },
+    { "op": "eval", "tag": "nav", "expr": "location.href = 'http://127.0.0.1:8951/', 'navigating'" },
+    { "op": "wait", "ms": 7000 },
+    { "op": "eval", "tag": "skeleton-state", "expr": "(() => { const b = document.body; if (!b) return { noBody: true }; const sk = document.querySelector('tr[aria-hidden=\"true\"], .skel, [class*=skel]'); return { found: !!sk, skelHtml: sk ? sk.outerHTML.slice(0, 160) : null, bodyText: b.innerText.slice(0, 120) }; })()" },
+    { "op": "shot", "path": "qa-skeleton-1440.png" },
+    { "op": "wait", "ms": 3500 },
+    { "op": "eval", "tag": "loaded", "expr": "(() => ({ rows: document.querySelectorAll('tr.pool-row[data-row]').length }))()" },
+    { "op": "network", "latency": 2500, "download": 80000, "tag": "throttle2" },
+    { "op": "clickSel", "selector": "#btn-refresh", "tag": "refresh-throttled" },
+    { "op": "wait", "ms": 500 },
+    { "op": "eval", "tag": "refreshing-state", "expr": "(() => ({ loadingVisible: !document.getElementById('meta-loading').classList.contains('hidden'), loadingText: document.getElementById('meta-loading').textContent.trim(), tsDim: document.getElementById('meta-ts').classList.contains('is-dim'), rowsKept: document.querySelectorAll('tr.pool-row[data-row]').length, spin: document.getElementById('refresh-icon').classList.contains('spin'), bannerHidden: document.getElementById('banner').classList.contains('hidden') }))()" },
+    { "op": "shot", "path": "qa-refreshing-1440.png" },
+    { "op": "network", "latency": 0, "download": -1, "tag": "unthrottle" },
+    { "op": "wait", "ms": 3000 },
+    { "op": "eval", "tag": "after-refresh-done", "expr": "(() => ({ rows: document.querySelectorAll('tr.pool-row[data-row]').length, loadingHidden: document.getElementById('meta-loading').classList.contains('hidden'), tsDim: document.getElementById('meta-ts').classList.contains('is-dim') }))()" }
+  ]
+}

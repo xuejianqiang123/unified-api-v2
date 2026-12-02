@@ -1,0 +1,11 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8956/", "width": 375, "height": 812, "tag": "erra-375-load" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "erra-375-before", "exprFile": "snapcheck.js" },
+    { "op": "eval", "tag": "erra-refresh-click-375", "expr": "document.getElementById('btn-refresh').click(), 'clicked'" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "erra-375-after", "exprFile": "snapcheck.js" },
+    { "op": "shot", "path": "qa-errafter-375.png", "fullPage": true }
+  ]
+}

@@ -2,7 +2,7 @@ import copy
 import unittest
 from unittest.mock import patch
 
-from src import main as main_module
+from trae_relay import main as main_module
 
 
 def _sequential_suffix(messages, limit):

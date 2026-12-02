@@ -10,7 +10,7 @@ from pathlib import Path
 
 import pytest
 
-from src import main
+from trae_relay import main
 
 
 def _refresh_models_source() -> str:

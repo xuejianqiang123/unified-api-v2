@@ -1,0 +1,20 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8948/", "width": 1440, "height": 900, "tag": "open" },
+    { "op": "wait", "ms": 2600 },
+    { "op": "eval", "tag": "login-if-needed", "expr": "(()=>{const m=document.getElementById('login-mask');if(m&&m.classList.contains('on')){document.getElementById('lg-user').value='admin';document.getElementById('lg-pass').value='8093252e88aefe8358293b10';document.getElementById('lg-btn').click();return{login:true}}return{login:false}})()" },
+    { "op": "wait", "ms": 3200 },
+    { "op": "eval", "tag": "models-shape", "expr": "(async()=>{const r=await fetch('/api/panel/models');const d=await r.json().catch(()=>({}));const a=(d.data&&d.data.aliases)||null;return{status:r.status,ok:d.ok,total:d.data&&d.data.total,count:a?a.length:null,sample:a&&a[0]?a[0]:null,fieldsOk:a?Array.isArray(a)&&a.every(x=>('alias'in x)&&Array.isArray(x.providers)&&('model'in x)&&('context_length'in x)&&('failover'in x)&&('auto_order'in x)):null}})()" },
+    { "op": "eval", "tag": "dropdown", "expr": "(()=>{const s=document.getElementById('test-model');return{options:s.options.length,first:s.options[0]?s.options[0].text:null,aliasCount:(document.getElementById('alias-count')||{}).textContent}})()" },
+    { "op": "eval", "tag": "handfill-model", "expr": "(()=>{const s=document.getElementById('test-model');const hasReal=[...s.options].some(o=>o.value);if(!hasReal){s.innerHTML='<option value=\"deepseek-v4-flash\">deepseek-v4-flash</option>';s.value='deepseek-v4-flash';return{filled:s.value,handfilled:true,options:s.options.length}}if(!s.value)s.value=s.options[0].value;return{filled:s.value,handfilled:false,options:s.options.length}})()" },
+    { "op": "shot", "path": "adapt-1440-testbench-ready.png", "tag": "shot-ready" },
+    { "op": "eval", "tag": "send-chat", "expr": "(()=>{const i=document.getElementById('test-input');i.value='请只回复四个字：接线验证';sendChat();return{sent:true,model:document.getElementById('test-model').value}})()" },
+    { "op": "wait", "ms": 12000 },
+    { "op": "eval", "tag": "chat-result", "expr": "(()=>{const msgs=[...document.querySelectorAll('#chat .msg')];const last=msgs[msgs.length-1];return{msgCount:msgs.length,lastClass:last?last.className:null,lastText:last?last.textContent.slice(0,80):null,hint:document.getElementById('chat-hint').textContent}})()" },
+    { "op": "shot", "path": "adapt-1440-testbench-chat.png", "tag": "shot-chat" },
+    { "op": "eval", "tag": "go-logs", "expr": "(()=>{goView('logs');return{ok:true}})()" },
+    { "op": "wait", "ms": 1600 },
+    { "op": "eval", "tag": "logs-test-row", "expr": "(()=>{const rows=[...document.querySelectorAll('#log-recent tr')].slice(1,3).map(r=>r.textContent.slice(0,90));return{top2:rows}})()" },
+    { "op": "shot", "path": "adapt-1440-logs-after-test.png", "tag": "shot-logs" }
+  ]
+}

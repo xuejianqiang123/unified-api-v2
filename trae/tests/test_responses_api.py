@@ -15,8 +15,8 @@ os.environ.setdefault("TRAE_CLI_COMMAND", FAKE_CMD)
 
 from fastapi.testclient import TestClient
 
-from src import main, responses_api
-from src.cli_client import CliEvent
+from trae_relay import main, responses_api
+from trae_relay.cli_client import CliEvent
 
 
 AUTH_HEADERS = {"Authorization": "Bearer responses-key"}
@@ -108,8 +108,8 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
     def setUp(self):
         responses_api._RESPONSE_SESSIONS.clear()
         self.client = TestClient(main.app)
-        self.api_keys = patch("src.main.API_KEYS", ["responses-key"])
-        self.mode = patch("src.main.UPSTREAM_MODE", "cli")
+        self.api_keys = patch("trae_relay.main.API_KEYS", ["responses-key"])
+        self.mode = patch("trae_relay.main.UPSTREAM_MODE", "cli")
         self.api_keys.start()
         self.mode.start()
 
@@ -135,7 +135,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 },
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             first = self.client.post(
                 "/v1/responses",
                 json={"model": "auto", "input": "first question"},
@@ -182,7 +182,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 },
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             first = self.client.post(
                 "/v1/responses",
                 json={"model": "auto", "input": "first question"},
@@ -228,7 +228,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 },
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             first = self.client.post(
                 "/v1/responses",
                 json={
@@ -298,7 +298,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 },
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             first = self.client.post(
                 "/v1/responses",
                 json={
@@ -426,7 +426,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 },
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             first = self.client.post(
                 "/v1/responses",
                 json={
@@ -507,7 +507,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 data={"message": {"content": [{"type": "text", "text": text}]}},
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             first = self.client.post(
                 "/v1/responses",
                 json={"model": "auto", "input": "stream this", "stream": True},
@@ -559,7 +559,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 },
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             first = self.client.post(
                 "/v1/responses",
                 json={
@@ -602,7 +602,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 },
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             response = self.client.post(
                 "/v1/responses",
                 json={
@@ -821,8 +821,8 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
             )
 
         with (
-            patch("src.main._task_model_available", return_value=True),
-            patch("src.main.cli_client.stream_cli_chat", new=fake_stream),
+            patch("trae_relay.main._task_model_available", return_value=True),
+            patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream),
         ):
             response = self.client.post(
                 "/v1/responses",
@@ -868,7 +868,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 },
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             response = self.client.post(
                 "/v1/responses",
                 json={"model": "auto", "input": "hello", "stream": True},
@@ -922,7 +922,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 },
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             hidden = self.client.post(
                 "/v1/responses",
                 json={"model": "auto", "input": "hello"},
@@ -973,7 +973,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 },
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             response = self.client.post(
                 "/v1/responses",
                 json={"model": "auto", "input": "hello", "stream": True, "thinking": True},
@@ -1019,7 +1019,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 },
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             first = self.client.post(
                 "/v1/responses",
                 json={"model": "auto", "input": "hello", "thinking": True},
@@ -1162,7 +1162,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 },
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             response = self.client.post(
                 "/v1/responses",
                 json={
@@ -1252,7 +1252,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
             },
         ]
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             response = self.client.post(
                 "/v1/responses",
                 json={
@@ -1317,7 +1317,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
             "description": "Apply a patch in the caller workspace.",
             "format": {"type": "text"},
         }
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             response = self.client.post(
                 "/v1/responses",
                 json={
@@ -1358,7 +1358,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 data={"message": {"content": [{"type": "text", "text": "patched"}]}},
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             response = self.client.post(
                 "/v1/responses",
                 json={
@@ -1447,7 +1447,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 }
             ],
         }
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             response = self.client.post(
                 "/v1/responses",
                 json={
@@ -1481,7 +1481,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 data={"message": {"content": [{"type": "text", "text": "continued"}]}},
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=second_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=second_stream):
             second = self.client.post(
                 "/v1/responses",
                 json={
@@ -1518,7 +1518,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 data={"message": {"content": [{"type": "text", "text": "ready"}]}},
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             response = self.client.post(
                 "/v1/responses",
                 json={
@@ -1551,7 +1551,7 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
                 data={"message": {"content": [{"type": "text", "text": "ready"}]}},
             )
 
-        with patch("src.main.cli_client.stream_cli_chat", new=fake_stream):
+        with patch("trae_relay.main.cli_client.stream_cli_chat", new=fake_stream):
             response = self.client.post(
                 "/v1/responses",
                 json={
@@ -1907,8 +1907,8 @@ class ResponsesApiCompatibilityTests(unittest.TestCase):
         send_raw = AsyncMock(side_effect=[first, second])
 
         with (
-            patch("src.main.UPSTREAM_MODE", "raw"),
-            patch("src.main.raw_client.send_raw_chat_request", send_raw),
+            patch("trae_relay.main.UPSTREAM_MODE", "raw"),
+            patch("trae_relay.main.raw_client.send_raw_chat_request", send_raw),
         ):
             response = self.client.post(
                 "/v1/responses",

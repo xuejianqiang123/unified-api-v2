@@ -7,8 +7,8 @@ from unittest.mock import AsyncMock, patch
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.testclient import TestClient
 
-from src import main as main_module
-from src.main import app
+from trae_relay import main as main_module
+from trae_relay.main import app
 
 
 AUTH_HEADERS = {"Authorization": "Bearer smoke-key"}
@@ -40,8 +40,8 @@ class TraeWorkCustomIngressTests(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop("TRAEWORK_CUSTOM_UPSTREAM_MODE", None)
             with (
-                patch("src.main._run_remote_with_retry", remote),
-                patch("src.main.run_raw_chat", raw),
+                patch("trae_relay.main._run_remote_with_retry", remote),
+                patch("trae_relay.main.run_raw_chat", raw),
             ):
                 response = asyncio.run(
                     main_module._dispatch_chat(
@@ -61,8 +61,8 @@ class TraeWorkCustomIngressTests(unittest.TestCase):
         remote = AsyncMock(side_effect=AssertionError("explicit raw must stay raw"))
 
         with (
-            patch("src.main.run_raw_chat", raw),
-            patch("src.main._run_remote_with_retry", remote),
+            patch("trae_relay.main.run_raw_chat", raw),
+            patch("trae_relay.main._run_remote_with_retry", remote),
         ):
             response = asyncio.run(
                 main_module._dispatch_chat(
@@ -90,9 +90,9 @@ class TraeWorkCustomIngressTests(unittest.TestCase):
         )
 
         with (
-            patch("src.main.run_ide_chat", ide),
-            patch("src.main.run_raw_chat", legacy_raw),
-            patch("src.main._run_remote_with_retry", remote),
+            patch("trae_relay.main.run_ide_chat", ide),
+            patch("trae_relay.main.run_raw_chat", legacy_raw),
+            patch("trae_relay.main._run_remote_with_retry", remote),
         ):
             response = asyncio.run(
                 main_module._dispatch_chat(
@@ -131,8 +131,8 @@ class TraeWorkCustomIngressTests(unittest.TestCase):
 
         async def collect():
             with (
-                patch("src.main.run_raw_chat", raw),
-                patch("src.main._run_remote_with_retry", remote),
+                patch("trae_relay.main.run_raw_chat", raw),
+                patch("trae_relay.main._run_remote_with_retry", remote),
             ):
                 return [
                     chunk
@@ -170,8 +170,8 @@ class TraeWorkCustomIngressTests(unittest.TestCase):
             )
 
         with (
-            patch("src.main._dispatch_chat", new=fake_dispatch),
-            patch("src.main._fetch_used_credits", new=_async_none),
+            patch("trae_relay.main._dispatch_chat", new=fake_dispatch),
+            patch("trae_relay.main._fetch_used_credits", new=_async_none),
         ):
             response = self.client.post(
                 "/v1/chat/completions",
@@ -194,7 +194,7 @@ class TraeWorkCustomIngressTests(unittest.TestCase):
 
     def test_connectivity_endpoint_returns_model_capabilities(self):
         with patch(
-            "src.main.trae_client.get_models",
+            "trae_relay.main.trae_client.get_models",
             new=lambda force=False: _async_value(
                 [{"id": "glm-5.3", "object": "model", "owned_by": "trae"}]
             ),
@@ -266,8 +266,8 @@ class TraeWorkCustomIngressTests(unittest.TestCase):
             ],
         }
         with (
-            patch("src.main._dispatch_chat", new=fake_dispatch),
-            patch("src.main._fetch_used_credits", new=_async_none),
+            patch("trae_relay.main._dispatch_chat", new=fake_dispatch),
+            patch("trae_relay.main._fetch_used_credits", new=_async_none),
         ):
             response = self.client.post(
                 "/api/ide/v2/llm_raw_chat",
@@ -315,8 +315,8 @@ class TraeWorkCustomIngressTests(unittest.TestCase):
             )
 
         with (
-            patch("src.main._dispatch_chat", new=fake_dispatch),
-            patch("src.main._fetch_used_credits", new=_async_none),
+            patch("trae_relay.main._dispatch_chat", new=fake_dispatch),
+            patch("trae_relay.main._fetch_used_credits", new=_async_none),
         ):
             response = self.client.post(
                 "/api/ide/v2/llm_raw_chat",
@@ -469,8 +469,8 @@ class TraeWorkCustomIngressTests(unittest.TestCase):
         }
 
         with (
-            patch("src.main._dispatch_chat", new=fake_dispatch),
-            patch("src.main._fetch_used_credits", new=_async_none),
+            patch("trae_relay.main._dispatch_chat", new=fake_dispatch),
+            patch("trae_relay.main._fetch_used_credits", new=_async_none),
         ):
             first_response = self.client.post(
                 "/api/ide/v2/llm_raw_chat",

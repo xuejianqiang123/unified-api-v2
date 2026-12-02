@@ -30,7 +30,14 @@ from python_migration.unified_api import (
 from python_migration.unified_api.entry_schema import JsonObject
 from python_migration.unified_api.inflight import InFlightCounter
 from python_migration.unified_api.panel.gate import build_panel_state, panel_gate
-from python_migration.unified_api.panel import relay_api, relay_ctx, requests_api, test_api, models_api, provider_order, runtime_api
+from python_migration.unified_api.panel import (import_api, relay_api, relay_ctx,
+                                                requests_api, test_api, models_api,
+                                                provider_order, runtime_api, wb_import, trae_admin,
+                                                doubao_admin, codearts_import_api, wb_oauth,
+                                                wb_remove, account_admin_api, pool_obs_api,
+                                                trae_proxy_api, batch4_api,
+                                                doubao_admin_ext, loomy_api, checkin_api)
+from python_migration.unified_api import codearts_ide_import
 from python_migration.unified_api.panel.router import build_panel_router
 
 _TOOL_CHECK = "未检查"
@@ -99,6 +106,7 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
                    order_view: Any = None,
                    admin_service: Any = None,
                    account_pool: Any = None,
+                   account_source: Any = None,
                    daily_budget: Any = None) -> FastAPI:
     """构造生产 FastAPI app。依赖全部注入，便于 FakeTransport 测试。
 
@@ -118,6 +126,9 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
     cfg.daily_credit_limit 现场构造（0 = 关闭）；测试注入受控时钟实例。
     """
     app = FastAPI(title="unified-api prod S4-3", docs_url=None, redoc_url=None)
+    # 账号池接线批地基 PR1：账号源挂 app.state 供 step③ dispatch 穿线与运维观测；
+    # 本步零消费——现役 trae/relay 请求序列/头族/attempts 不变。
+    app.state.account_source = account_source
 
     panel = panel_state or build_panel_state(cfg, base=getattr(ro_fs, "base", None))
     _panel_gate = panel_gate(panel)
@@ -185,9 +196,12 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
         from python_migration.unified_api.prod_transport import RealHttpTransport
         trae_transport = RealHttpTransport()
     if dispatcher is None:
-        dispatcher = prod_dispatch.ProviderDispatcher(cfg, trae_transport, client,
-                                                      in_flight=counter,
-                                                      pref_fn=order_view.get)
+        # 账号池接线批地基 PR1：selector 缝穿线。PR1 account_source 已装配但 workbuddy
+        # client 未注入（enabled=false），selector 不会被执行——现役两 provider 零跳变。
+        _source = app.state.account_source
+        dispatcher = prod_dispatch.ProviderDispatcher(
+            cfg, trae_transport, client, in_flight=counter,
+            pref_fn=order_view.get, selector=(_source.select if _source is not None else None))
 
     # 安全说明（门禁误报依据）：/healthz 契约 §1 明确为公开探活端点，无鉴权属设计而非缺失；
     # /v1/* 鉴权 authenticate 由 withAuth 中间件（Bearer 轨）统一覆盖，路由层不重复校验。
@@ -220,7 +234,9 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
 
     # /v1/models 形状视图（G16/G9/G24 + G17/G17b，Go aliasModelList/modelList 平移）：
     # 别名表非空 → 别名条目零网络；空 → 动态路径（生产不注 fetch 缝 = 无号 → 空列表）。
-    models_view = models_listing.ModelsView(cfg, clock=SystemClock())
+    # L7：global 开关显式传模型清单（逃生门关闭 → 无 global: 条目，Go handler_models.go:184）。
+    models_view = models_listing.ModelsView(cfg, clock=SystemClock(),
+                                            global_enabled=prod_config.global_enabled(cfg))
 
     # L5 观测埋点单例（Go usagestats.go:32 / metrics.go:54 包级单例平移）：进程内
     # 一份，统一链（addReq/recordChatMetric/addTokens）与 /v1/stats、/v1/stats/reset、
@@ -291,7 +307,8 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
                                          session_id=session_id,
                                          metrics=metrics_reg, usage=usage_book,
                                          client_key=(hit or {}).get("fingerprint", ""),
-                                         daily_budget=daily)
+                                         daily_budget=daily,
+                                         groups=(hit or {}).get("groups", []))
         hdrs = dict(result.headers)
         if result.kind == "unknown_model":
             result.record(400)
@@ -433,6 +450,53 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
 
     # 面板路由组（契约 §1.5）：挂载点即 M1 六条路由，现有 5 条路由零改动。
     app.include_router(build_panel_router(panel))
+    # 旧面板 P0-1：workbuddy 导入照 Go panel_accounts.go 原路径移植（auths/ 独立文件，
+    # AuthDirWatch 自动加载）；与一期自造 import/{provider} 并存，新入口去留由用户定。
+    app.include_router(wb_import.build_wb_import_router(panel))
+    # 旧面板 P0-2：trae 启停照 Go panel_trae.go 转发壳（trae 侧 admin 端点已实现）。
+    _trae_cfg = cfg.providers.get("trae") if isinstance(cfg.providers, dict) else None
+    _trae_on = bool(isinstance(_trae_cfg, dict) and _trae_cfg.get("enabled"))
+    _trae_forwarder = trae_admin.http_trae_admin(
+        trae_transport, str(_trae_cfg.get("base_url", ""))
+        if isinstance(_trae_cfg, dict) and _trae_cfg.get("base_url")
+        else trae_admin.TRAE_DEFAULT_BASE)
+    app.include_router(trae_admin.build_trae_admin_router(
+        trae_admin=_trae_forwarder, trae_enabled=_trae_on))
+    # 旧面板批3 A1-A8：trae provider 转发壳（复用同一转发器；A6-A8 trae 侧缺端点→503）。
+    app.include_router(trae_proxy_api.build_trae_proxy_router(
+        trae_admin=_trae_forwarder, trae_enabled=_trae_on))
+    # 旧面板 P0-3：豆包本地导入照 Go panel_accounts.go:415 转发壳。Python 侧 doubao2api/
+    # 无 provider 实现 → 生产未注入 doubao_admin → 恒 503 provider_unavailable（不造假成功）。
+    app.include_router(doubao_admin.build_doubao_admin_router(doubao_admin=None))
+    # 旧面板 P0-4：codearts 导入照 Go panel_codearts.go IDE 读取语义（非粘贴 JSON）。
+    _ca_cfg = cfg.providers.get("codearts") if isinstance(cfg.providers, dict) else None
+    _ca_on = bool(isinstance(_ca_cfg, dict) and _ca_cfg.get("enabled"))
+    app.include_router(codearts_import_api.build_codearts_import_router(
+        import_fn=(lambda: codearts_ide_import.import_from_ide()) if _ca_on else None))
+    # 旧面板批1 B1：workbuddy OAuth（Python 侧无 login.exe → 未注入 runner 恒 503 不造假）。
+    app.include_router(wb_oauth.build_wb_oauth_router(oauth_runner=None))
+    # 旧面板批1 B2：workbuddy 删除（复用 app.state.account_source 的三步删除，不自建写路径）。
+    app.include_router(wb_remove.build_wb_remove_router(
+        account_source=getattr(app.state, "account_source", None)))
+    # 旧面板批2 B3/B4/B5：账号排序/启停/额度读面（既有写者 pool，不碰 relay.json）。
+    app.include_router(account_admin_api.build_account_admin_router(
+        account_source=getattr(app.state, "account_source", None), base=Path(panel.base)))
+    # 旧面板批2 B6-B9：号池/模式/活动/用量读面（复用现有 pool/activity/usage 源）。
+    app.include_router(pool_obs_api.build_pool_obs_router(
+        account_source=getattr(app.state, "account_source", None),
+        base=Path(panel.base), usage=usage_book))
+    # 旧面板批4 B10/B11 + C1-C4：codearts 脱敏读面 + 基础别名端点（复用现有源）。
+    app.include_router(batch4_api.build_batch4_router(
+        base=Path(panel.base), cfg=cfg, counter=counter, aliases=cfg.aliases,
+        pool_cfg=cfg.pool, usage=usage_book))
+    # 旧面板批5 A10-A12：doubao 管理转发壳（doubao2api 无 provider → 恒 503 不造假）。
+    app.include_router(doubao_admin_ext.build_doubao_ext_router(doubao_admin=None))
+    # 旧面板批5 A13：loomy 网关自管（list/remove 真做，本机客户端/Edge 登录诚实 503）。
+    app.include_router(loomy_api.build_loomy_router(base=Path(panel.base)))
+    # 旧面板批6 签到类（红线裁定）：C5 只读真做 / A9 trae 转发 / B12+C6 诚实 503 不盲写。
+    app.include_router(checkin_api.build_checkin_router(
+        base=Path(panel.base), trae_admin=_trae_forwarder, trae_enabled=_trae_on,
+        codearts_checkin_fn=None))  # 生产不注入签到 fn：禁盲写消耗签到资格
 
     # M2 relay 管理端点组（契约 §1.4/§3）：路由组 + 审计接线。写路径唯一——
     # HTTP → 本路由组 → 进程内 Pool 方法 → _save_locked（单写者 A 方案，
@@ -440,6 +504,11 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
     app.include_router(relay_api.build_relay_router(
         panel, pool=pool, client=client,
         writer_ok=relay_ctx.writer_ok_factory(decision, pool)))
+
+    # M4 一期：账号导入（Spec §1）。写各 provider accounts.json/auths，**不碰 relay.json**；
+    # writer_ok 复用同一写者判定闭包（影子只读 503），审计只记 provider 不记明文。
+    app.include_router(import_api.build_import_router(
+        panel, writer_ok=relay_ctx.writer_ok_factory(decision, pool)))
 
     # M3 提期（契约 v1.4 §4）：GET /api/panel/requests 请求流水只读查询 + summary。
     # 只读 data/activity.jsonl，绝不读 admin_audit.log（数据面/管理面不混）；

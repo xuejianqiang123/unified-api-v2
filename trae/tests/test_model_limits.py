@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import patch
 
-from src.model_limits import (
+from trae_relay.model_limits import (
     clamp_max_completion_tokens,
     descriptor_supports_max_mode,
 )

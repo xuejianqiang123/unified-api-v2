@@ -11,8 +11,8 @@ os.environ.setdefault("RELAY_API_KEYS", "smoke-key")
 
 from fastapi.testclient import TestClient
 
-from src import auth, trae_remote_client
-from src import main as main_module
+from trae_relay import auth, trae_remote_client
+from trae_relay import main as main_module
 
 
 class _StoreSandbox:

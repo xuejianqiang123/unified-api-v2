@@ -1,0 +1,10 @@
+﻿=== REPLAY STEP2/3 @ 2026-11-29T16:31:39.2249249+08:00 ===
+STEP2 8000 LISTEN owner=71100 healthz=200 71100_alive=True
+STEP3 dry-run at 16:31:40 gap still open=True
+CMD: python.exe -m python_migration.unified_api.watchdog --dry-run
+EXITCODE=0
+--- STDOUT (verbatim) ---
+watchdog dry_run=1 gw_listen=0 sc_listen=1 gw_starting=0 sc_starting=1
+DRY-RUN start_gateway_python cmd=cmd /c D:\AI-Workspaces\unified-api\unified-api-v2\.design\stage4_launch.cmd flags=0x08000008 reason=8900 not listening; launch Python prod gateway via launcher
+--- end stdout ---
+post-dryrun 8900 listeners=0 (dry-run must not spawn)

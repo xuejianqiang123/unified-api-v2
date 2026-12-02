@@ -1,0 +1,15 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8948/", "width": 1440, "height": 900, "tag": "open" },
+    { "op": "wait", "ms": 2600 },
+    { "op": "eval", "tag": "fill-login", "expr": "(()=>{document.getElementById('lg-user').value='admin';document.getElementById('lg-pass').value='8093252e88aefe8358293b10';document.getElementById('lg-btn').click();return{submitted:true}})()" },
+    { "op": "wait", "ms": 3400 },
+    { "op": "eval", "tag": "stub-runtime", "expr": "(()=>{window.__of=window.fetch;window.fetch=function(u,o){if(String(u).indexOf('/runtime')>=0){return Promise.resolve(new Response(JSON.stringify({ok:true,data:{in_flight:{trae:2,relay:0,doubao:1,loomy:5,codearts:9,workbuddy:3},last5m:{requests:42,ok:40,by_provider:{trae:42}},selection_mode:'priority',provider_order:{order:['trae','doubao','codearts','workbuddy','loomy','relay'],source:'override'}}}),{status:200,headers:{'Content-Type':'application/json'}}));}return window.__of(u,o);};loadOverview();return{patched:true}})()" },
+    { "op": "wait", "ms": 1600 },
+    { "op": "eval", "tag": "runtime-lit", "expr": "(()=>{const chips=document.getElementById('ov-chips').innerText;const rows=[...document.querySelectorAll('#ov-providers tr.prow')].map(tr=>[...tr.children].map(td=>td.innerText.trim()).join(' | '));const footer=([...document.querySelectorAll('#ov-providers tr')].pop()||{}).innerText||'';const hint=document.getElementById('ov-providers-hint').textContent;return{chips:chips,rows:rows,prowCount:document.querySelectorAll('#ov-providers tr.prow').length,footer:footer,modeInHint:hint.indexOf('选号：优先级')>=0,bad:(document.body.innerText.match(/undefined|NaN|\\[object/g)||[]).length}})()" },
+    { "op": "shot", "path": "selfcheck-8b-runtime-lit.png", "fullPage": true, "tag": "shot" },
+    { "op": "eval", "tag": "unpatch", "expr": "(()=>{window.fetch=window.__of;loadOverview();return{restored:true}})()" },
+    { "op": "wait", "ms": 1400 },
+    { "op": "eval", "tag": "back-to-honest", "expr": "(()=>{const chips=document.getElementById('ov-chips').innerText;return{chips:chips,honest:chips.indexOf('—')>=0}})()" }
+  ]
+}

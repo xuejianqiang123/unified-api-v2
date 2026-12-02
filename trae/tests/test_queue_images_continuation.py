@@ -10,8 +10,8 @@ from unittest.mock import patch
 from fastapi.responses import JSONResponse, StreamingResponse
 from fastapi.testclient import TestClient
 
-from src import anthropic_api, continuation, images, main as main_module, sse
-from src.main import app
+from trae_relay import anthropic_api, continuation, images, main as main_module, sse
+from trae_relay.main import app
 
 
 def _parse_chunks(chunks):
@@ -162,7 +162,7 @@ class ImageNormalizationTests(unittest.TestCase):
         )
 
     def test_raw_history_keeps_image_blocks(self):
-        from src import raw_client
+        from trae_relay import raw_client
 
         built = raw_client.build_raw_messages(
             [

@@ -5,8 +5,8 @@ import time
 import unittest
 from unittest.mock import patch
 
-from src import sse
-from src.cli_client import CliEvent
+from trae_relay import sse
+from trae_relay.cli_client import CliEvent
 
 
 async def _cli_events():

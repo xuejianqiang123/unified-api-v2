@@ -1,0 +1,11 @@
+{
+  "accounts": [
+    {
+      "name": "drill-fake-acct",
+      "cookie": "msToken=drillfake; web_id=1",
+      "device_id": "",
+      "web_id": "",
+      "note": "drill fixture"
+    }
+  ]
+}

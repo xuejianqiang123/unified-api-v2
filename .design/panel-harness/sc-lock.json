@@ -1,0 +1,26 @@
+{
+  "steps": [
+    { "op": "attach", "urlContains": "127.0.0.1:8947", "tag": "attach" },
+    { "op": "eval", "tag": "attempt-1", "expr": "(() => { document.getElementById('username').value = 'admin'; document.getElementById('password').value = 'wrong-1'; document.getElementById('btn-login').click(); return 'submitted'; })()" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "err-1", "expr": "document.getElementById('login-err').textContent" },
+    { "op": "eval", "tag": "attempt-2", "expr": "(() => { document.getElementById('username').value = 'admin'; document.getElementById('password').value = 'wrong-2'; document.getElementById('btn-login').click(); return 'submitted'; })()" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "err-2", "expr": "document.getElementById('login-err').textContent" },
+    { "op": "eval", "tag": "attempt-3", "expr": "(() => { document.getElementById('username').value = 'admin'; document.getElementById('password').value = 'wrong-3'; document.getElementById('btn-login').click(); return 'submitted'; })()" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "err-3", "expr": "document.getElementById('login-err').textContent" },
+    { "op": "eval", "tag": "attempt-4", "expr": "(() => { document.getElementById('username').value = 'admin'; document.getElementById('password').value = 'wrong-4'; document.getElementById('btn-login').click(); return 'submitted'; })()" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "err-4", "expr": "document.getElementById('login-err').textContent" },
+    { "op": "eval", "tag": "attempt-5", "expr": "(() => { document.getElementById('username').value = 'admin'; document.getElementById('password').value = 'wrong-5'; document.getElementById('btn-login').click(); return 'submitted'; })()" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "err-5", "expr": "document.getElementById('login-err').textContent" },
+    { "op": "eval", "tag": "attempt-6", "expr": "(() => { document.getElementById('username').value = 'admin'; document.getElementById('password').value = 'wrong-6'; document.getElementById('btn-login').click(); return 'submitted'; })()" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "err-6", "expr": "document.getElementById('login-err').textContent" },
+    { "op": "shot", "path": "qa-lockout.png" },
+    { "op": "wait", "ms": 3000 },
+    { "op": "eval", "tag": "err-countdown", "expr": "document.getElementById('login-err').textContent" }
+  ]
+}

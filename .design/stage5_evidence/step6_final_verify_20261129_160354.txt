@@ -1,0 +1,27 @@
+﻿=== STEP6 FINAL VERIFY @ 2026-11-29T16:03:54.4565479+08:00 ===
+--- extra prod_server PID investigation (38228) ---
+PID38228 CreationDate=11/29/2026 15:19:01 ParentPID=68212
+PID38228 CommandLine="D:/AI-Workspaces/unified-api/unified-api-v2/trae/.venv/Scripts/python.exe"  -m python_migration.unified_api.prod_server 
+--- all listeners owned by prod_server cmdlines ---
+
+LocalPort OwningProcess
+--------- -------------
+     8900         61780
+
+
+
+--- DEFINITIVE GATES ---
+Watchdog: State=Ready LastRunTime=11/29/2026 16:03:03 LastTaskResult=0 NextRunTime=11/29/2026 16:04:04
+Watchdog.Action=D:\AI-Workspaces\unified-api\unified-api-v2\trae\.venv\Scripts\python.exe -m python_migration.unified_api.watchdog
+GoTask.State=Disabled
+
+LocalPort OwningProcess
+--------- -------------
+     8909         64572
+     8900         61780
+     8000         71100
+
+
+
+GoCount=0
+relay_sha256=8548DCADACF842CE9E29ED5F44F3754289C2415072C4DF4597038F0AD73B35B0

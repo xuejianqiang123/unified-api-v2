@@ -1,0 +1,12 @@
+﻿=== OBSERVE WATCHDOG SELF-HEAL (no guard needle in cmdline) @ 2026-11-29T16:26:47.8381633+08:00 ===
+START LastRun=11/29/2026 16:26:26 NextRun=11/29/2026 16:27:27
+END 2026-11-29T16:26:48.7028133+08:00 Fired=False Up=True
+Watchdog LastRun=11/29/2026 16:26:26 LastResult=0 NextRun=11/29/2026 16:27:27
+8900 listeners=1
+8900 PID=71664 Parent=70976 Created=11/29/2026 16:26:29 Name=python.exe
+GoCount=0
+GoTaskState=Disabled
+8000_71100=True 8909_64572=True
+relay=8548DCADACF842CE9E29ED5F44F3754289C2415072C4DF4597038F0AD73B35B0
+watchdog_log=True
+[2026-11-29 16:26:29] start_gateway_python ok cmd=cmd /c D:\AI-Workspaces\unified-api\unified-api-v2\.design\stage4_launch.cmd

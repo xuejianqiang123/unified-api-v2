@@ -29,7 +29,10 @@ import os
 from pathlib import Path
 
 from python_migration.oracle.clock import SystemClock
-from python_migration.unified_api import admin_api, hotreload, pool as pool_mod, prod_config, prod_dispatch, prod_gateway, prod_transport, relay, writer_owner
+from python_migration.unified_api import (account_source, admin_api, auth, hotreload,
+                                          pool as pool_mod, prod_config, prod_dispatch,
+                                          prod_gateway, prod_transport, relay, session_router,
+                                          writer_owner)
 from python_migration.unified_api.activity_log import ActivityLog
 from python_migration.unified_api.osfs import OsFS
 from python_migration.unified_api.panel.audit import AuditLog
@@ -120,18 +123,32 @@ def build_app_from_disk(*, prod: bool = False, hotload: bool = False):
     accounts = pool_mod.Pool("data/state.json", clock=SystemClock(),
                              fs=OsFS(base=str(_ROOT)))
     accounts.load()
+    # 账号池接线批地基 PR1：凭证事实源 auths/ → auths_by_uid（完整 Auth 供选号出站），
+    # accounts 池复用 G18 单实例（不建第二份）；sticky Router 只读探针走 pool.available_uids。
+    # 构造零副作用；prod 模式才启 GC（影子验收 5：不启 GC、不写 state.json、router 零绑定）。
+    auths_by_uid = {a.uid: a for a in auth.load_dir(auth_dir)}
+    router = session_router.Router(
+        ttl_seconds=prod_config.sticky_ttl_seconds(cfg),
+        gc_seconds=prod_config.sticky_gc_seconds(cfg),
+        uid_source=lambda: accounts.available_uids())
+    if prod:
+        router.start_gc()
+    source = account_source.AccountSource(
+        accounts, auths_by_uid, router, global_enabled=prod_config.global_enabled(cfg))
     # L4 急救面（revive/refresh）：仅生产注入写者；影子只读 → 路由回 503 admin_disabled。
-    admin_service = _build_admin_service(transport, audit, accounts, auth_dir) if prod else None
+    admin_service = (_build_admin_service(transport, audit, accounts, auth_dir,
+                                          prod_config.global_enabled(cfg)) if prod else None)
     if hotload:
-        _start_hotload(cfg, accounts, auth_dir, prod)
+        _start_hotload(cfg, accounts, auth_dir, prod, auths_by_uid=auths_by_uid)
     return prod_gateway.build_prod_app(cfg, client, ro, trae_transport=transport,
                                        activity_log=activity, panel_state=panel_state,
                                        admin_service=admin_service,
-                                       account_pool=accounts)
+                                       account_pool=accounts, account_source=source)
 
 
 def _start_hotload(cfg: prod_config.ProdConfig, accounts: pool_mod.Pool,
-                   auth_dir: str, prod: bool) -> None:
+                   auth_dir: str, prod: bool,
+                   auths_by_uid: dict[str, auth.Auth] | None = None) -> None:
     """L2 热载装配（Go main.go:168-194 + :838 平移）：启动对齐 + auths watch（仅生产）
     + config watch（双模式）。
 
@@ -140,17 +157,30 @@ def _start_hotload(cfg: prod_config.ProdConfig, accounts: pool_mod.Pool,
     防已删账号复活（pool.sync_to_dir）。仅生产：影子只读纪律不写 state.json。
     """
     if prod:
-        auths = hotreload.auths_loader(auth_dir)
+        # 账号池接线批地基 PR1：单一 loader 同时刷 accounts 池态与 auths_by_uid 凭证，
+        # 防双源不同步选到已删账号（Spec §1 风险 3）。auths_loader 仍产出 dict 形供
+        # sync_to_dir，本回调额外原地刷新 auths_by_uid（不重复调 sync_to_dir，防 state 双写）。
+        def unified_loader(dir_path: str):
+            loaded = auth.load_dir(dir_path)  # 单次读，同时供池态与凭证字典
+            if auths_by_uid is not None:
+                auths_by_uid.clear()
+                auths_by_uid.update({a.uid: a for a in loaded})
+            # dict 形与 hotreload.auths_loader:268-279 逐字同构（同 realm 口径）
+            return [{"uid": a.uid, "realm": a.realm or "cn",
+                     "groups": list(a.groups or []), "nickname": a.nickname,
+                     "expires_at": int(a.expires_at or 0)} for a in loaded]
+
+        auths = unified_loader(auth_dir)
         accounts.sync_to_dir(auths)
         _log.info("loaded %d account(s) from %s", len(auths), auth_dir)  # Go main.go:172
-        hotreload.AuthDirWatch(accounts, auth_dir).start()
+        hotreload.AuthDirWatch(accounts, auth_dir, loader=unified_loader).start()
     hotreload.ConfigWatch(
         str(_ROOT / "config.json"), boot=hotreload.boot_watch_cfg(cfg),
         aliases=cfg.aliases).start()
 
 
 def _build_admin_service(transport: prod_transport.RealHttpTransport, audit: AuditLog | None,
-                         accounts: pool_mod.Pool, auth_dir: str):
+                         accounts: pool_mod.Pool, auth_dir: str, global_on: bool):
     """L4 AdminService 装配：账号状态档 data/state.json + 凭证档 auth_dir（config 同源）。
 
     G1：真实钟（冻结钟只留测试面）。data/ 路径与 data/activity.jsonl 同族 _ROOT 硬编码
@@ -158,11 +188,13 @@ def _build_admin_service(transport: prod_transport.RealHttpTransport, audit: Aud
     config.auth_dir（缺省 ./auths → _ROOT/auths，与热载/启动对齐三处同源）。
     audit 仅生产非 None（影子不落盘）。
     accounts 由 build_app_from_disk 单实例供给（G18 /status 同源，不重复构建）。
+    global_on 来自 config global.enabled（L7 配驱动，缺省 true = Go 默认；显式 false
+    逃生门）；逐处显式传参，不恢复 auth 隐式全局态（auth.py:357-358 纪律）。
     """
     return admin_api.AdminService(
         accounts=accounts, auth_dir=auth_dir,
         transport_send=transport.send, audit=audit,
-        global_enabled=False)  # L7 global 双域未接线：refresh 走 CN 基域（Go 缺省同）
+        global_enabled=global_on)
 
 
 def _load_state(ro: ReadOnlyOsFS, path: str) -> dict:

@@ -1,8 +1,8 @@
 import unittest
 from unittest.mock import patch
 
-from src import trae_remote_client
-from src.sse import EmptyUpstreamResponse
+from trae_relay import trae_remote_client
+from trae_relay.sse import EmptyUpstreamResponse
 
 
 class RemoteFirstEventErrorGuardTests(unittest.IsolatedAsyncioTestCase):

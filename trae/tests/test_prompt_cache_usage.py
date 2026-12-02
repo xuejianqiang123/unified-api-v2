@@ -3,8 +3,8 @@
 import json
 import unittest
 
-from src import anthropic_api, raw_client, responses_api, sse
-from src.token_usage import usage_details
+from trae_relay import anthropic_api, raw_client, responses_api, sse
+from trae_relay.token_usage import usage_details
 
 
 class PromptCacheUsageTests(unittest.TestCase):

@@ -6,7 +6,7 @@ import json
 import unittest
 from typing import Any
 
-from src import cli_client, sse
+from trae_relay import cli_client, sse
 
 
 TOOLS = [

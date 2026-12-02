@@ -1,0 +1,29 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8951/", "width": 1440, "height": 400, "tag": "open-short" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "focus-sync", "expr": "(() => { const b = document.getElementById('quota-info'); b.focus(); return { syncActive: document.activeElement.id || document.activeElement.tagName }; })()" },
+    { "op": "wait", "ms": 400 },
+    { "op": "eval", "tag": "focus-async", "expr": "(() => ({ active: document.activeElement.id || document.activeElement.tagName, tipHidden: document.getElementById('tooltip').classList.contains('hidden') }))()" },
+    { "op": "key", "keys": ["TAB"], "tag": "tab-1" },
+    { "op": "eval", "tag": "after-tab", "expr": "(() => ({ active: document.activeElement.id || document.activeElement.tagName + '.' + String(document.activeElement.className).slice(0, 20), outline: getComputedStyle(document.activeElement).outline }))()" },
+
+    { "op": "eval", "tag": "scroll-for-flip", "expr": "(() => { const r = document.getElementById('quota-info').getBoundingClientRect(); window.scrollTo(0, window.scrollY + r.top - 20); return { scrolledTo: Math.round(window.scrollY), trigTopNow: Math.round(document.getElementById('quota-info').getBoundingClientRect().top) }; })()" },
+    { "op": "wait", "ms": 300 },
+    { "op": "hover", "selector": "#quota-info", "tag": "hover-flip" },
+    { "op": "wait", "ms": 400 },
+    { "op": "eval", "tag": "tip-flip2", "expr": "(() => { const tip = document.getElementById('tooltip'); const trigger = document.getElementById('quota-info'); const r = tip.getBoundingClientRect(); const tr = trigger.getBoundingClientRect(); return { hidden: tip.classList.contains('hidden'), tipTop: Math.round(r.top), tipBottom: Math.round(r.bottom), trigTop: Math.round(tr.top), trigBottom: Math.round(tr.bottom), flippedBelow: r.top >= tr.bottom, inViewport: r.left >= 0 && r.right <= innerWidth && r.top >= 0 }; })()" },
+    { "op": "shot", "path": "qa-tooltip-flipdown.png" },
+
+    { "op": "tab", "url": "http://127.0.0.1:8951/", "width": 1440, "height": 900, "tag": "open-marker" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "clickSel", "selector": "tr.pool-row[data-row='1'] .chev", "tag": "expand" },
+    { "op": "wait", "ms": 500 },
+    { "op": "eval", "tag": "open-marker-check", "expr": "(() => { const td = document.querySelector(\"tr.pool-row.is-open td.c-pool\"); return { found: !!td, boxShadow: td ? getComputedStyle(td).boxShadow : null }; })()" },
+
+    { "op": "tab", "url": "http://127.0.0.1:8951/", "width": 375, "height": 812, "tag": "open-375-targets" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "targets-375", "expr": "(() => [...document.querySelectorAll('button, a, input, select, [role=button], [data-toggle]')].map((el) => { const r = el.getBoundingClientRect(); return { tag: el.tagName, cls: String(el.className).slice(0, 24), w: Math.round(r.width), h: Math.round(r.height), txt: (el.textContent || '').trim().slice(0, 8) }; }).filter((x) => x.w > 0))()" },
+    { "op": "eval", "tag": "hitprobe-refresh", "expr": "(() => { const b = document.getElementById('btn-refresh'); const r = b.getBoundingClientRect(); const pts = { above: [r.x + r.width / 2, r.y - 6], below: [r.x + r.width / 2, r.y + r.height + 6], left: [r.x - 6, r.y + r.height / 2], right: [r.x + r.width + 6, r.y + r.height / 2] }; const out = {}; for (const k in pts) { const el = document.elementFromPoint(pts[k][0], pts[k][1]); out[k] = el ? el.tagName + '.' + String(el.className).slice(0, 16) : 'outside'; } out.rect = { w: Math.round(r.width), h: Math.round(r.height) }; return out; })()" }
+  ]
+}

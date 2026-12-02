@@ -14,7 +14,7 @@ import sys
 # UPSTREAM_MODE=ide 是硬性要求：本机 Trae CN 账号在 remote 通道下无模型权限。
 os.environ.setdefault("UPSTREAM_MODE", "ide")
 
-# 切到脚本所在目录，保证 data/ 与 src/ 的相对路径与 run.cmd 一致。
+# 切到脚本所在目录，保证 data/ 与 trae_relay/ 的相对路径与 run.cmd 一致。
 BASE = os.path.dirname(os.path.abspath(__file__))
 os.chdir(BASE)
 sys.path.insert(0, BASE)
@@ -28,7 +28,7 @@ import uvicorn  # noqa: E402  （必须放在重定向之后，确保导入期�
 
 if __name__ == "__main__":
     uvicorn.run(
-        "src.main:app",
+        "trae_relay.main:app",
         host="127.0.0.1",
         port=8000,
         log_level="warning",

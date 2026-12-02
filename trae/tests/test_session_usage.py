@@ -6,7 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from src import session_usage, sse
+from trae_relay import session_usage, sse
 
 
 class SessionUsageTests(unittest.IsolatedAsyncioTestCase):

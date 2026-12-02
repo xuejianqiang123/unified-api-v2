@@ -9,8 +9,8 @@ from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
-from src import raw_client, trae_client
-from src.model_limits import descriptor_multimodal
+from trae_relay import raw_client, trae_client
+from trae_relay.model_limits import descriptor_multimodal
 
 
 class ModelDescriptorCapabilityTests(unittest.TestCase):
@@ -333,7 +333,7 @@ class CheckinDeviceTests(unittest.TestCase):
                 return FakeResponse()
 
         fake_client = FakeClient()
-        with patch("src.trae_client.httpx.AsyncClient", return_value=fake_client):
+        with patch("trae_relay.trae_client.httpx.AsyncClient", return_value=fake_client):
             result = asyncio.run(
                 trae_client._post_checkin(
                     "/trae/api/v2/ug/checkin_credits/claim",
@@ -354,7 +354,7 @@ class CheckinDeviceTests(unittest.TestCase):
         upstream = AsyncMock(
             return_value={"code": 9074, "message": "operation too frequent"}
         )
-        with patch("src.trae_client._post_checkin", new=upstream):
+        with patch("trae_relay.trae_client._post_checkin", new=upstream):
             result = asyncio.run(
                 trae_client.claim_checkin_credits("token-1", "account-1")
             )
@@ -383,7 +383,7 @@ class CheckinDeviceTests(unittest.TestCase):
             async def post(self, url, json, headers):
                 return FakeResponse()
 
-        with patch("src.trae_client.httpx.AsyncClient", return_value=FakeClient()):
+        with patch("trae_relay.trae_client.httpx.AsyncClient", return_value=FakeClient()):
             with self.assertRaisesRegex(RuntimeError, "must be boolean"):
                 asyncio.run(
                     trae_client._post_checkin(
@@ -411,7 +411,7 @@ class CheckinDeviceTests(unittest.TestCase):
             async def post(self, url, json, headers):
                 return FakeResponse()
 
-        with patch("src.trae_client.httpx.AsyncClient", return_value=FakeClient()):
+        with patch("trae_relay.trae_client.httpx.AsyncClient", return_value=FakeClient()):
             result = asyncio.run(
                 trae_client._post_checkin(
                     "/trae/api/v2/ug/checkin_credits/status",
@@ -788,7 +788,7 @@ class SessionUsageTests(unittest.IsolatedAsyncioTestCase):
                 return Response()
 
         client = Client()
-        with patch("src.trae_client.httpx.AsyncClient", return_value=client):
+        with patch("trae_relay.trae_client.httpx.AsyncClient", return_value=client):
             result = await trae_client.fetch_session_usage(
                 "user-message-1",
                 "jwt-token",
@@ -844,7 +844,7 @@ class SessionUsageTests(unittest.IsolatedAsyncioTestCase):
             async def post(self, *_args, **_kwargs):
                 return Response()
 
-        with patch("src.trae_client.httpx.AsyncClient", return_value=Client()):
+        with patch("trae_relay.trae_client.httpx.AsyncClient", return_value=Client()):
             result = await trae_client.fetch_session_usage("turn-cache", "jwt-token")
         self.assertEqual(result, {
             "credits_consumed": 0.11, "credits_source": "session_usage",
@@ -901,7 +901,7 @@ class SessionUsageTests(unittest.IsolatedAsyncioTestCase):
             async def post(self, *_args, **_kwargs):
                 return Response()
 
-        with patch("src.trae_client.httpx.AsyncClient", return_value=Client()):
+        with patch("trae_relay.trae_client.httpx.AsyncClient", return_value=Client()):
             result = await trae_client.fetch_session_usage("turn-0", "jwt-token")
 
         self.assertEqual(result["credits_consumed"], 0)
@@ -932,7 +932,7 @@ class SessionUsageTests(unittest.IsolatedAsyncioTestCase):
             async def post(self, *_args, **_kwargs):
                 return Response()
 
-        with patch("src.trae_client.httpx.AsyncClient", return_value=Client()):
+        with patch("trae_relay.trae_client.httpx.AsyncClient", return_value=Client()):
             result = await trae_client.fetch_session_usage("turn-camel", "jwt-token")
 
         self.assertEqual(result["credits_consumed"], 0.37)
@@ -956,7 +956,7 @@ class SessionUsageTests(unittest.IsolatedAsyncioTestCase):
             async def post(self, *_args, **_kwargs):
                 return Response()
 
-        with patch("src.trae_client.httpx.AsyncClient", return_value=Client()):
+        with patch("trae_relay.trae_client.httpx.AsyncClient", return_value=Client()):
             with self.assertRaisesRegex(RuntimeError, "record not found"):
                 await trae_client.fetch_session_usage("missing", "jwt-token")
 
@@ -1295,12 +1295,12 @@ class IdeRequestContextTests(unittest.TestCase):
             patch.object(trae_client, "_WEB_SLOTS", {}),
             patch.object(trae_client, "_WEB_PARALLEL_LIMIT", 1),
             patch(
-                "src.trae_client.auth.get_account_record",
+                "trae_relay.trae_client.auth.get_account_record",
                 return_value={"user_id": "acct"},
             ),
-            patch("src.trae_client.auth.get_auth", return_value=SimpleNamespace(host="https://example.test")),
-            patch("src.trae_client.httpx.Client", side_effect=FakeClient),
-            patch("src.trae_client.build_headers", return_value={}),
+            patch("trae_relay.trae_client.auth.get_auth", return_value=SimpleNamespace(host="https://example.test")),
+            patch("trae_relay.trae_client.httpx.Client", side_effect=FakeClient),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
         ):
             response = asyncio.run(
                 trae_client.send_chat_request(
@@ -1346,12 +1346,12 @@ class IdeRequestContextTests(unittest.TestCase):
                 patch.object(trae_client, "_WEB_SLOTS", {}),
                 patch.object(trae_client, "_WEB_PARALLEL_LIMIT", 1),
                 patch(
-                    "src.trae_client.auth.get_account_record",
+                    "trae_relay.trae_client.auth.get_account_record",
                     return_value={"user_id": "acct"},
                 ),
-                patch("src.trae_client.auth.get_auth", return_value=SimpleNamespace(host="https://example.test")),
-                patch("src.trae_client.httpx.Client", side_effect=FakeClient),
-                patch("src.trae_client.build_headers", return_value={}),
+                patch("trae_relay.trae_client.auth.get_auth", return_value=SimpleNamespace(host="https://example.test")),
+                patch("trae_relay.trae_client.httpx.Client", side_effect=FakeClient),
+                patch("trae_relay.trae_client.build_headers", return_value={}),
             ):
                 task = asyncio.create_task(
                     trae_client.send_chat_request(
@@ -1431,20 +1431,20 @@ class IdeRequestContextTests(unittest.TestCase):
         }
         with (
             patch(
-                "src.trae_client.auth.get_account_record",
+                "trae_relay.trae_client.auth.get_account_record",
                 return_value={
                     "user_id": "charged-account",
                     "host": "https://charged.example",
                     "token": "stale-token",
                 },
             ),
-            patch("src.trae_client.auth.get_token", return_value="selected-token"),
-            patch("src.trae_client.auth.get_user_id", return_value="selected-account"),
-            patch("src.trae_client.auth.get_auth", return_value=SimpleNamespace(host="https://selected.example")),
-            patch("src.trae_client.auth.maybe_refresh", new=AsyncMock()) as refresh,
-            patch("src.trae_client.httpx.Client", side_effect=FakeClient),
+            patch("trae_relay.trae_client.auth.get_token", return_value="selected-token"),
+            patch("trae_relay.trae_client.auth.get_user_id", return_value="selected-account"),
+            patch("trae_relay.trae_client.auth.get_auth", return_value=SimpleNamespace(host="https://selected.example")),
+            patch("trae_relay.trae_client.auth.maybe_refresh", new=AsyncMock()) as refresh,
+            patch("trae_relay.trae_client.httpx.Client", side_effect=FakeClient),
             patch(
-                "src.trae_client.build_headers",
+                "trae_relay.trae_client.build_headers",
                 side_effect=lambda **kwargs: {
                     "Authorization": "Cloud-IDE-JWT " + kwargs["token_override"],
                     "x-uid": kwargs["user_id_override"],
@@ -1513,12 +1513,12 @@ class IdeRequestContextTests(unittest.TestCase):
                 pass
 
         with (
-            patch("src.trae_client.auth.maybe_refresh", new=AsyncMock()) as refresh,
-            patch("src.trae_client.auth.get_token", return_value="selected-token"),
-            patch("src.trae_client.auth.get_user_id", return_value="selected-account"),
-            patch("src.trae_client.auth.get_auth", return_value=SimpleNamespace(host="https://selected.example")),
-            patch("src.trae_client.httpx.Client", side_effect=FakeClient),
-            patch("src.trae_client.build_headers", return_value={}),
+            patch("trae_relay.trae_client.auth.maybe_refresh", new=AsyncMock()) as refresh,
+            patch("trae_relay.trae_client.auth.get_token", return_value="selected-token"),
+            patch("trae_relay.trae_client.auth.get_user_id", return_value="selected-account"),
+            patch("trae_relay.trae_client.auth.get_auth", return_value=SimpleNamespace(host="https://selected.example")),
+            patch("trae_relay.trae_client.httpx.Client", side_effect=FakeClient),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
         ):
             response = asyncio.run(
                 trae_client.send_chat_request(
@@ -1572,15 +1572,15 @@ class IdeRequestContextTests(unittest.TestCase):
 
                 with (
                     patch.object(trae_client, "_WEB_SLOTS", {}),
-                    patch("src.trae_client.auth.get_account_record", return_value={}),
+                    patch("trae_relay.trae_client.auth.get_account_record", return_value={}),
                     patch(
-                        "src.trae_client.auth.get_auth",
+                        "trae_relay.trae_client.auth.get_auth",
                         return_value=SimpleNamespace(host="https://example.test"),
                     ),
-                    patch("src.trae_client.httpx.Client", side_effect=FakeClient),
-                    patch("src.trae_client.build_headers", return_value={}),
+                    patch("trae_relay.trae_client.httpx.Client", side_effect=FakeClient),
+                    patch("trae_relay.trae_client.build_headers", return_value={}),
                     patch(
-                        "src.trae_client._resolve_request_model_name",
+                        "trae_relay.trae_client._resolve_request_model_name",
                         new=AsyncMock(return_value="auto"),
                     ),
                 ):
@@ -1665,15 +1665,15 @@ class IdeRequestContextTests(unittest.TestCase):
         bill_ids = []
         with (
             patch.object(trae_client, "_WEB_SLOTS", {}),
-            patch("src.trae_client.auth.get_account_record", return_value={}),
+            patch("trae_relay.trae_client.auth.get_account_record", return_value={}),
             patch(
-                "src.trae_client.auth.get_auth",
+                "trae_relay.trae_client.auth.get_auth",
                 return_value=SimpleNamespace(host="https://example.test"),
             ),
-            patch("src.trae_client.httpx.Client", side_effect=FakeClient),
-            patch("src.trae_client.build_headers", return_value={}),
+            patch("trae_relay.trae_client.httpx.Client", side_effect=FakeClient),
+            patch("trae_relay.trae_client.build_headers", return_value={}),
             patch(
-                "src.trae_client._resolve_request_model_name",
+                "trae_relay.trae_client._resolve_request_model_name",
                 new=AsyncMock(return_value="auto"),
             ),
         ):
@@ -2423,7 +2423,7 @@ class UserInfoTests(unittest.TestCase):
                 body = {"Result": {"UserID": "u-1", "ScreenName": "name"}}
                 return SimpleNamespace(status_code=200, text="{}", json=lambda: body)
 
-        with patch("src.trae_client.httpx.AsyncClient", FakeClient):
+        with patch("trae_relay.trae_client.httpx.AsyncClient", FakeClient):
             result = asyncio.run(trae_client.fetch_user_info("jwt-token"))
 
         self.assertEqual(result["ScreenName"], "name")
@@ -2446,6 +2446,6 @@ class UserInfoTests(unittest.TestCase):
             async def post(self, url, json=None, headers=None):
                 return SimpleNamespace(status_code=200, text="{}", json=lambda: {"Result": {}})
 
-        with patch("src.trae_client.httpx.AsyncClient", FakeClient):
+        with patch("trae_relay.trae_client.httpx.AsyncClient", FakeClient):
             with self.assertRaises(RuntimeError):
                 asyncio.run(trae_client.fetch_user_info("jwt-token"))

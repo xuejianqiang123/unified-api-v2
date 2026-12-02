@@ -1,0 +1,9 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8951/", "width": 768, "height": 900, "tag": "open-768" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "expr": "JSON.stringify(Array.from(document.querySelectorAll('#pools-table thead th')).map(function(th){var r=th.getBoundingClientRect();var cs=getComputedStyle(th);return {t:th.textContent.trim().slice(0,10),w:Math.round(r.width),h:Math.round(r.height),scrollH:th.scrollHeight,clientH:th.clientHeight,ws:cs.whiteSpace,of:cs.overflow,vis:cs.visibility};}))", "tag": "th-768" },
+    { "op": "eval", "expr": "JSON.stringify(Array.from(document.querySelectorAll('tr.pool-row')).map(function(tr){return Array.from(tr.querySelectorAll('td')).map(function(td){var r=td.getBoundingClientRect();return {w:Math.round(r.width),t:td.textContent.trim().replace(/\\s+/g,' ').slice(0,28)};});}))", "tag": "td-768" },
+    { "op": "eval", "expr": "JSON.stringify({docW:document.documentElement.scrollWidth,winW:window.innerWidth,tableW:Math.round(document.querySelector('#pools-table').getBoundingClientRect().width)})", "tag": "overflow-768" }
+  ]
+}

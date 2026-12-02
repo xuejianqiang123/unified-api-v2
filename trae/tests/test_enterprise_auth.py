@@ -3,7 +3,7 @@ import hashlib
 import unittest
 from typing import Any, Mapping
 
-from src.enterprise_auth import (
+from trae_relay.enterprise_auth import (
     EnterpriseAuthFlow,
     EnterpriseAuthState,
     EnterpriseTokens,

@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import anyio
 
-from src import main as main_module
+from trae_relay import main as main_module
 
 
 async def _empty_events():

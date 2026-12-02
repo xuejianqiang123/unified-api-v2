@@ -2,7 +2,7 @@ import asyncio
 import json
 import unittest
 
-from src import sse
+from trae_relay import sse
 
 
 def _event_factory(events):

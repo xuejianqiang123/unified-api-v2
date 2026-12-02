@@ -2,8 +2,8 @@ import json
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from src import main as main_module
-from src.sse import EmptyUpstreamResponse
+from trae_relay import main as main_module
+from trae_relay.sse import EmptyUpstreamResponse
 
 
 def _frame(delta=None, **fields):

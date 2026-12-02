@@ -157,13 +157,14 @@ class AdminService:
 
     def _realm_of(self, a: auth.Auth) -> str:
         try:
-            return auth.realm(a) or "-"
+            return auth.realm(a, self._global_enabled) or "-"
         except Exception:
             return "-"
 
     def _chat_base_for(self, a: auth.Auth) -> str:
         # Go chatBase(a)：globalOn（global.enabled 且账号 realm=global）→ global 基域。
-        if self._global_enabled and auth.is_global(a):
+        # L7：显式传 self._global_enabled（auth.py:357-358 纪律，不隐式读全局态）。
+        if auth.is_global(a, self._global_enabled):
             return self._chat_base_global
         return self._chat_base_cn
 
@@ -210,7 +211,8 @@ class AdminService:
 
         def _headers(temp: auth.Auth) -> dict[str, str]:
             return upstream_headers.refresh_headers(
-                temp, client_version=self._client_version, cli_version=self._cli_version)
+                temp, client_version=self._client_version, cli_version=self._cli_version,
+                global_enabled=self._global_enabled)
 
         try:
             upstream_refresh.refresh_token(

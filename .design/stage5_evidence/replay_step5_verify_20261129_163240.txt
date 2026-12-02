@@ -1,0 +1,13 @@
+﻿=== REPLAY STEP5 VERIFY @ 2026-11-29T16:32:40.2273337+08:00 ===
+8900 listener PID=26208
+healthz_8900=200 healthz_8000=200
+model=deepseek-v4-flash keylen=48 (key not printed)
+--- chat/SSE probe ---
+CHAT http=200 n_choices=1 finish=stop nonempty=True tokens=207 id_ok=True
+CONTENT=HTTP 状态码 404 表示服务器收到了请求，但找不到与所请求 URL 对应的资源（即“未找到”）。
+SSE http=200 frames=8 nonempty=True finish_cnt=1 last=data: [DONE] model_ok=True leak=False
+--- topology ---
+8000_71100=True 8909_64572=True
+GoCount=0 GoTaskState=Disabled
+relay=8548DCADACF842CE9E29ED5F44F3754289C2415072C4DF4597038F0AD73B35B0
+recover_log_tail=[2026-11-29 16:25:18] start_gateway_python ok cmd=cmd /c D:\AI-Workspaces\unified-api\unified-api-v2\.design\stage4_launch.cmd

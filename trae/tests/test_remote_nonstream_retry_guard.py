@@ -3,8 +3,8 @@ import unittest
 from contextlib import ExitStack
 from unittest.mock import AsyncMock, patch
 
-from src import main as main_module
-from src import sse
+from trae_relay import main as main_module
+from trae_relay import sse
 
 
 async def _events(*events):

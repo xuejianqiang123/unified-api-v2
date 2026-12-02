@@ -5,7 +5,7 @@ import time
 import unittest
 from unittest.mock import AsyncMock, patch
 
-from src import auth, main
+from trae_relay import auth, main
 
 
 class CreditReconcileTests(unittest.TestCase):

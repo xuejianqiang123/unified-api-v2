@@ -1,7 +1,7 @@
 """Process-wide test isolation.
 
 The application intentionally persists credentials and account state under the
-repository's ``.env`` and ``data/`` paths.  Test modules import ``src.main``
+repository's ``.env`` and ``data/`` paths.  Test modules import ``trae_relay.main``
 during collection, so a fixture that runs later is too late to prevent those
 files from being read.  Keep all collection-time imports and app startup
 inside a disposable, credential-free store instead.
@@ -48,7 +48,7 @@ if os.name != "nt" and _FAKE_CLI_PATH.exists() and _FAKE_CLI_SOURCE_PATH.exists(
         _FAKE_CLI_PATH.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH
     )
 
-# Prevent src.main's import-time dotenv.load_dotenv() from reading the
+# Prevent trae_relay.main's import-time dotenv.load_dotenv() from reading the
 # developer's working-tree .env.  The original callable is restored when the
 # pytest process finishes.
 import dotenv
@@ -75,10 +75,10 @@ os.environ.update(
     }
 )
 
-# Importing src.auth is safe: it does not load the account store until
+# Importing trae_relay.auth is safe: it does not load the account store until
 # init_auth/_bootstrap_account_store is called.  Redirect both persistence
-# paths before test modules import src.main.
-from src import auth as _auth
+# paths before test modules import trae_relay.main.
+from trae_relay import auth as _auth
 
 _ORIGINAL_ACCOUNTS_PATH = _auth.ACCOUNTS_PATH
 _ORIGINAL_ENV_PATH = _auth.ENV_PATH

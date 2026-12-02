@@ -6,7 +6,7 @@ Dim fso, here, root, launcher, sh, cmd
 Set fso = CreateObject("Scripting.FileSystemObject")
 here = fso.GetParentFolderName(WScript.ScriptFullName)
 root = fso.GetParentFolderName(here)
-launcher = fso.BuildPath(root, "run-browser-runtime.cmd")
+launcher = fso.BuildPath(fso.BuildPath(root, "scripts"), "run-browser-runtime.cmd")
 
 Set sh = CreateObject("WScript.Shell")
 sh.CurrentDirectory = root

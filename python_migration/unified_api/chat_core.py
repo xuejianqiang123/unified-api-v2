@@ -298,9 +298,10 @@ def wrap_success(alias: str, outcome: Any, is_stream: bool) -> WrapResult:
 def chain_execute(dispatcher: Any, client: relay.Client, activity_log: Any,
                   raw: bytes, accept: str, alias: str, is_stream: bool,
                   *, session_id: str = "",
-                  budget: relay.TimeoutBudget | None = None,
-                  metrics: Any = None, usage: Any = None,
-                  client_key: str = "", daily_budget: Any = None) -> ChainResult:
+                 budget: relay.TimeoutBudget | None = None,
+                 metrics: Any = None, usage: Any = None,
+                 client_key: str = "", daily_budget: Any = None,
+                 groups: list[str] | None = None) -> ChainResult:
     """执行统一聊天链：别名解析 → dispatch（failover/预算/统计）→ 成功门闩改写。
 
     不组装 HTTP 响应（形状由调用方按契约分化）；record 已绑定 cls/outcome，
@@ -330,8 +331,10 @@ def chain_execute(dispatcher: Any, client: relay.Client, activity_log: Any,
         return _done(ChainResult(kind="unknown_model", status=400,
                                  cls=failclass.BAD_REQUEST))
 
+    # 账号池接线批地基 PR1：groups（命中密钥可见分组）穿 dispatch → selector；
+    # None/[] = 测试台无凭据 → 等价 Go keyGroups=nil（不受限），现役两 provider 不消费。
     outcome = dispatcher.dispatch(raw or b"{}", accept, alias, resolved,
-                                  session_id=session_id, budget=budget)
+                                  session_id=session_id, budget=budget, groups=groups)
     hdrs = {"X-S4-Failclass": outcome.cls,
             "X-Tool-Capability-Check": "not-checked"}
     if outcome.provider:

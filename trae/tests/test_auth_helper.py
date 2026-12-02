@@ -13,8 +13,8 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from src import auth_helper
-from src.auth_helper import RelayURLError
+from trae_relay import auth_helper
+from trae_relay.auth_helper import RelayURLError
 
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -200,7 +200,7 @@ class RenderTests(unittest.TestCase):
 
 class DownloadEndpointTests(unittest.TestCase):
     def setUp(self):
-        from src.main import app
+        from trae_relay.main import app
 
         self.client = TestClient(app)
 
@@ -289,7 +289,7 @@ class DownloadEndpointTests(unittest.TestCase):
         compile(response.text, "web_login.py", "exec")
 
     def test_missing_python_template_blocks_all_download_formats(self):
-        from src import main
+        from trae_relay import main
 
         with patch.object(main, "WEB_LOGIN_SCRIPT", REPO_ROOT / "missing-helper.py"):
             for kind in ("py", "bat", "sh"):
@@ -313,7 +313,7 @@ class DownloadEndpointTests(unittest.TestCase):
 
 class ConsolePageTests(unittest.TestCase):
     def setUp(self):
-        from src.main import app
+        from trae_relay.main import app
 
         self.client = TestClient(app)
 
@@ -372,7 +372,7 @@ class HelperScriptSelfTests(unittest.TestCase):
 
 class DeploymentEnvTests(unittest.TestCase):
     def _download(self, headers=None, params=None, env=None):
-        from src.main import app
+        from trae_relay.main import app
 
         original = dict(os.environ)
         os.environ.update(env or {})
@@ -492,7 +492,7 @@ class RepositoryCopyTests(unittest.TestCase):
         self.assertNotIn("192.168.5.246", shipped)
 
     def test_console_offers_the_platform_matching_one_click_script(self):
-        from src.main import app
+        from trae_relay.main import app
 
         html = TestClient(app).get("/web/login").text
         self.assertIn('href="/web/login/download?as=sh"', html)
@@ -505,7 +505,7 @@ def test_console_helper_javascript_links_and_target_check():
     import re
     import shutil
     import subprocess
-    from src import main
+    from trae_relay import main
 
     node = shutil.which("node")
     if not node:

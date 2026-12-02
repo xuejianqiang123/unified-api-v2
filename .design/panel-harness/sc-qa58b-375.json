@@ -1,0 +1,14 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8948/", "width": 375, "height": 812, "tag": "open375" },
+    { "op": "wait", "ms": 2600 },
+    { "op": "eval", "tag": "login", "expr": "(()=>{const m=document.getElementById('login-mask');if(m&&m.classList.contains('on')){document.getElementById('lg-user').value='admin';document.getElementById('lg-pass').value='8093252e88aefe8358293b10';document.getElementById('lg-btn').click();return{login:true}}return{login:false}})()" },
+    { "op": "wait", "ms": 3200 },
+    { "op": "eval", "tag": "hook-net", "expr": "(()=>{window.__net=[];window.__errs=[];const of=window.fetch;window.fetch=async function(u,o){try{const r=await of.apply(this,arguments);if(!r.ok)window.__net.push({u:String(u),s:r.status});return r}catch(e){window.__net.push({u:String(u),s:'reject'});throw e}};const ot=window.toast;window.toast=function(m,e){if(e)window.__errs.push(String(m));return ot.apply(this,arguments)};return{hooked:true}})()" },
+    { "op": "eval", "tag": "go-accounts", "expr": "(()=>{goView('accounts');return{ok:true}})()" },
+    { "op": "wait", "ms": 3200 },
+    { "op": "eval", "tag": "acc-375", "expr": "(()=>{const tbl=document.getElementById('acc-all');const trs=[...tbl.querySelectorAll('tr')].filter(tr=>tr.querySelector('td'));const de=document.documentElement;const overflow=de.scrollWidth>de.clientWidth;const tblScroll=()=>{const sc=tbl.closest('.scroll');return sc?{sw:sc.scrollWidth,cw:sc.clientWidth,scrollable:sc.scrollWidth>sc.clientWidth}:null};return{rows:trs.length,pageOverflow:overflow,scrollW:de.scrollWidth,clientW:de.clientWidth,tbl:tblScroll(),net:window.__net,errs:window.__errs}})()" },
+    { "op": "shot", "path": "qa58b-accounts-375.png", "fullPage": true, "tag": "shot-acc375" },
+    { "op": "eval", "tag": "net-final", "expr": "(()=>({net:window.__net,errs:window.__errs}))()" }
+  ]
+}

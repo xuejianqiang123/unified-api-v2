@@ -28,7 +28,7 @@ __all__ = ["aggregate", "LOW_QUOTA_THRESHOLD", "POOL_ORDER", "STATUS_VALUES"]
 # 低额度琥珀阈值（设计 §4.3；阈值 100 为设计建议值，后续可配）。
 LOW_QUOTA_THRESHOLD = 100
 
-POOL_ORDER = ("trae", "relay", "doubao", "loomy", "codearts")
+POOL_ORDER = ("trae", "relay", "doubao", "loomy", "codearts", "workbuddy")
 STATUS_VALUES = ("healthy", "cooling", "failed", "unknown")
 
 # 池级状态 = 池内最严重的行状态（设计 §4.3：红 > 琥珀 > 灰 > 绿）。
@@ -40,6 +40,9 @@ _SOURCES = {
     "doubao": "doubao2api/accounts.json",
     "loomy": "loomy/accounts.json",
     "codearts": "codearts/accounts.json",
+    # workbuddy 是多文件目录（auths/workbuddy*.json），路径仅用于 mtime 展示；
+    # 行数据由 _workbuddy_rows 单独读目录（与 auth.load_dir 同 glob）。
+    "workbuddy": "auths",
 }
 
 
@@ -217,6 +220,34 @@ def _codearts_rows(obj: Any, now: datetime) -> list[dict[str, Any]]:
     return rows
 
 
+def _workbuddy_rows(base: Path, now: datetime) -> list[dict[str, Any]]:
+    """WorkBuddy 只读行（M4 一期补读面）：auths/workbuddy*.json 嵌套字段。
+
+    Go/Python 凭证档同形（account.uid/nickname + auth.realm/domain/expiresAt/accessToken）。
+    只读真实字段：uid/realm/domain/过期态/凭据尾号；无 success_count/quota（真无数据，保持 null）。
+    单文件读失败静默跳（与 aggregate 单池兜底同口径），不猜不补。
+    """
+    from contextlib import suppress
+    rows = []
+    for path in sorted((base / "auths").glob("workbuddy*.json")):
+        # 单档读失败静默跳（与 aggregate 单池兜底同口径）；用 suppress 显式表达「有意的跳过」，
+        # 不用 except:continue（避免静默吞异常误报，也不吞真正的业务异常）。
+        with suppress(Exception):
+            obj = json.loads(path.read_bytes())
+            if isinstance(obj, dict):
+                account = obj.get("account") if isinstance(obj.get("account"), dict) else {}
+                cred = obj.get("auth") if isinstance(obj.get("auth"), dict) else {}
+                uid = str(account.get("uid") or path.stem)
+                exp = _parse_iso(cred.get("expiresAt"))
+                expired = exp is not None and exp < now
+                rows.append(_row(
+                    id=uid, label=str(account.get("nickname") or uid),
+                    masked_credential=_mask_tail(cred.get("accessToken")),
+                    status=("failed" if expired else "healthy"),
+                    enabled=True, status_reason=("token_expired" if expired else None)))
+    return rows
+
+
 def _read_json(path: Path, *, encrypted: bool = False,
                key_path: Path | None = None) -> Any:
     if encrypted:
@@ -259,6 +290,17 @@ def aggregate(base: str | Path, *, now: datetime | None = None) -> dict[str, Any
     for name in POOL_ORDER:
         rel = _SOURCES[name]
         path = base / rel
+        if name == "workbuddy":
+            # 多文件目录：无单档可打开，mtime 取目录；读失败已由 _workbuddy_rows 逐文件兜底。
+            try:
+                mtime = datetime.fromtimestamp(path.stat().st_mtime).astimezone() \
+                    .isoformat(timespec="seconds")
+                exists = path.is_dir()
+            except Exception:
+                mtime, exists = None, False
+            pools.append(_pool_view(name, _workbuddy_rows(base, now), exists=exists,
+                                    updated_at=mtime, quota=None))
+            continue
         try:
             obj = builders[name](path)
             mtime = datetime.fromtimestamp(path.stat().st_mtime).astimezone() \

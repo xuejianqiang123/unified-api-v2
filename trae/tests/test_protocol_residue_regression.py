@@ -2,7 +2,7 @@ import asyncio
 import json
 import unittest
 
-from src import (
+from trae_relay import (
     cli_client,
     raw_client,
     responses_api,
@@ -10,7 +10,7 @@ from src import (
     trae_client,
     traework_native_bridge,
 )
-from src.cli_client import CliEvent
+from trae_relay.cli_client import CliEvent
 
 
 async def _collect(iterator):

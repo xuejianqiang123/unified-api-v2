@@ -1,0 +1,8 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8941/", "width": 1440, "height": 900, "tag": "open-1440" },
+    { "op": "wait", "ms": 1800 },
+    { "op": "eval", "tag": "smoke", "expr": "(() => { const h1 = document.querySelector('h1'); return { title: document.title, h1: h1 && h1.textContent.trim().slice(0, 40), h1Lines: h1 ? h1.getClientRects().length : -1, h1Font: h1 ? getComputedStyle(h1).fontSize : null, scrollW: document.scrollingElement.scrollWidth, clientW: document.documentElement.clientWidth, bodyText: document.body.innerText.length }; })()" },
+    { "op": "shot", "path": "qa-smoke-1440.png" }
+  ]
+}

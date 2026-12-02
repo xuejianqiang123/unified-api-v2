@@ -8,7 +8,7 @@ import unittest
 from contextlib import ExitStack
 from unittest.mock import patch
 
-from src import main as main_module
+from trae_relay import main as main_module
 
 
 class _StringFallback:

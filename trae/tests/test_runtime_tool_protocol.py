@@ -1,6 +1,6 @@
 import unittest
 
-from src import raw_client
+from trae_relay import raw_client
 
 
 TOOLS = [

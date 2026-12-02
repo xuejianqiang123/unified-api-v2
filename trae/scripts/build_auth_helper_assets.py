@@ -22,7 +22,7 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from src.auth_helper import DEFAULT_LISTENER_PORT, DEFAULT_RELAY_URL, build_helper_text  # noqa: E402
+from trae_relay.auth_helper import DEFAULT_LISTENER_PORT, DEFAULT_RELAY_URL, build_helper_text  # noqa: E402
 
 ASSET_KINDS = ("py", "bat", "sh")
 

@@ -1,0 +1,13 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8955/", "width": 1440, "height": 900, "tag": "snapb-1440-load" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "snapb-1440-before", "exprFile": "snapcheck.js" },
+    { "op": "shot", "path": "qa-snapb-before-1440.png" },
+    { "op": "eval", "tag": "snapb-refresh-click", "expr": "document.getElementById('btn-refresh').click(), 'clicked'" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "snapb-1440-after", "exprFile": "snapcheck.js" },
+    { "op": "eval", "tag": "snapb-1440-innerText", "expr": "document.body.innerText" },
+    { "op": "shot", "path": "qa-snapb-1440.png", "fullPage": true }
+  ]
+}

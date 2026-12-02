@@ -685,6 +685,19 @@ class Pool:
                     out.append(uid)
             return sorted(out)
 
+    def is_available_for_model(self, uid: str, model: str = "", groups: list[str] | None = None) -> bool:
+        """只读可用判据（账号池接线批地基 Spec §1 ①）：groups/健康/在途三重校验。
+
+        与 pick_by_uid_for_model 同判据（Go pool/state.go:419-433 PickByUIDForModelGroups），
+        但**零副作用**——不写 last_used、不推进 pick_seq/used_seq。专供 sticky 只读探针，
+        避免污染 G1 冻结时钟与 LRU 全序。实选号仍走 pick/pick_by_uid_for_model。
+        """
+        with self._lock:
+            e = self.by_uid.get(uid)
+            if not e or not self._groups_ok(e, groups):
+                return False
+            return e.healthy_for_model(self._now(), model) and not self.in_flight_full(uid)
+
     def pick_by_uid_for_model(self, uid: str, model: str = "", groups: list[str] | None = None) -> bool:
         with self._lock:
             e = self.by_uid.get(uid)

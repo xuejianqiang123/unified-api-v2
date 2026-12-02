@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, Mock, patch
 
 from fastapi.testclient import TestClient
 
-from src import main, raw_client, responses_api
+from trae_relay import main, raw_client, responses_api
 
 
 FUNCTION = {

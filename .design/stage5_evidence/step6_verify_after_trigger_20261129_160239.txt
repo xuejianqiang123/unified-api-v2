@@ -1,0 +1,38 @@
+﻿=== STEP6 VERIFY AFTER TRIGGER @ 2026-11-29T16:02:39.6300387+08:00 ===
+NewTriggerFired=True
+LastRunTime=11/29/2026 16:03:03 LastTaskResult=267009 NextRunTime=11/29/2026 16:04:04
+Watchdog.State=Running
+Watchdog.Action.Execute=D:\AI-Workspaces\unified-api\unified-api-v2\trae\.venv\Scripts\python.exe
+Watchdog.Action.Arguments=-m python_migration.unified_api.watchdog
+GoTask.State=Disabled
+--- PORTS ---
+
+LocalPort OwningProcess
+--------- -------------
+     8909         64572
+     8900         61780
+     8000         71100
+
+
+
+--- PID commandlines ---
+
+
+ProcessId   : 64572
+Name        : node.exe
+CommandLine : node  server.js 
+
+ProcessId   : 71100
+Name        : pythonw.exe
+CommandLine : ".venv\Scripts\pythonw.exe"  run.py
+
+ProcessId   : 61780
+Name        : python.exe
+CommandLine : "D:/AI-Workspaces/unified-api/unified-api-v2/trae/.venv/Scripts/p
+              ython.exe"  -m python_migration.unified_api.prod_server 
+
+
+
+
+GoCount=0
+relay_sha256=8548DCADACF842CE9E29ED5F44F3754289C2415072C4DF4597038F0AD73B35B0

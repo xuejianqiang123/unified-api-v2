@@ -7,9 +7,9 @@ from unittest.mock import AsyncMock, patch
 import httpx
 from fastapi.responses import StreamingResponse
 
-from src import trae_remote_client
-from src import main as main_module
-from src.sse import EmptyUpstreamResponse
+from trae_relay import trae_remote_client
+from trae_relay import main as main_module
+from trae_relay.sse import EmptyUpstreamResponse
 
 
 class _Response:
@@ -2705,7 +2705,7 @@ class RemoteClientTests(unittest.TestCase):
         )
 
     def test_display_alias_is_compared_against_effective_remote_model(self):
-        from src.sse import _check_provider_model
+        from trae_relay.sse import _check_provider_model
 
         # The web catalog reports the concrete official config, while clients
         # may send the Chinese display label.
@@ -2716,7 +2716,7 @@ class RemoteClientTests(unittest.TestCase):
 
     def test_remote_only_provider_mismatch_returns_502(self):
         async def fake_remote(messages, model, stream, options):
-            from src.sse import ModelProviderMismatch
+            from trae_relay.sse import ModelProviderMismatch
 
             raise ModelProviderMismatch("Trae selected provider model 'kimi-k2.6' for requested model 'glm-5.3'")
 

@@ -1,0 +1,10 @@
+{
+  "accounts": [
+    {
+      "name": "local",
+      "cookie": "loomy_web_session=ER5E74yEKLCjBmxF8D2uWjZCUk54VyG3tN-Fs561U-UAKcetiH5WAg_iklRiEYmoyWQvSkruMVdCa8CkT_MYN7mWZfFUctMeBj2jBnn4pSVju6GV-NB_jMVNBVI5Xcfzf6BHR45ZI2jooXxNjGvmIM4Sv8ri4vAd8io5DIkv_eTzF-kl0zeqXHZ2b23_xBfrOReWlZhHmIY8t1c8E9YGFTImDdvJk30qRgqfKBtczAOT2uZaxtZEcatdqRiHclgcb2WwzqJSklzuEQy5IGpI71Ph-VlNSO4KtU6ydo9Zco_v",
+      "note": "本机 Edge 导入",
+      "created_at": 1795319993
+    }
+  ]
+}

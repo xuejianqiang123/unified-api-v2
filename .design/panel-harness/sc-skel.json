@@ -1,0 +1,17 @@
+{
+  "steps": [
+    { "op": "tab", "url": "about:blank", "width": 1440, "height": 900, "tag": "open" },
+    { "op": "network", "latency": 1200, "download": 20000, "tag": "throttle" },
+    { "op": "eval", "tag": "nav", "expr": "location.href = 'http://127.0.0.1:8951/', 'navigating'" },
+    { "op": "wait", "ms": 700 },
+    { "op": "eval", "tag": "skeleton-state", "expr": "(() => { const sk = document.querySelector('.skeleton, [class*=skeleton], tr[aria-hidden]'); return { found: !!sk, html: sk ? sk.outerHTML.slice(0, 200) : null, bodyText: document.body.innerText.slice(0, 150) }; })()" },
+    { "op": "shot", "path": "qa-skeleton-1440.png" },
+    { "op": "wait", "ms": 2500 },
+    { "op": "eval", "tag": "loaded", "expr": "(() => ({ rows: document.querySelectorAll('tr.pool-row[data-row]').length }))()" },
+    { "op": "network", "latency": 1500, "download": 20000, "tag": "throttle2" },
+    { "op": "clickSel", "selector": "#btn-refresh", "tag": "refresh-throttled" },
+    { "op": "wait", "ms": 400 },
+    { "op": "eval", "tag": "refreshing-state", "expr": "(() => ({ loadingText: document.getElementById('meta-loading').classList.contains('hidden') ? null : document.getElementById('meta-loading').textContent.trim(), tsDim: document.getElementById('meta-ts').classList.contains('is-dim'), rowsKept: document.querySelectorAll('tr.pool-row[data-row]').length, spin: document.getElementById('refresh-icon').classList.contains('spin') }))()" },
+    { "op": "shot", "path": "qa-refreshing-1440.png" }
+  ]
+}

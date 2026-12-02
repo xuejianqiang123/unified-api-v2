@@ -7,8 +7,8 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from src import main as main_module
-from src.sse import (
+from trae_relay import main as main_module
+from trae_relay.sse import (
     EmptyUpstreamResponse,
     InvalidNativeToolArguments,
     RepeatedCompletedToolResponse,

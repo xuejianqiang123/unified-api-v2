@@ -6,7 +6,7 @@ import asyncio
 import json
 import unittest
 
-from src import anthropic_api, sse
+from trae_relay import anthropic_api, sse
 
 TOOLS = [{"type": "function", "function": {"name": "read_file"}}]
 

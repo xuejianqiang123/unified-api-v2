@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import re
 
-from src import main
+from trae_relay import main
 
 
 def test_console_exposes_credit_calibration_state():

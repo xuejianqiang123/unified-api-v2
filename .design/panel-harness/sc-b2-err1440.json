@@ -1,0 +1,13 @@
+{ "steps": [
+  { "op": "tab", "url": "http://127.0.0.1:8955/", "width": 1440, "height": 900 },
+  { "op": "wait", "ms": 1800 },
+  { "op": "eval", "tag": "pre-rows", "expr": "JSON.stringify({rows:document.querySelectorAll('tr.pool-row').length, kpi:(document.getElementById('kpi-accounts')||{}).textContent})" },
+  { "op": "eval", "tag": "click-refresh", "expr": "(document.getElementById('btn-refresh').click(),'clicked')" },
+  { "op": "wait", "ms": 1500 },
+  { "op": "eval", "tag": "post-kpi", "expr": "JSON.stringify((()=>{const g=id=>{const e=document.getElementById(id);return e?e.textContent:null};return {label:(document.querySelector('.k-label')||{}).textContent, accounts:g('kpi-accounts'), pools:g('kpi-pools'), note:g('kpi-accounts-note'), submeta:(document.querySelector('.submeta')||{}).textContent, tsCls:((document.querySelector('.submeta .ts')||{}).className||'')}})())" },
+  { "op": "eval", "tag": "isdim-walk", "expr": "JSON.stringify([...document.querySelectorAll('.is-dim')].map(e=>{let bg='rgba(0, 0, 0, 0)',n=e;while(n&&n!==document.documentElement){const c=getComputedStyle(n).backgroundColor;if(c&&!/rgba\\(0, 0, 0, 0\\)|transparent/.test(c)){bg=c;break}n=n.parentElement}return {tag:e.tagName,cls:String(e.className),txt:(e.textContent||'').slice(0,36),color:getComputedStyle(e).color,bg,inTd:!!e.closest('td'),inPoolRow:!!e.closest('tr.pool-row'),inDetail:!!e.closest('.detail, .exp-detail, [class*=detail]')}}))" },
+  { "op": "eval", "tag": "buttons-err", "expr": "JSON.stringify([...document.querySelectorAll('button')].map(b=>{const r=b.getBoundingClientRect();return {id:b.id||'',cls:(typeof b.className==='string'?b.className:'').split(' ')[0],w:Math.round(r.width),h:Math.round(r.height)}}))" },
+  { "op": "eval", "tag": "row-rects", "expr": "JSON.stringify([...document.querySelectorAll('tr.pool-row')].slice(0,3).map(tr=>{const r=tr.getBoundingClientRect();return {x:Math.round(r.x+r.width/2),y:Math.round(r.y+r.height/2)}}))" },
+  { "op": "shot", "path": "qa-b2-err-1440.png" },
+  { "op": "close" }
+] }

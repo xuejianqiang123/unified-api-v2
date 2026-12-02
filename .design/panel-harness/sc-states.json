@@ -1,0 +1,30 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8952/", "width": 1440, "height": 900, "tag": "empty-1440" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "copy-empty-1440", "expr": "document.body.innerText" },
+    { "op": "shot", "path": "qa-empty-1440.png", "fullPage": true },
+
+    { "op": "tab", "url": "http://127.0.0.1:8952/", "width": 375, "height": 812, "tag": "empty-375" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "shot", "path": "qa-empty-375.png", "fullPage": true },
+
+    { "op": "tab", "url": "http://127.0.0.1:8953/", "width": 1440, "height": 900, "tag": "err-1440" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "copy-err-1440", "expr": "document.body.innerText" },
+    { "op": "shot", "path": "qa-err-1440.png", "fullPage": true },
+
+    { "op": "tab", "url": "http://127.0.0.1:8953/", "width": 375, "height": 812, "tag": "err-375" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "shot", "path": "qa-err-375.png", "fullPage": true },
+
+    { "op": "tab", "url": "http://127.0.0.1:8944/", "width": 1440, "height": 900, "tag": "snapa-1440" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "tag": "copy-snapa-1440", "expr": "document.body.innerText" },
+    { "op": "shot", "path": "qa-snapa-1440.png", "fullPage": true },
+
+    { "op": "tab", "url": "http://127.0.0.1:8944/", "width": 375, "height": 812, "tag": "snapa-375" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "shot", "path": "qa-snapa-375.png", "fullPage": true }
+  ]
+}

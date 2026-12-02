@@ -1,0 +1,30 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8948/", "width": 1440, "height": 900, "tag": "open" },
+    { "op": "wait", "ms": 2800 },
+    { "op": "eval", "tag": "logout-for-login-shot", "expr": "(async()=>{await doLogout();return{maskOn:document.getElementById('login-mask').classList.contains('on')}})()" },
+    { "op": "wait", "ms": 800 },
+    { "op": "shot", "path": "adapt-login-1440.png", "tag": "shot-login" },
+    { "op": "eval", "tag": "login", "expr": "(()=>{const m=document.getElementById('login-mask');if(m&&m.classList.contains('on')){document.getElementById('lg-user').value='admin';document.getElementById('lg-pass').value='8093252e88aefe8358293b10';document.getElementById('lg-btn').click();return{login:true}}return{login:false}})()" },
+    { "op": "wait", "ms": 3200 },
+    { "op": "eval", "tag": "fire-chat", "expr": "(()=>{const s=document.getElementById('test-model');const hasReal=[...s.options].some(o=>o.value);if(!hasReal){s.innerHTML='<option value=\"deepseek-v4-flash\">deepseek-v4-flash</option>';s.value='deepseek-v4-flash'}else if(!s.value)s.value=s.options[0].value;const i=document.getElementById('test-input');i.value='请只回复四个字：接线验证';sendChat();return{sent:true,model:s.value}})()" },
+    { "op": "wait", "ms": 13000 },
+    { "op": "eval", "tag": "go-overview", "expr": "(()=>{goView('overview');return{ok:true}})()" },
+    { "op": "wait", "ms": 2800 },
+    { "op": "eval", "tag": "ov-check-8d", "expr": "(()=>{const chips=[...document.querySelectorAll('#ov-chips .chip')].map(c=>({t:c.innerText.replace(/\\n/g,' '),on:c.classList.contains('on')}));const win=document.getElementById('ov-window').textContent;const rec=[...document.querySelectorAll('#ov-recent tr')];const dataRows=Math.max(0,rec.length-1);const rows=[...document.querySelectorAll('#ov-providers tr.prow')].map(tr=>({p:tr.dataset.provider,cells:[...tr.children].map(td=>td.innerText.trim())}));const allTr=[...document.querySelectorAll('#ov-providers tr')];const foot=allTr.length?allTr[allTr.length-1].innerText.trim():'';const t=document.body.innerText;const expOrder=['trae','loomy','codearts','workbuddy','doubao','relay'];const domOrder=rows.map(r=>r.p);const inFlight=rows.map(r=>r.cells[3]);const conds={chips3:chips.length===3,chipsLit:chips.slice(0,2).every(c=>c.on),winBanner:/窗口 \\d+\\/\\d+/.test(win),recent8:dataRows>0&&dataRows<=8,rows6:rows.length===6,orderGoEra:JSON.stringify(domOrder)===JSON.stringify(expOrder),footerOverride:foot.includes('已保存的运行时偏好'),inFlightNumeric:inFlight.every(x=>/^\\d+$/.test(x)),noJunk:!(t.match(/undefined|NaN|\\[object/g)||[]).length};return{chips,win,recentDataRows:dataRows,recentFirst:rec[1]?rec[1].innerText.slice(0,90):null,rows,foot,conds,bad:Object.values(conds).filter(x=>!x).length}})()" },
+    { "op": "shot", "path": "adapt-1440-overview-full.png", "fullPage": true, "tag": "shot-overview" },
+    { "op": "eval", "tag": "scroll-testbench", "expr": "(()=>{const el=document.getElementById('chat');const p=el&&el.closest('.panel');if(p){p.scrollIntoView({block:'start'});return{scrolled:true}}return{scrolled:false}})()" },
+    { "op": "wait", "ms": 900 },
+    { "op": "shot", "path": "adapt-1440-testbench-chat.png", "tag": "shot-testbench" },
+    { "op": "eval", "tag": "go-relay", "expr": "(()=>{goView('relay');return{ok:true}})()" },
+    { "op": "wait", "ms": 2200 },
+    { "op": "shot", "path": "adapt-1440-relay.png", "fullPage": true, "tag": "shot-relay" },
+    { "op": "eval", "tag": "go-guide", "expr": "(()=>{goView('guide');return{ok:true}})()" },
+    { "op": "wait", "ms": 1600 },
+    { "op": "shot", "path": "adapt-1440-guide.png", "fullPage": true, "tag": "shot-guide" },
+    { "op": "eval", "tag": "go-logs", "expr": "(()=>{goView('logs');return{ok:true}})()" },
+    { "op": "wait", "ms": 2200 },
+    { "op": "eval", "tag": "logs-check", "expr": "(()=>{const rows=[...document.querySelectorAll('#log-recent tr')];return{trCount:rows.length,top2:rows.slice(1,3).map(r=>r.textContent.slice(0,90))}})()" },
+    { "op": "shot", "path": "adapt-1440-logs-after-test.png", "fullPage": true, "tag": "shot-logs" }
+  ]
+}

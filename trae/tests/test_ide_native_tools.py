@@ -6,7 +6,7 @@ import copy
 import json
 import unittest
 
-from src import trae_client
+from trae_relay import trae_client
 
 
 TOOLS = [

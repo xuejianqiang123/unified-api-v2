@@ -1,0 +1,14 @@
+{
+  "steps": [
+    { "op": "tab", "url": "http://127.0.0.1:8951/", "width": 375, "height": 812, "tag": "open-375" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "expr": "(function(){var b=document.getElementById('btn-refresh');var r=b.getBoundingClientRect();var hit=document.elementFromPoint(r.x+r.width/2, r.y+r.height/2);return JSON.stringify({refresh:{w:Math.round(r.width),h:Math.round(r.height)},hitIs:hit&&(hit.id||hit.className||hit.tagName)});})()", "tag": "f2-refresh-target-375" },
+    { "op": "eval", "expr": "(function(){var u=document.getElementById('username');var lab=document.querySelector('label[for=username]');return JSON.stringify({inputFont:getComputedStyle(u).fontSize,labelFont:lab?getComputedStyle(lab).fontSize:null});})()", "tag": "f3-input-font-375" },
+    { "op": "eval", "expr": "JSON.stringify({docW:document.documentElement.scrollWidth,winW:window.innerWidth,rows:document.querySelectorAll('tr.pool-row').length})", "tag": "overflow-375" },
+    { "op": "tab", "url": "http://127.0.0.1:8951/", "width": 1440, "height": 900, "tag": "open-1440" },
+    { "op": "wait", "ms": 1500 },
+    { "op": "eval", "expr": "JSON.stringify({th:Array.from(document.querySelectorAll('#pools-table thead th')).map(function(th){return {t:th.textContent.trim().slice(0,6),w:Math.round(th.getBoundingClientRect().width)};}),docW:document.documentElement.scrollWidth,winW:window.innerWidth})", "tag": "columns-1440" },
+    { "op": "eval", "expr": "(function(){var u=document.getElementById('username');return JSON.stringify({inputFontDesktop:getComputedStyle(u).fontSize});})()", "tag": "input-font-1440" },
+    { "op": "shot", "path": "qa-recheck-1440.png" }
+  ]
+}

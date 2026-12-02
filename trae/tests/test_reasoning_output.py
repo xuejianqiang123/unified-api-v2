@@ -6,7 +6,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from src import auth, cli_client, raw_client, responses_api, sse, traework_compat
+from trae_relay import auth, cli_client, raw_client, responses_api, sse, traework_compat
 
 
 class _Lines:

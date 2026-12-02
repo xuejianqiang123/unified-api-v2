@@ -5,7 +5,7 @@ import unittest
 import uuid
 from unittest.mock import patch
 
-from src import traework_compat
+from trae_relay import traework_compat
 
 
 def _jwt(payload):
@@ -91,7 +91,7 @@ class TraeWorkCompatTests(unittest.TestCase):
 
     def test_build_request_ids_reuses_single_seed_across_traework_ids(self):
         fixed = uuid.UUID("12345678-1234-5678-1234-567812345678")
-        with patch("src.traework_compat.uuid.uuid4", return_value=fixed):
+        with patch("trae_relay.traework_compat.uuid.uuid4", return_value=fixed):
             ids = traework_compat.build_request_ids()
 
         expected = str(fixed)

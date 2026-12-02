@@ -7,8 +7,8 @@ from unittest.mock import patch
 from fastapi.testclient import TestClient
 from fastapi.responses import JSONResponse
 
-from src import auth
-from src import main as main_module
+from trae_relay import auth
+from trae_relay import main as main_module
 
 
 class Issue6SettingsTests(unittest.TestCase):

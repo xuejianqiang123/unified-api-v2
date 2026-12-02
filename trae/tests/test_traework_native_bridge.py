@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import httpx
 
-from src import traework_native_bridge as native
+from trae_relay import traework_native_bridge as native
 
 
 class _FakeClient:

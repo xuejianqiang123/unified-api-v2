@@ -1,0 +1,10 @@
+{ "steps": [
+  { "op": "tab", "url": "http://127.0.0.1:8953/", "width": 1440, "height": 900 },
+  { "op": "wait", "ms": 2200 },
+  { "op": "eval", "tag": "click-refresh", "expr": "(document.getElementById('btn-refresh').click(),'clicked')" },
+  { "op": "wait", "ms": 3200 },
+  { "op": "eval", "tag": "snaptext-full", "expr": "JSON.stringify((()=>{const g=id=>{const e=document.getElementById(id);return e?e.textContent:null};const bars=[...document.querySelectorAll('.bar:not(.hidden)')].map(e=>({cls:String(e.className),txt:e.innerText.replace(/\\s*\\n\\s*/g,' | ')}));return {submeta:(document.querySelector('.submeta')||{}).textContent, ts:g('submeta-ts')||((document.querySelector('.submeta .ts')||{}).textContent), bars, snapNote:(document.querySelector('[class*=snap]')||{}).textContent||null}})())" },
+  { "op": "eval", "tag": "body-has-snap", "expr": "JSON.stringify({bodySnap:/显示 \\d{2}:\\d{2}:\\d{2} 的快照/.test(document.body.innerText), match:(document.body.innerText.match(/显示 [\\d:]+ 的快照/g)||[]), dimmedTs:!!document.querySelector('.ts.is-dim')})" },
+  { "op": "shot", "path": "qa-b2-missingsnap-settled.png" },
+  { "op": "close" }
+] }
