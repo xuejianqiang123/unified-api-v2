@@ -44,9 +44,11 @@ def _cfg(aliases=None):
         "listen": "127.0.0.1:8900", "api_key": TEST_KEY,
         "aliases": aliases or {"glm-5.3": {"providers": ["trae"], "model": "glm-5.3-upstream"}},
         "providers": {"trae": {"enabled": True, "base_url": "http://127.0.0.1:8000"},
-                      "relay": {"enabled": True, "state_file": "./data/relay.json"}},
+                      "relay": {"enabled": True, "state_file": "./data/relay.json",
+                                "selection_mode": "round_robin"}},
+        # G12 验收双跑判据组合（同 test_prod_gateway）：修复前启动即崩。
         "pool": {"selection_mode": "priority"},
-        "session_sticky": {"enabled": True},
+        "session_sticky": {"enabled": False},
     }).encode()
     return prod_config.load_prod_config(raw)
 
@@ -97,9 +99,10 @@ def test_build_line_format_parity_with_go_file():
     line = build_line(at="2026-11-29T14:55:17.6747885+08:00", provider="trae",
                       model="glm-5.3", alias="glm-5.3", account="2091742335607939",
                       status=200, ms=4325, stream=True, tokens=-1, failclass="ok")
+    # 拍板④A（G7 v1.2）：chars 恒写、挨 tokens（本调用未传 → 0）；key 空省略、非空挨 account。
     assert line == (b'{"at":"2026-11-29T14:55:17.6747885+08:00","provider":"trae",'
                     b'"model":"glm-5.3","alias":"glm-5.3","account":"2091742335607939",'
-                    b'"status":200,"ms":4325,"stream":true,"tokens":-1,"failclass":"ok"}')
+                    b'"status":200,"ms":4325,"stream":true,"tokens":-1,"chars":0,"failclass":"ok"}')
 
 
 def test_build_line_account_omitted_superseded_only_true():
@@ -109,8 +112,9 @@ def test_build_line_account_omitted_superseded_only_true():
                       status=503, ms=28, stream=True, tokens=-1,
                       failclass="transient", superseded=True)
     rec = json.loads(line)
+    # 拍板④A（G7 v1.2）：chars 恒写、挨 tokens（在 superseded 前）；key 空省略（本调用无 key）。
     assert list(rec.keys()) == ["at", "provider", "model", "alias", "status", "ms",
-                                "stream", "tokens", "superseded", "failclass"]
+                                "stream", "tokens", "chars", "superseded", "failclass"]
     assert rec["superseded"] is True and "account" not in rec
     plain = build_line(at="a", provider="p", model="m", alias="al", account="",
                        status=200, ms=1, stream=False)
@@ -127,8 +131,9 @@ def test_success_line_recorded_with_upstream_model(tmp_path):
     rows = _read_lines(path)
     assert len(rows) == 1
     rec = rows[0]
-    assert list(rec.keys()) == ["at", "provider", "model", "alias",
-                                "status", "ms", "stream", "tokens", "failclass"]
+    # 拍板④A（G7 v1.2）：key=密钥指纹（sha256[:16]，本例无 account 故挨 alias）；chars 恒写、挨 tokens。
+    assert list(rec.keys()) == ["at", "provider", "model", "alias", "key",
+                                "status", "ms", "stream", "tokens", "chars", "failclass"]
     assert "account" not in rec  # 无归属标识省略键（对齐现文件 superseded 行缺省形态）
     assert rec["provider"] == "trae" and rec["alias"] == "glm-5.3"
     assert rec["model"] == "glm-5.3-upstream"       # 上游真名，非别名
@@ -148,8 +153,9 @@ def test_account_recorded_from_x_trae_account(tmp_path):
     r = _client(_app(t, ActivityLog(path))).post("/v1/chat/completions", json=_msg())
     assert r.status_code == 200
     rec = _read_lines(path)[0]
-    assert list(rec.keys()) == ["at", "provider", "model", "alias", "account",
-                                "status", "ms", "stream", "tokens", "failclass"]
+    # 拍板④A（G7 v1.2）：key=密钥指纹、挨 account；chars 恒写、挨 tokens。
+    assert list(rec.keys()) == ["at", "provider", "model", "alias", "account", "key",
+                                "status", "ms", "stream", "tokens", "chars", "failclass"]
     assert rec["account"] == "2091742335607939"
 
 

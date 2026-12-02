@@ -26,6 +26,8 @@ __all__ = [
     "turn_key", "content_text", "content_signature", "turn_request_id",
     "hash_index", "extract_key", "sticky_fallback_key", "has_user_id",
     "first_user_text", "str_or_empty", "set_salt_provider", "reset_salt_provider",
+    "derive_session_key", "doubao_conversation_key",
+    "loomy_session_key", "loomy_local_session_key",
 ]
 
 _salt_provider: SaltProvider | None = None
@@ -354,3 +356,89 @@ def sticky_fallback_key(body: bytes) -> str:
     if text == "":
         return ""
     return "fb:" + _sha256_hex(text.encode("utf-8"), 32)
+
+
+# ---- G19 会话键派生（server/session_id.go + dbserver/handler.go + loomy_chat.go）----
+#
+# 入站 X-Session-Id 仅作**内部会话键入参**（G19②）：入口读取（TrimSpace）后喂
+# doubao/loomy 分支的会话键派生，不作任何出站头。豆包五档与 loomy 二档派生语义
+# 独立演进，**不得合并 helper**（派单硬约束）。
+
+def derive_session_key(api_key: str, inbound_session_id: str = "") -> str:
+    """三档派生稳定会话标识（Go session_id.go doubaoSessionID，:27-36）。
+
+    ① 入站 X-Session-Id TrimSpace 非空 → trimmed 原样（外部客户端也走此档，
+       三档全保已裁，不许压档）；
+    ② "client-"+hex(sha256(api_key) **digest()[:8]**)——sum[:8]=前 8 字节=**16 hex**
+       （hexdigest()[:8]=8 字符是截断坑，禁）；
+    ③ "default"（不鉴权部署单用户场景）。
+    """
+    v = inbound_session_id.strip()
+    if v:
+        return v
+    if api_key:
+        return "client-" + hashlib.sha256(api_key.encode("utf-8")).digest()[:8].hex()
+    return "default"
+
+
+def doubao_conversation_key(body: bytes, session_id: str = "", user: str = "") -> str:
+    """豆包 conversationKey 五档（Go dbserver/handler.go:988-1012）。
+
+    ① metadata conversation_id / conversationId / session_id 非空字符串
+       → "c:"+v（**优先于头**，Go :991-996）；
+    ② TrimSpace(sessionID) 非空 → "s:"+id（Go :999，稳定会话标识档）；
+    ③ req.User 非空 → "u:"+user；
+    ④ 首条 user 消息 Text() → "h:"+hex(sha256 **digest()[:12]**)（**24 hex**，
+       Go :1005-1008 不看文本是否为空）；
+    ⑤ raw 请求体 → "r:"+hex(sha256 digest()[:12])（24 hex，Go :1010-1011）。
+    """
+    obj = _parse_obj(body)
+    if obj is not None:
+        meta = obj.get("metadata")
+        if isinstance(meta, dict):
+            for k in ("conversation_id", "conversationId", "session_id"):
+                v = str_or_empty(meta.get(k))
+                if v:
+                    return "c:" + v
+    sid = session_id.strip()
+    if sid:
+        return "s:" + sid
+    if user:
+        return "u:" + user
+    if obj is not None:
+        msgs = _raw_messages(body)
+        if msgs:
+            for role, raw in msgs:
+                if role == "user":
+                    text = content_text(raw)  # Go m.Text() 文本面
+                    return "h:" + hashlib.sha256(text.encode("utf-8")).digest()[:12].hex()
+    return "r:" + hashlib.sha256(body).digest()[:12].hex()
+
+
+def loomy_local_session_key(body: bytes) -> str:
+    """Go loomyLocalSessionKey（loomy_chat.go:481-491）：首条 user 消息派生。
+
+    Content.String() TrimSpace 非空才派生：**sha1**（非 sha256）digest()[:8]
+    = 16 hex，文本按原样哈希（TrimSpace 只作非空判据）；无则 "local-default"。
+    """
+    msgs = _raw_messages(body)
+    if msgs:
+        for role, raw in msgs:
+            if role == "user":
+                text = content_text(raw)  # Go m.Content.String() 文本面
+                if text.strip():
+                    return "local-" + hashlib.sha1(text.encode("utf-8")).digest()[:8].hex()
+    return "local-default"
+
+
+def loomy_session_key(body: bytes, inbound_session_id: str = "") -> str:
+    """loomy 二档会话键（Go loomy_chat.go:115-120 + 481-491）。
+
+    ① TrimSpace(入站 X-Session-Id) 非空 → trimmed 原样（读的是**原始入站头**，
+       不经三档派生——loomy 与豆包的取值面刻意不同）；
+    ② 回落 loomy_local_session_key。
+    """
+    v = inbound_session_id.strip()
+    if v:
+        return v
+    return loomy_local_session_key(body)

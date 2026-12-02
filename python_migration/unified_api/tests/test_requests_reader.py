@@ -242,3 +242,40 @@ def test_query_missing_file_degraded_empty_payload(tmp_path):
     assert r == {"items": [], "total": 0, "page": 1, "limit": 50, "hasMore": False,
                  "summary": {"window": {"count": 0, "capacity": WINDOW_CAPACITY},
                              "models": []}}
+
+
+# ---- G7 旧读面一次改齐（行契约 v1.2 chars/key，拍板④A=补字段）----
+
+def test_g7_chars_key_optional_old_rows_still_parse(tmp_path):
+    # v1.2 新行（chars 恒写、key 非空）与旧行（v1.1 及更早无此二键）同读不炸。
+    p = _file(tmp_path, [
+        _row(chars=123, key="a1b2c3d4e5f60718"),
+        _row(model="m2"),                          # 旧行：无 chars/key
+    ])
+    rows, bad = read_rows(p)
+    assert bad == 0 and len(rows) == 2
+    assert rows[0].obj["chars"] == 123 and rows[0].obj["key"] == "a1b2c3d4e5f60718"
+    assert "chars" not in rows[1].obj and "key" not in rows[1].obj
+
+
+def test_g7_chars_key_wrong_type_is_bad_row(tmp_path):
+    # 键在则类型必须对（chars 非 int / bool 冒充 / key 非 str → 坏行跳过，account 口径同款）。
+    p = _file(tmp_path, [
+        _row(chars="123"),          # chars 非 int
+        _row(chars=True),           # bool 冒充 int
+        _row(key=123),              # key 非 str
+        _row(chars=1),              # 唯一好行
+    ])
+    rows, bad = read_rows(p)
+    assert bad == 3 and len(rows) == 1
+
+
+def test_g7_summary_models_aggregates_chars_old_rows_zero(tmp_path):
+    # chars 组内求和；旧行无键计 0（缺失≠负值）；tokens=-1 同款不计。
+    p = _file(tmp_path, [
+        _row(provider="relay", model="m1", chars=100, tokens=5),
+        _row(provider="relay", model="m1", chars=50, tokens=3),
+        _row(provider="relay", model="m1", tokens=-1),   # 旧行无 chars
+    ])
+    g = query(p, Filters(), page=1, limit=10)["summary"]["models"][0]
+    assert g["chars"] == 150 and g["requests"] == 3 and g["tokens"] == 8

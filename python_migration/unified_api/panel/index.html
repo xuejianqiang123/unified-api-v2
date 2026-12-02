@@ -179,8 +179,8 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
     <div class="brand"><h1>Unified API</h1><span>统一控制台 · 单进程单端口</span></div>
     <nav id="nav">
       <a data-v="overview" class="on"><i>◈</i>概览</a>
-      <!-- 改单6/视觉例外②：账号管理页首版隐藏（HTML 不删，恢复=去本行 style 一处）。 -->
-      <a data-v="accounts" style="display:none"><i>◉</i>账号</a>
+      <!-- 用户 2026-12-01 要求恢复，只读上线 -->
+      <a data-v="accounts"><i>◉</i>账号</a>
       <a data-v="relay"><i>⇄</i>中转站</a>
       <!-- 改单6/视觉例外②：接入页首版隐藏（/keys /models 未实现必显加载失败，不能用就不进首版）。 -->
       <a data-v="access" style="display:none"><i>⚿</i>接入</a>
@@ -250,16 +250,16 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
     </section>
 
     <section data-v="accounts" hidden>
-      <div class="panel"><div class="panel-h"><span>账号 <span class="small muted">按账号汇总 · 管理 + 运行</span></span>
+      <div class="panel"><div class="panel-h"><span>账号 <span class="small muted">只读汇总 · 管理操作在 M4 排期</span></span>
         <span class="row" style="gap:6px;flex-wrap:wrap">
-          <span class="dd" id="dd-wb">
+          <span class="dd" id="dd-wb" style="display:none">
             <button class="ghost" onclick="toggleDD('dd-wb')">WorkBuddy ▾</button>
             <div class="dd-menu">
               <a onclick="closeDD();openWBImport()">JSON 导入</a>
               <a onclick="closeDD();openWBOAuth()">OAuth 登录</a>
             </div>
           </span>
-          <span class="dd" id="dd-db">
+          <span class="dd" id="dd-db" style="display:none">
             <button class="ghost" onclick="toggleDD('dd-db')">豆包 ▾</button>
             <div class="dd-menu">
               <a onclick="closeDD();doubaoImportClient()">从豆包客户端导入（推荐）</a>
@@ -269,7 +269,7 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
               <a onclick="closeDD();importDoubaoLocal(this)">导入本机豆包</a>
             </div>
           </span>
-          <span class="dd" id="dd-trae">
+          <span class="dd" id="dd-trae" style="display:none">
             <button class="ghost" onclick="toggleDD('dd-trae')">Trae ▾</button>
             <div class="dd-menu">
               <a onclick="closeDD();traeWebLogin()">Web 登录（推荐）</a>
@@ -277,14 +277,14 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
               <a onclick="closeDD();importTraeLocal(this)">导入本机 Trae</a>
             </div>
           </span>
-          <span class="dd" id="dd-loomy">
+          <span class="dd" id="dd-loomy" style="display:none">
             <button class="ghost" onclick="toggleDD('dd-loomy')">Loomy ▾</button>
             <div class="dd-menu">
               <a onclick="closeDD();loomyWebLogin()">Web 登录（推荐）</a>
               <a onclick="closeDD();importLoomyLocal(this)">导入本机 Loomy</a>
             </div>
           </span>
-          <span class="dd" id="dd-ca">
+          <span class="dd" id="dd-ca" style="display:none">
             <button class="ghost" onclick="toggleDD('dd-ca')">CodeArts ▾</button>
             <div class="dd-menu">
               <a onclick="closeDD();codeArtsWebLogin()">Web 登录（推荐）</a>
@@ -297,10 +297,10 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
               <a onclick="closeDD();goView('relay')">管理站点与 key</a>
             </div>
           </span>
-          <button class="ghost" id="acc-mode-btn" onclick="cycleMode(this)">选号：—</button>
+          <button class="ghost" id="acc-mode-btn" onclick="cycleMode(this)" style="display:none">选号：—</button>
         </span></div>
         <div class="panel-b" style="padding:0"><div class="scroll"><table id="acc-all"></table></div>
-          <div class="hint" style="padding:0 16px 10px;margin:0">拖拽限同一 Provider 内，即存顺序；停用只影响选号，不动凭证。请求列最近 500 条落盘保存，重启不清零；豆包积分列为额度（hover 看口径）。relay 行只读：站点与 key 在「中转站」页管理，成功/失败取 relay.json 累计值。</div>
+          <div class="hint" style="padding:0 16px 10px;margin:0">拖拽排序与启停暂不可用（写口在 M4 排期），当前为固定序只读。请求列最近 500 条落盘保存，重启不清零；豆包积分列为额度（hover 看口径）。relay 行只读：站点与 key 在「中转站」页管理，成功/失败取 relay.json 累计值。WorkBuddy 账号暂无读面（M4 排期），不在表内。导入/启停/排序等管理操作在 M4 排期，当前页为只读。</div>
         </div></div>
     </section>
 
@@ -313,7 +313,7 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
         </span></div>
         <div class="panel-b" style="padding:0">
           <div class="hint" id="relay-notwired" style="display:none;padding:12px 16px;margin:0">relay 未接线：需在 <code>config.json</code> 设 <code>providers.relay.enabled=true</code> 后重启网关。</div>
-          <div class="hint" id="relay-disabled" style="display:none;padding:12px 16px;margin:0">号池已就绪，可增删站点与 key。<b>分发尚未启用</b>：要让别名命中中转站，需在 <code>config.json</code> 设 <code>providers.relay.enabled=true</code> 并重启网关。</div>
+          <div class="hint" id="relay-disabled" style="display:none;padding:12px 16px;margin:0">号池已就绪，可增删站点与 key。<b>分发尚未启用</b>：要让别名命中中转站，需在 <code>config.json</code> 设 <code>providers.relay.enabled=true</code> 并重启网关。未启用期间中转站只可管理站点与 key，不参与请求分发。</div>
           <div id="relay-body" style="padding:12px 16px">加载中…</div>
         </div></div>
       <div class="hint" style="margin:0 0 6px">站点＝一个 OpenAI 兼容 <code>base_url</code>。key 跨请求轮换，遇到 401/429/额度耗尽在首字节前自动换下一把并冷却；全部失效时按别名配置切到下一 Provider。增删改只写 <code>relay.json</code>（0600），面板只显示脱敏 key。</div>
@@ -350,7 +350,7 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
           <div class="gstep">
             <div class="s"><b>Base URL</b><code id="guide-base">—</code></div>
             <div class="s"><b>API Key</b><code>config.json</code> 里的 <code>api_key</code>，请求头写 <code>Authorization: Bearer &lt;key&gt;</code></div>
-            <div class="s"><b>Model</b>「接入」页全局别名表里的任意别名，例如 <code>auto</code>、<code>deepseek-v4-flash</code></div>
+            <div class="s"><b>Model</b>「接入」页全局别名表里的任意别名，例如 <code>deepseek-v4-flash</code>、<code>glm-5.3</code></div>
           </div>
         </div></div>
 
@@ -361,7 +361,7 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
           <div class="panel-b"><div class="gstep">
             <div class="s"><b>1 注册</b>打开邀请链接，用手机号或邮箱登录网页版即完成注册。国内版与国际版是两套账号体系。</div>
             <div class="s"><b>2 取凭据</b>「账号」→ WorkBuddy ▾ →「OAuth 登录」→ 选 <code>cn</code> / <code>global</code> →「获取登录链接」→ 浏览器完成登录 → 回到弹窗点「完成登录」。</div>
-            <div class="s"><b>3 验证</b>账号表出现 WorkBuddy 行，用 <code>auto</code> 发一次对话返回 200。</div>
+            <div class="s"><b>3 验证</b>账号表出现 WorkBuddy 行，用 <code>deepseek-v4-flash</code> 发一次对话返回 200。</div>
             <div class="hint">面板 OAuth 依赖网关同目录的 <code>login.exe</code>；缺失会报 <code>oauth_unavailable</code>。也可命令行：<code>login.exe --realm=cn url</code> 后 <code>poll</code>。</div>
           </div></div>
         </div>
@@ -458,7 +458,7 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
       <div class="login-err" id="lg-err"></div>
       <button type="submit" id="lg-btn">登录</button>
     </form>
-    <div class="login-foot">仅本机可访问 · 会话有效期 7 天</div>
+    <div class="login-foot">仅本机可访问 · 会话有效期 24 小时（闲置 2 小时需重新登录）</div>
   </div>
 </div>
 
@@ -599,9 +599,11 @@ function modelCell(e){
   return '<span class="mono" style="color:var(--fg)">'+esc(main)+'</span>'+extra;
 }
 // renderRecent 渲染请求流水表；limit 控制概览（少）与日志页（多）复用同一份渲染逻辑。
+// G7 用量维度（行契约 v1.2）：「字符」（chars 响应体量）与「密钥」（key 指纹）列
+// 一次改齐——旧行无此二键显「—」，不猜 0。
 function renderRecent(el,rows,limit){
   el.innerHTML='<tr><th>时间</th><th>Provider</th><th>模型</th><th>账号</th><th>状态</th>'+
-    '<th class="tbl-num">耗时</th><th class="tbl-num">Token</th></tr>'+
+    '<th class="tbl-num">耗时</th><th class="tbl-num">Token</th><th class="tbl-num">字符</th><th>密钥</th></tr>'+
     (rows.length?rows.slice(0,limit).map(e=>'<tr>'+
       '<td class="small muted">'+esc(fmtTime(e.at))+'</td>'+
       '<td>'+tag(e.provider)+'</td>'+
@@ -611,8 +613,10 @@ function renderRecent(el,rows,limit){
       '<td>'+esc(e.account||((e.provider==='trae')?'（trae 内部轮询）':'—'))+'</td>'+
       '<td>'+stBadge(e.status)+(e.superseded?' <span class="small muted" title="本次尝试失败后被切到下一 provider，不是最终响应">已切换</span>':'')+'</td>'+
       '<td class="tbl-num">'+esc(fmtDur(e.ms))+'</td>'+
-      '<td class="tbl-num">'+esc(fmtTok(e.tokens))+'</td></tr>').join('')
-    :emptyRow(7,'窗口内暂无请求（仅保留最近 500 条，重启不清零）'));
+      '<td class="tbl-num">'+esc(fmtTok(e.tokens))+'</td>'+
+      '<td class="tbl-num">'+(e.chars!=null?esc(String(e.chars)):'—')+'</td>'+
+      '<td class="small muted mono">'+esc(e.key||'—')+'</td></tr>').join('')
+    :emptyRow(9,'窗口内暂无请求（统计窗口 500 条口径，流水文件全量保留）'));
 }
 
 // todayStartIso：用量卡片「今日」口径钉死北京日界（今日 00:00+08:00，派单措辞原样），
@@ -642,6 +646,8 @@ async function loadOverview(){
     ]);
     // 用量卡片：今日 / 累计。派生自 summary.models 聚合域（=过滤后全集，实测可大于 window 的 500 环形——
     // 两域不同属契约预期 §4.2）；累计位随 activity.jsonl 文件保留期，不是终身累计。token 位同日志页现状（-1 不计）。
+    // G8 统计起点标注（口径如实提示，防「人工截断/归档后今日数与累计数失真且无提示」）：
+    // 本卡片为日志派生口径；单调累计真值（since 起点）在用量账本（runtime.usage，data/usage.json）。
     const msAll=(((ra||{}).summary)||{}).models||[], msDay=(((rt||{}).summary)||{}).models||[];
     const sumReq=ms=>ms.reduce((a,m)=>a+(Number(m.requests)||0),0);
     const sumTok=ms=>ms.reduce((a,m)=>a+Math.max(0,Number(m.tokens)||0),0); // tokens=-1 不计（§4.2 sum(max(tokens,0)) 同口径）
@@ -654,7 +660,8 @@ async function loadOverview(){
         ['今日请求', num(u.today_req), '/ '+num(u.total_req)],
         ['今日 token', num(u.today_tokens), '/ '+num(u.total_tokens)],
       ].map(([k,v,t])=>'<div class="card"><div class="k">'+esc(k)+
-          '</div><div class="v">'+esc(v)+'<small style="font-size:12px;color:var(--dim);font-weight:400"> '+esc(t)+'</small></div></div>').join('');
+          '</div><div class="v">'+esc(v)+'<small style="font-size:12px;color:var(--dim);font-weight:400"> '+esc(t)+'</small></div></div>').join('')+
+        '<div class="small muted" style="grid-column:1/-1">统计口径：今日=北京日界 00:00；累计=现存日志行累计（日志截断/归档即失真），非终身累计——单调累计真值见用量账本</div>';
     }
     document.getElementById('health').textContent='已连接';
     document.getElementById('health').className='pill ok';
@@ -699,7 +706,8 @@ async function loadOverview(){
     const hintEl=document.getElementById('ov-providers-hint');
     if(hintEl){
       hintEl.textContent='顺序＝自动路由先试哪一侧（首字节前失败才切另一侧，可直接拖拽行调整）；'
-        +'「选号：'+(mode==='priority'?'优先级':'加权随机')+'」的切换与账号级优先级都在「账号」页。';
+        +'「选号：'+(mode==='priority'?'优先级':'加权随机')+'」的切换与账号级优先级都在「账号」页；'
+        +'『未接线』＝网关尚未接入该平台的请求分发（排期中），并非平台故障。';
     }
     // 路由顺序与 Provider 明细合并为一张表：原「路由优先级」+「Provider 状态」两块重复展示同一批 Provider。
     const po=d.provider_order||{},p=d.providers||{},infl=act.in_flight||{};
@@ -715,14 +723,21 @@ async function loadOverview(){
       const healthy=Number(x.healthy||0), total=Number(x.total||0);
       // workbuddy 是本地池，接线即在线；外部 provider 以健康数为准（total>0 但 healthy=0 = 全部不可用）。
       const online=n==='workbuddy'?true:healthy>0;
-      // relay「未启用分发」旧语义=分发开关 off；迁移库无该开关，最近真值=有 key 但无一启用。
+      // relay「未启用分发」旧语义=分发开关 off；G3 后分发层已按 providers.relay.enabled
+      // 真正闸门（prod_dispatch relay 分支），面板库无该开关字段，badge 最近真值=
+      // 有 key 但无一启用（x.enabled===0），config 级开关以 #relay-disabled 提示为准。
       const relayOff=n==='relay'&&x&&total>0&&x.enabled===0;
       // 真值化（改单8-A）：读面缺（noSource）或健康不可测（unmeasured，§1.3.1 恒 unknown）→
       // 状态与健康列显「—」（stBadge 同款），不挪用 enabled 当 healthy，不冒充「异常/在线」。
       const noTruth=!!(x.noSource||x.unmeasured);
-      const statusCell=relayOff?badge('未启用分发','warn')
-        :(noTruth?badge('—','warn')
-        :badge(online?'在线':(total>0?'异常':'未启用'),online?'ok':'bad'));
+      // 未接线词汇（用户 2026-12-01）：dispatch_wired=false = 网关还没把请求分发接到该平台（排期中），
+      // 并非平台故障；字段缺失（旧端点回归）回退现行为。健康列照旧显真值，不动。
+      const wm=((accD||{}).dispatch_wired)||null; const wired=wm?wm[n]!==false:true;
+      const statusCell=!wired
+        ?'<span title="网关还不能把请求路由到该平台（接入排期中），并非平台故障">'+badge('未接线','warn')+'</span>'
+        :(relayOff?badge('未启用分发','warn')
+        :(noTruth?'<span title="账号健康不可测或无读面，不代表失效">'+badge('未知','warn')+'</span>'
+        :badge(online?'在线':(total>0?'异常':'未启用'),online?'ok':'bad')));
       const healthCell=noTruth
         ?'<span class="small muted">'+(x.noSource?'— / —':'— / '+esc(total))+'</span>'
         :badge(String(healthy),'ok')+' <span class="small muted">/ '+esc(total)+'</span>';
@@ -1161,111 +1176,70 @@ async function testRelayKey(fp,btn){
   finally{btn.textContent=old;btn.disabled=false;}
 }
 
+// acctSt 账号行状态徽章（修单#59 五态映射）：healthy→健康 / cooling→冷却中 /
+// failed→凭证失效(token_expired)·余额不足(negative_balance)·已停用(disabled)·失效(其它) /
+// unknown→未知（无健康探测字段≠失效，title 说明）。relay 行无信封 status，走旧三态兜底。
+function acctSt(r){
+  if(!r.status)return (r.disabled?badge('已停用','bad'):(r.cooling?badge('冷却中','warn'):badge('健康','ok')));
+  if(r.status==='healthy')return badge('健康','ok');
+  if(r.status==='cooling')return badge('冷却中','warn');
+  if(r.status==='failed'){
+    if(r.statusReason==='token_expired')return badge('凭证失效','bad');
+    if(r.statusReason==='negative_balance')return badge('余额不足','bad');
+    if(r.statusReason==='disabled')return badge('已停用','bad');
+    return badge('失效','bad');
+  }
+  return '<span title="该平台无健康探测字段，不代表失效">'+badge('未知','warn')+'</span>';
+}
+
 // 账号页：合并原「账号管理」+「号池」两页为一张表——同一账号一行，管理与运行不再分两处。
-// 数据源：/accounts（元数据、优先级、启停）+ /pool（WB 积分·冷却·连续失败）
-//        + /activity（实时状态、窗口统计、最近活动）；豆包额度由 refreshQuota() 异步回填。
+// 数据源（修单#59 读侧接线）：/accounts §1.3.1 pools[].rows 五池统一行信封（元数据/状态/额度/
+//        计数真值）+ /relay/status（中转站 key 明细）；WorkBuddy 暂无读面（M4 排期），不在表内。
 async function loadAccounts(){
   try{
-    const [d,p,act,tr,lm,ca,rl]=await Promise.all([
+    const [d,rl]=await Promise.all([
       api('/accounts'),
-      api('/pool').catch(()=>({})),
-      api('/activity').catch(()=>({})),
-      // Trae 是外部反代进程，账号/签到/积分由它自己维护；取不到时整页照常渲染。
-      api('/trae/accounts').catch(()=>({})),
-      // Loomy 凭证由网关自己管理（loomy/accounts.json），没有外部进程。
-      api('/loomy/accounts').catch(()=>({})),
-      // CodeArts：额度要现查上游（4s 超时），失败不拖住整页。
-      api('/codearts/accounts').catch(()=>({})),
       // 中转站 key 也是"账号"：只读展示，管理仍在中转站页。
       api('/relay/status').catch(()=>({})),
     ]);
-    // 运行数据按 provider|account 索引（activity.account 与 acctLabel 口径一致）。
-    const run={};
-    ((act.accounts)||[]).forEach(a=>{run[a.provider+'|'+a.account]=a;});
-    // WorkBuddy 额度/冷却按 acctLabel 索引。
     // 选号模式（优先级/加权随机）在这里初始化：概览那列账号级操作删除后，
     // 开关只在账号页标题栏，需要一个刷新时同步真实状态的入口。
-    window.__selMode=(act&&act.selection_mode)||window.__selMode||'weighted';
+    window.__selMode=window.__selMode||'weighted';
     updateModeBtn();
-    const wbMeta={};
-    (((p.workbuddy||{}).accounts)||[]).forEach(a=>{
-      wbMeta[acctLabel(a.uid,a.nickname)]={credits:a.credits,cool:a.cool_remaining_sec||0,cf:a.consecutive_fails||0};
-    });
 
     const rows=[];
-    ((d.workbuddy||[]).slice().sort((x,y)=>(x.priority||999)-(y.priority||999))).forEach(a=>{
-      const label=acctLabel(a.uid,a.nickname), m=wbMeta[label]||{};
-      rows.push({provider:'workbuddy',id:a.uid,label:label,tip:String(a.uid||''),
-        priority:a.priority,disabled:!!(a.disabled||a.manual_disabled),cooling:!!a.cooling,
-        credit:esc(m.credits??'—'),cool:m.cool,cf:m.cf,run:run['workbuddy|'+label]||{}});
-    });
-    // 豆包未设置优先级时 priority=0（选号退化为闲置轮用），面板显示池内序号
-    // 并在 title 说明尚未固定；拖拽排序写入真实 priority 后显示真实值。
-    (((d.doubao||{}).accounts)||[]).slice().sort((x,y)=>(x.priority||999)-(y.priority||999)).forEach((a,i)=>{
-      const p=Number(a.priority)||0;
-      rows.push({provider:'doubao',id:a.name,label:(a.name||'—'),
-        tip:(a.note||a.name||'')+(p>0?' · 优先级 '+p:' · 未固定顺序（闲置轮用，拖拽可固定）'),
-        priority:p>0?p:i+1,disabled:!!a.disabled,cooling:!!a.cooling,
-        // 豆包额度是上游 commerce 查询，异步回填，先占位。
-        credit:'<span class="small muted">…</span>',cool:0,cf:null,run:run['doubao|'+a.name]||{}});
-    });
-    // Loomy 账号：网关照 cookie 单账号调用，暂无轮询与额度接口。
-    ((lm.accounts)||[]).forEach((a,i)=>{
-      const ts=a.created_at?new Date(a.created_at*1000).toLocaleString():'—';
-      rows.push({provider:'loomy',id:a.name,label:(a.name||'—'),
-        tip:(a.note||'')+' · 导入于 '+ts,
-        priority:i+1,disabled:false,cooling:false,
-        credit:(a.permanent!=null && !a.credit_err)
-          ? (Number(a.permanent).toLocaleString()+(a.daily!=null?' <span class="small muted">/'+Number(a.daily)+'</span>':''))
-          : '<span class="small muted" title="'+(a.credit_err||'未查询')+'">—</span>',
-        cool:0,cf:null,run:run['loomy|'+a.name]||{}});
-    });
-    // CodeArts：网关自己换的 STS，额度要现查上游；STS 到期后这里显示「—」并带原因。
-    ((ca.accounts)||[]).forEach(a=>{
-      const known=!!a.expiring_known;
-      let credit;
-      if(a.err){
-        credit='<span class="small muted" title="'+esc(a.err)+'">—</span>';
-      }else{
-        credit=esc(Number(a.credits||0).toLocaleString());
-        if(known&&Number(a.expiring)>0){
-          // 只看数字会误读成「两个积分值」，必须带「临期」二字（含在总额内的子集）。
-          credit+='<span class="small muted" style="margin-left:6px" title="总额中的 '+esc(a.expiring)+' 分即将到期，用完优先消耗">临期 '+esc(Number(a.expiring).toLocaleString())+'</span>';
-        }
+    // 五池行源＝§1.3.1 pools[].rows 统一行信封（修单#59）；WorkBuddy 池暂无读面（M4 排期），
+    // 不造行。缺字段显「—」不印假零；relay 行仍走下方 /relay/status 块（一字不动）。
+    const plMap={};((d.pools)||[]).forEach(p=>{plMap[p.pool]=p;});
+    // envRow 行信封→表行（行形状骨架不变）：label 取信封；masked_credential/status_reason/
+    // last_err 入 tip；quota→积分列（credits_expiring>0 附「临期 X」）；cool_until→冷却秒差；
+    // success_count/err_total 计数缺省 null，渲染显「—」不印假零。
+    const envRow=(name,row,i)=>{
+      const rsText={disabled:'已停用',token_expired:'凭证过期',negative_balance:'余额为负'}[row.status_reason];
+      const tipParts=[row.masked_credential||''];
+      if(rsText)tipParts.push(rsText);
+      if(row.last_err)tipParts.push(String(row.last_err));
+      const q=row.quota;
+      let credit=(q&&q.value!=null)
+        ? esc(Number(q.value).toLocaleString())+' <span class="small muted">'+esc(q.unit||'')+'</span>'
+        : '<span class="small muted" title="暂无额度读数">—</span>';
+      if(Number(row.credits_expiring)>0){
+        // 只看数字会误读成「两个积分值」，必须带「临期」二字（含在总额内的子集）。
+        credit+='<span class="small muted" style="margin-left:6px" title="总额中的 '+esc(row.credits_expiring)+' 分即将到期，用完优先消耗">临期 '+esc(Number(row.credits_expiring).toLocaleString())+'</span>';
       }
-      const tip=[];
-      if(a.package)tip.push(a.package);
-      if(a.basic!=null)tip.push('基础 '+a.basic);
-      if(a.bonus!=null)tip.push('赠送 '+a.bonus);
-      if(a.on_demand!=null)tip.push('按需 '+a.on_demand);
-      if(a.expires_at){
-        const e=new Date(a.expires_at);
-        if(!isNaN(e))tip.push('STS 至 '+e.toLocaleString());
-      }
-      rows.push({provider:'codearts',id:a.name,label:a.name||'codearts',
-        tip:tip.join(' · '),priority:1,disabled:false,cooling:false,
-        credit:credit,cool:0,cf:null,run:{}});
-    });
-    // Trae 账号：provider 内部自己轮询与签到，因此没有网关侧优先级/在途/窗口统计。
-    if(tr.base_url)window.__traeBase=tr.base_url;
-    ((tr.accounts)||[]).forEach((a,i)=>{
-      const cr=a.account_credits||{};
-      // 导入账号会覆盖记录、清空权益缓存；此时 remaining 缺失，不能当成 0 显示。
-      const hasCredit=(cr.remaining!=null)||(a.credits!=null);
-      const rem=Number(cr.remaining!=null?cr.remaining:a.credits);
-      const valid=a.is_valid!==false, enabled=a.model_enabled!==false;
-      rows.push({provider:'trae',id:a.id,label:(a.label||a.id||'—'),
-        tip:(a.source?a.source+' · ':'')+(a.id||''),
-        // 顺序号＝Trae2api 当前轮询顺序（accounts.json 的字典序）；拖拽会通过
-        // /trae/accounts/reorder 改写它，所以这里显示真实序号而不是「—」。
-        priority:i+1,
-        disabled:(!valid||!enabled),cooling:false,
-        credit:!valid?'<span class="small muted" title="凭证失效">—</span>'
-          :(hasCredit?esc(Math.round(rem*10)/10)
-            :'<span class="small muted" title="权益缓存已清空，刷新后由上游回填">待刷新</span>'),
-        cool:0,cf:null,run:{},
-        trae:{checkin:!!a.checked_in,enabled:enabled,valid:valid}});
-    });
+      const coolMs=row.cool_until?(new Date(row.cool_until)-Date.now()):0;
+      return {provider:name,id:row.id,label:row.label||'—',
+        tip:tipParts.filter(Boolean).join(' · '),
+        // 顺序号＝池内轮询序（池档当前序）；写口在 M4 排期，固定不可拖拽。
+        priority:i+1,disabled:row.enabled===false,cooling:row.status==='cooling',
+        credit:credit,cool:coolMs>0?Math.ceil(coolMs/1000):0,cf:null,
+        run:{requests:null,ok:row.success_count,fail:row.err_total,last_at:row.updated_at},
+        status:row.status,statusReason:row.status_reason};
+    };
+    (((plMap.doubao||{}).rows)||[]).forEach((row,i)=>{rows.push(envRow('doubao',row,i));});
+    (((plMap.loomy||{}).rows)||[]).forEach((row,i)=>{rows.push(envRow('loomy',row,i));});
+    (((plMap.codearts||{}).rows)||[]).forEach((row,i)=>{rows.push(envRow('codearts',row,i));});
+    (((plMap.trae||{}).rows)||[]).forEach((row,i)=>{rows.push(envRow('trae',row,i));});
     // 中转站 key：每把 key 一行，站点名 + 脱敏 key；额度由中转站自管，
     // 网关侧没有请求统计，成功/失败取 relay.json 里的 key 计数。
     ((rl.endpoints)||[]).forEach(ep=>{
@@ -1289,58 +1263,37 @@ async function loadAccounts(){
       '<th class="tbl-num">成功</th><th class="tbl-num">失败</th><th class="tbl-num">连续失败</th>'+
       '<th class="tbl-num">平均耗时</th><th>最近活动</th><th>操作</th></tr>'+
       (rows.length?rows.map(r=>{
-        const isTrae=r.provider==='trae',isRelay=r.provider==='relay';
-        const st=isTrae
-          ? (r.trae.valid===false?badge('凭证失效','bad'):(r.trae.enabled?badge('健康','ok'):badge('已停用','bad')))
-          : (r.disabled?badge('已停用','bad'):(r.cooling?badge('冷却中','warn'):badge('健康','ok')));
+        const isRelay=r.provider==='relay';
+        const st=acctSt(r);
         const qattr=r.provider==='doubao'?' data-qprov="doubao" data-qacc="'+esc(r.id||'')+'"':'';
-        // relay key 的排序与启停在中转站页管理，账号页只展示，不提供拖拽/通用开关。
-        const trOpen=isRelay?'<tr>':('<tr'+dragRow(r.provider,r.id)+'>');
-        const dragCell=isRelay?'<td class="small muted">—</td>':'<td><span class="drag-handle">⠿</span></td>';
-        const toggleBtn='<button class="ghost" onclick="toggleAcc(\''+r.provider+'\',\''+esc(r.id||'')+'\',this)">'+(r.disabled?'启用':'停用')+'</button>';
-        // 删除能力：豆包 / Loomy / WorkBuddy 有后端删除端点（WorkBuddy 会先备份凭证到 auths/.trash/）。
-        const delBtn=(r.provider==='doubao')
-          ? ' <button class="ghost" onclick="removeDoubaoAcc(\''+esc(r.id||'')+'\',this)">删除</button>'
-          : (r.provider==='loomy'
-              ? ' <button class="ghost" onclick="removeLoomyAcc(\''+esc(r.id||'')+'\',this)">删除</button>'
-              : (r.provider==='workbuddy'
-                  ? ' <button class="ghost" onclick="removeWBAcc(\''+esc(r.id||'')+'\',this)">删除</button>'
-                  : ''));
-        // CodeArts 的「添加账号」= 从本机 IDE 重读凭据（没有用户名密码可填）。
-        const caImport=r.provider==='codearts'
-          ? ' <button class="ghost" onclick="checkinCodeArts(this)" title="CodeArts 每日签到（与网关定时任务同源）">签到</button>'+
-            ' <button class="ghost" onclick="importCodeArts(this)" title="从本机码道 IDE 重新读取凭据（接管模式下会拒绝更旧的凭据）">导入</button>'
-          : '';
+        // 只读收敛（用户 2026-12-01 例外单）：账号行拖拽排序停用（落库 /accounts/order 无后端）；
+        // 行内写按钮（启停 toggleAcc / 导入 importCodeArts / 签到 / 删除）全部不渲染——写口均不在
+        // 后端 27 条路由内，放出=必 404 toast（「不能用就不进首版」）；保留 relay 的中转站导航。
+        const trOpen='<tr>';
+        const dragCell='<td class="small muted">—</td>';
         const ops=isRelay
           ? '<button class="ghost" onclick="goView(\'relay\')" title="站点与 key 在中转站页管理">中转站</button>'
-          : (isTrae
-            ? '<button class="ghost" onclick="toggleTraeAcc(\''+esc(r.id||'')+'\','+(r.trae.enabled?1:0)+',this)">'+(r.trae.enabled?'停用':'启用')+'</button> '+
-              '<button class="ghost" onclick="checkinTrae(\''+esc(r.id||'')+'\',this)">签到</button> '+
-              '<button class="ghost" onclick="removeTraeAcc(\''+esc(r.id||'')+'\',this)">删除</button>'
-            : toggleBtn+delBtn+caImport);
-        const lastCell=isTrae
-          ? '<span class="small '+(r.trae.checkin?'muted':'muted')+'">签到 '+(r.trae.checkin?'已签':'未签')+'</span>'
-          : esc(fmtTime(r.run.last_at));
+          : '';
+        const lastCell=esc(fmtTime(r.run.last_at));
         const numCell=v=>'<td class="tbl-num">'+v+'</td>';
         return trOpen+
           dragCell+
           '<td>'+tag(r.provider)+'</td>'+
           '<td class="mono" title="'+esc(r.tip||'')+'">'+esc(r.label)+'</td>'+
-          '<td class="tbl-num">'+prioBadge(r.priority)+'</td>'+
+          '<td class="tbl-num"'+(isRelay?'':' title="池内轮询序"')+'>'+prioBadge(r.priority)+'</td>'+
           '<td class="tbl-num"'+qattr+'>'+r.credit+'</td>'+
           '<td>'+st+'</td>'+
           '<td class="tbl-num">'+(r.cool?esc(r.cool)+'s':'—')+'</td>'+
-          numCell(isRelay?'—':(r.run.in_flight?'<span class="pill ok">'+esc(r.run.in_flight)+'</span>':'0'))+
-          numCell(isRelay?'—':esc(r.run.requests||0))+
-          numCell(esc(r.run.ok||0))+
-          numCell(esc(r.run.fail||0))+
-          '<td class="tbl-num">'+(r.cf?esc(r.cf):'—')+'</td>'+
+          numCell(isRelay?'—':'<span title="无每账号运行统计（M3）">—</span>')+
+          numCell(isRelay?'—':'<span title="无每账号运行统计（M3）">—</span>')+
+          numCell(r.run.ok==null?'—':esc(r.run.ok))+
+          numCell(r.run.fail==null?'—':esc(r.run.fail))+
+          '<td class="tbl-num">'+(r.cf==null?'<span title="暂无该统计">—</span>':(r.cf?esc(r.cf):'—'))+'</td>'+
           '<td class="tbl-num">'+(r.run.requests?esc(fmtDur(r.run.avg_ms)):'—')+'</td>'+
           '<td class="small muted">'+lastCell+'</td>'+
           '<td>'+ops+'</td>'+
           '</tr>';
       }).join(''):emptyRow(15,'无账号'));
-    refreshQuota();
   }catch(e){toast(e.message,true);}
 }
 
@@ -1820,20 +1773,25 @@ async function loadLogs(){
     const d=await api('/requests?limit=200');
     logState={recent:(d.items||[]).map(rowToRecent)};
     const win=(d.summary||{}).window||{};
-    document.getElementById('log-window').textContent='（窗口内 '+(win.count||0)+' 条，满 '+(win.capacity||0)+' 条后覆盖最旧）';
+    // G8 轮转差异标注：「满 capacity 条后覆盖最旧」是 Go 内存环形语义的旧壳措辞——
+    // Python 流水文件追加写**无轮转/无界**（Go activity.go:30 activityCap=500 +
+    // :158 每 1000 写 compact 压回 500 条的有界语义在此不成立），如实改口径。
+    document.getElementById('log-window').textContent='（统计窗口 '+(win.count||0)+' 条 / 上限 '+(win.capacity||0)+' 条；流水文件全量保留、无轮转）';
     renderLogRecent();
 
     const ms=(d.summary||{}).models||[];
+    // G7 chars 维度消费：summary.models 行契约 v1.2 增补 chars（Σ响应体量）。
     document.getElementById('log-models').innerHTML=
       '<tr><th>上游模型</th><th>Provider</th><th>客户端别名</th><th class="tbl-num">请求</th><th class="tbl-num">成功</th>'+
-      '<th class="tbl-num">失败</th><th class="tbl-num">平均耗时</th><th class="tbl-num">Token</th><th>最近</th></tr>'+
+      '<th class="tbl-num">失败</th><th class="tbl-num">平均耗时</th><th class="tbl-num">Token</th><th class="tbl-num">字符</th><th>最近</th></tr>'+
       (ms.length?ms.map(m=>'<tr><td class="mono" style="color:var(--fg)">'+esc(m.model||'—')+'</td>'+
         '<td>'+tag(m.provider)+'</td><td class="small muted">'+esc(m.alias||'—')+'</td>'+
         '<td class="tbl-num">'+esc(m.requests)+'</td><td class="tbl-num">'+esc(m.ok)+'</td>'+
         '<td class="tbl-num">'+esc(m.fail)+'</td><td class="tbl-num">'+esc(fmtDur(m.avg_ms))+'</td>'+
         '<td class="tbl-num">'+esc(fmtTok(m.tokens))+'</td>'+
+        '<td class="tbl-num">'+(m.chars!=null?esc(String(m.chars)):'—')+'</td>'+
         '<td class="small muted">'+esc(fmtTime(m.last_at))+'</td></tr>').join('')
-        :emptyRow(9,'窗口内暂无请求'));
+        :emptyRow(10,'窗口内暂无请求'));
 
     // 豆包用量：M3 预留 GET /api/panel/usage 在途（列形未定案）——留诚实空态，落地后接。
     document.getElementById('log-usage').innerHTML=

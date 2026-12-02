@@ -1,9 +1,12 @@
 """真实磁盘可写最小适配器（M2 单写者落盘，契约 §3.1 落盘纪律）。
 
 与 ``testkit.ReadOnlyOsFS`` 同形接口的可写子集：read_bytes / exists / makedirs /
-write_bytes / chmod / rename。只服务两件事：
+write_bytes / chmod / rename / read_dir / stat。只服务三件事：
 1. ``relay.Pool._save_locked`` 的 tmp + rename + 0600 纪律；
-2. 启动期只读加载 relay 状态（与写共用一个句柄，读写同一路径解析）。
+2. 启动期只读加载 relay 状态（与写共用一个句柄，读写同一路径解析）；
+3. ``pool._dir_fingerprint`` 的 auths 目录热载指纹（read_dir 取条目名 + stat 取
+   mtime/size——Go watch.go 的 os.ReadDir + Info 同口径；缺这两个方法时指纹层
+   会把可读目录误判为不可读，热载静默失效）。
 
 不提供递归删除（runtime-defensive：待删路径可能是符号链接，递归删除会跟随链接
 进目标目录）；写入用内置 ``open(..., "wb")`` 二进制模式——Windows 无 CRT 文本
@@ -23,17 +26,27 @@ import os
 import posixpath
 import time
 
+from python_migration.unified_api.testkit import FakeStatResult
+
 __all__ = ["OsFS"]
 
 
 class OsFS:
-    """真实磁盘可写适配器。base 为路径解析根（相对路径从 base 派生）。"""
+    """真实磁盘可写适配器。base 为路径解析根（相对路径从 base 派生）。
+
+    绝对路径**原样透传**（Go os 系调用同语义）：Windows 盘符路径不被 posixpath
+    认作绝对路径，join 会拼出 base/D:\\... 的坏路径——auths 热载指纹（pool 侧）
+    收到的就是绝对目录，故必须透传。
+    """
 
     def __init__(self, base: str | None = None) -> None:
         self.base = base
 
     def _p(self, path: str) -> str:
-        return posixpath.join(self.base, str(path)) if self.base else str(path)
+        s = str(path)
+        if self.base and not os.path.isabs(s):
+            return posixpath.join(self.base, s)
+        return s
 
     def read_bytes(self, path: str) -> bytes:
         with open(self._p(path), "rb") as fh:
@@ -73,3 +86,14 @@ class OsFS:
                     raise
                 time.sleep(min(self._RETRY_BASE_S * (2 ** attempt),
                                self._RETRY_CAP_S))
+
+    def read_dir(self, path: str) -> list[str]:
+        """目录条目名（不含子路径，Go os.ReadDir 的 Name() 面）——auths 热载指纹用。"""
+        return sorted(os.listdir(self._p(path)))
+
+    def stat(self, path: str) -> FakeStatResult:
+        """size/mtime（epoch 秒浮点）/mode/is_dir（Go os.FileInfo 四字段面）。"""
+        p = self._p(path)
+        st = os.stat(p)
+        return FakeStatResult(size=st.st_size, mtime=st.st_mtime,
+                              mode=st.st_mode & 0o777, is_dir=os.path.isdir(p))

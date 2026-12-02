@@ -19,7 +19,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
-from python_migration.oracle.clock import FakeClock
+from python_migration.oracle.clock import FakeClock, SystemClock
 from python_migration.oracle.rng import FakeRNG
 from python_migration.unified_api import auth, gojson, logfmt
 from python_migration.unified_api.relay import ZERO_TIME, _as_dt, _go_time
@@ -198,12 +198,12 @@ class Pool:
         self,
         state_fp: str = "",
         *,
-        clock: FakeClock | None = None,
+        clock: FakeClock | SystemClock | None = None,
         fs: FakeFS | None = None,
         rng: FakeRNG | None = None,
         min_pick_gap: float = DEFAULT_MIN_PICK_GAP,
     ) -> None:
-        self.clock = clock or FakeClock()
+        self.clock = clock or SystemClock()  # G1：缺省真实钟，冻结钟只留测试面
         self.fs = fs or FakeFS(self.clock)
         self.rng = rng or FakeRNG(0)
         self.state_fp = state_fp
@@ -337,7 +337,10 @@ class Pool:
                 del self.by_uid[u]
                 self._inflight.pop(u, None)
             if removed:
-                self.save()
+                # Go SyncToDir：剔除结果 saveLocked **无条件**持久化（「避免已删账号
+                # 在下次启动时被 load() 复活」）——forced=True 对齐（dirty 哨兵在
+                # 纯剔除路径不置位，非 forced 会静默跳过）。
+                self.save(forced=True)
 
     def remove(self, uid: str) -> bool:
         with self._lock:
@@ -759,13 +762,18 @@ class Pool:
         for m in sorted(e.model_cooldowns):
             mc = e.model_cooldowns[m]
             if mc["until"] != ZERO and now < mc["until"]:
-                limited.append({"model": m, "reason": mc["reason"]})
+                # G18 补缺（additive）：until/reset_at 对齐 Go RateLimitedModel 行
+                # （state.go:731-747）——reset_at 无观测时 Go 照样写出零时刻
+                # （非指针 time.Time + omitempty 不省略，entry.go:97-100 quirk）。
+                limited.append({"model": m, "until": _go_time(mc["until"]),
+                                "reset_at": _go_time(mc.get("reset_at")), "reason": mc["reason"]})
         costs = []
         for m in sorted(e.model_cost):
             mc = e.model_cost[m]
             if mc["last_seen"] != ZERO and now - mc["last_seen"] <= timedelta(seconds=MODEL_COST_TTL):
-                costs.append({"model": m, "cost_per_1k": mc["cost_per_1k"], "samples": mc["samples"]})
-        return {
+                costs.append({"model": m, "cost_per_1k": mc["cost_per_1k"],
+                              "last_seen": _go_time(mc["last_seen"]), "samples": mc["samples"]})
+        row = {
             "uid": e.uid, "realm": e.realm, "groups": list(e.groups), "nickname": e.nickname,
             "priority": e.priority, "credits": e.credits, "cooling": cooling, "cool_kind": kind,
             "cool_remaining_sec": remain, "reason": reason, "soft_streak": e.soft_streak,
@@ -780,7 +788,17 @@ class Pool:
             "session_dead_fails": e.session_dead_fails,
             "refresh_fail_streak": e.refresh_fail_streak, "last_refresh_err": e.last_refresh_err,
             "token_expired": e.expires_at > 0 and e.expires_at <= now.timestamp(),
+            # G18 补缺（additive）：Go Status 缺字段（entry.go:34-120）——until/
+            # last_success/last_err/degrade_until/breaker_until 时间 quirk 恒出
+            # （非指针 time.Time + omitempty 不省略，零值 = 零时刻字面量）；
+            # token_expires_at 恒出（omitempty 折叠由 /status 投影处理）。
+            "until": _go_time(e.until), "last_success": _go_time(e.last_success),
+            "last_err": _go_time(e.last_err), "degrade_until": _go_time(e.degrade_until),
+            "breaker_until": _go_time(e.breaker_until), "token_expires_at": int(e.expires_at),
         }
+        if e.refresh_ok_at != ZERO:  # 指针语义（Go *time.Time）：未观测到 → 不写键
+            row["refresh_ok_at"] = _go_time(e.refresh_ok_at)
+        return row
 
     def list_status(self) -> list[dict[str, Any]]:
         with self._lock:
@@ -923,6 +941,8 @@ class Pool:
             e.cool_kind = int(s.get("cool_kind", 0) or 0)
             e.success_count = int(s.get("success_count", 0) or 0)
             e.err_total = max(int(s.get("err_total", 0) or 0), int(s.get("err_count", 0) or 0))
+            e.last_success = _as_dt(s.get("last_success"))  # Go stateAccount 保留（往返不丢）
+            e.last_err = _as_dt(s.get("last_err"))
             e.soft_streak = int(s.get("soft_streak", 0) or 0)
             e.session_dead_fails = int(s.get("session_dead_fails", 0) or 0)
             e.consecutive_fails = int(s.get("consecutive_fails", 0) or 0)
@@ -956,6 +976,10 @@ class Pool:
             if e.until != ZERO:
                 a["until"] = _go_time(e.until)
             a["cool_kind"] = e.cool_kind
+            # Go stateAccount LastSuccess/LastErr（omitempty 对 time.Time 零值不生效
+            # = 恒写）：往返不丢，运维从 state.json 直接看到最后成败时刻。
+            a["last_success"] = _go_time(e.last_success)
+            a["last_err"] = _go_time(e.last_err)
             for k, v in (("success_count", e.success_count), ("retry_count", e.retry_count)):
                 if v:
                     a[k] = v
@@ -1016,11 +1040,13 @@ class Pool:
             parts.append(f"{n}|{_go_time(dt)}|{st.size}")
         return "\n".join(sorted(parts)), True
 
-    def start_watch(self, dir: str, fs: FakeFS | None = None) -> None:
+    def start_watch(self, dir: str, fs: FakeFS | None = None) -> bool:
+        """建立指纹基线（不触发同步）。返回目录是否可读（空目录合法：指纹=空串）。"""
         target = fs or self.fs
         self._watch_dir = dir
         fp, ok = self._dir_fingerprint(target, dir)
         self._watch_base = fp if ok else None
+        return ok
 
     def watch_tick(self, loader: Callable[[str], list[dict[str, Any]]]) -> bool:
         """受控调度一次 watch 检查：指纹变化才重载，返回是否重载。"""

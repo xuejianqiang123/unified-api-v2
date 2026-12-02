@@ -101,25 +101,119 @@ def _rec_account(client: relay.Client, outcome: Any) -> str:
     return ""
 
 
+def _extract_usage(body: bytes, chunks: tuple[bytes, ...] = ()) -> dict[str, Any] | None:
+    """从响应提取 usage 观测（Go chatStatsReader/fillStatFromUsage 同口径）。
+
+    流式 = **最后一个含 usage 的 data 帧为准**（stream_capture.go:33「最后
+    一个 usage 帧为准」）；非流式 = 整段 JSON 的 usage。无观测返回 None——
+    缺失≠0（不编造，宁可数字偏小）。credit 仅显式出现才算观测（显式 0 合法）。
+    """
+    found: dict[str, Any] | None = None
+    frames: list[bytes] = []
+    for fr in chunks:
+        for line in fr.split(b"\n"):
+            if line.startswith(b"data:"):
+                frames.append(line[5:].strip())
+    payloads = frames or [body or b""]
+    for payload in payloads:
+        if not payload or payload == b"[DONE]":
+            continue
+        try:
+            obj = gojson.loads(payload)
+        except ValueError:
+            continue
+        u = obj.get("usage") if isinstance(obj, dict) else None
+        if isinstance(u, dict):
+            found = u
+    if not found:
+        return None
+    out: dict[str, Any] = {
+        "prompt_tokens": int(found.get("prompt_tokens") or 0),
+        "completion_tokens": int(found.get("completion_tokens") or 0),
+        "cache_hit": int(found.get("prompt_cache_hit_tokens") or 0),
+        "cache_miss": int(found.get("prompt_cache_miss_tokens") or 0),
+        "cache_write": int(found.get("prompt_cache_write_tokens") or 0),
+    }
+    total = found.get("total_tokens")
+    out["total_tokens"] = int(total) if isinstance(total, (int, float)) else None
+    if "credit" in found and isinstance(found["credit"], (int, float)):
+        out["credit"] = float(found["credit"])
+    return out
+
+
+def _observe(metrics: Any, usage: Any, alias: str, is_stream: bool, t0: float,
+             status: int, outcome: Any, daily_budget: Any = None) -> None:
+    """L5 观测埋点（Go chatStat.done 单一出口语义）：metrics 聚合 + usage 账本 + L8 预算记账。
+
+    与活动流水独立记账（activity_log 可为 None，本段照记——Go addTokens 覆盖
+    所有 provider，unified.go:324-326）。任何异常吞掉，绝不上抛到响应路径。
+    daily_budget（L8）：Go logging.go:85 done() 内 budget.add(s.credit, s.hasCredit)
+    同位——只计观测到的扣费（缺失≠0），失败/无 usage 照常过（滚日副作用）。
+    """
+    if metrics is None and usage is None and daily_budget is None:
+        return
+    try:
+        u = _extract_usage(outcome.body, getattr(outcome, "chunks", ())) \
+            if outcome is not None else None
+        total_ms = max(0.0, (time.monotonic() - t0) * 1000)
+        if daily_budget is not None:
+            daily_budget.add(float((u or {}).get("credit", 0.0)),
+                             u is not None and "credit" in u)
+        if metrics is not None:
+            metrics.record_chat(
+                model=alias, status=status, stream=is_stream, total_ms=total_ms,
+                ttfb_ms=None,  # 迁移库无首帧时刻观测（不编造，不计入均值分母）
+                has_usage=u is not None,
+                prompt_tokens=(u or {}).get("prompt_tokens", 0),
+                completion_tokens=(u or {}).get("completion_tokens", -1),
+                cache_hit=(u or {}).get("cache_hit", 0),
+                cache_miss=(u or {}).get("cache_miss", 0),
+                cache_write=(u or {}).get("cache_write", 0),
+                has_credit=u is not None and "credit" in u,
+                credit=(u or {}).get("credit", 0.0))
+        if usage is not None and u is not None and u.get("total_tokens") is not None:
+            usage.add_tokens(int(u["total_tokens"]))  # Go UsageTokens：末帧 total_tokens
+    except Exception:
+        pass  # 埋点绝不影响响应路径
+
+
 def make_recorder(client: relay.Client, activity_log: Any, alias: str,
                   resolved: dict[str, Any] | None, is_stream: bool,
-                  t0: float) -> Callable[[int, str, Any], None]:
+                  t0: float, *, metrics: Any = None,
+                  usage: Any = None, client_key: str = "",
+                  daily_budget: Any = None) -> Callable[[int, str, Any], None]:
     """活动流水写者工厂（与 chat 端点 _rec 同口径）。
 
     写者双重兜底（record 内 + 此处），任何异常都吞掉：绝不上抛到响应路径。
+    metrics/usage 为 L5 观测埋点（可选注入，None 不埋）；client_key 为 G7
+    客户端密钥标识（非明文指纹，空=测试台/无凭据 → 整键省略）；daily_budget 为
+    L8 预算记账（可选注入，None 不记）。
     """
 
+    # Go chatStat.logged 守卫（logging.go:67-71「幂等落一行」）：done() 是唯一出口，
+    # 重复调用不得双计——metrics / 活动流水 / 预算记账全部只走第一次。Python 侧
+    # result.record 由各响应分支调用，守卫把「误调两次」的双计风险按 Go 契约封死。
+    fired = False
+
     def rec(status: int, cls: str, outcome: Any = None) -> None:
+        nonlocal fired
+        if fired:
+            return
+        fired = True
+        _observe(metrics, usage, alias, is_stream, t0, status, outcome, daily_budget)
         if activity_log is None:
             return
         try:
             prov = outcome.provider if outcome is not None else ""
             acc = _rec_account(client, outcome) if outcome is not None else ""
             mdl = prod_dispatch.model_for(resolved, prov) if prov and resolved else ""
+            # G7 chars（响应体量，Go recordUsage 同口径）：上游响应字节数；
+            # 无 outcome（unknown_model）→ 0。
+            chars = len(outcome.body) if outcome is not None and outcome.body else 0
             activity_log.record(
                 provider=prov, model=mdl, alias=alias, account=acc,
                 status=status, ms=max(0, int((time.monotonic() - t0) * 1000)),
-                stream=is_stream, failclass=cls)
+                stream=is_stream, failclass=cls, chars=chars, key=client_key)
         except Exception:
             pass  # 流水写者抛任何异常都吞掉：绝不上抛到响应路径
 
@@ -204,15 +298,28 @@ def wrap_success(alias: str, outcome: Any, is_stream: bool) -> WrapResult:
 def chain_execute(dispatcher: Any, client: relay.Client, activity_log: Any,
                   raw: bytes, accept: str, alias: str, is_stream: bool,
                   *, session_id: str = "",
-                  budget: relay.TimeoutBudget | None = None) -> ChainResult:
+                  budget: relay.TimeoutBudget | None = None,
+                  metrics: Any = None, usage: Any = None,
+                  client_key: str = "", daily_budget: Any = None) -> ChainResult:
     """执行统一聊天链：别名解析 → dispatch（failover/预算/统计）→ 成功门闩改写。
 
     不组装 HTTP 响应（形状由调用方按契约分化）；record 已绑定 cls/outcome，
     调用方在每个退出点用**最终 HTTP 状态**调 result.record(status) 落流水。
+    metrics/usage：L5 观测埋点（Go handler.go:528 addReq 入口全路径计一次 +
+    chatStat.done 单一出口聚合），None 不埋（影子只读语义）；client_key：G7
+    客户端密钥标识（非明文指纹）；daily_budget：L8 预算记账（done() 出口 add）。
     """
     t0 = time.monotonic()
+    if usage is not None:
+        try:
+            usage.add_req()  # Go handler.go:528：chat 入口全路径计一次
+        except Exception:
+            # 安全说明（门禁误报依据）：账本埋点失败绝不影响响应路径（Go addReq 同款兜底）。
+            pass
     resolved = dispatcher.resolve_alias(alias) if alias else None
-    rec = make_recorder(client, activity_log, alias, resolved, is_stream, t0)
+    rec = make_recorder(client, activity_log, alias, resolved, is_stream, t0,
+                        metrics=metrics, usage=usage, client_key=client_key,
+                        daily_budget=daily_budget)
 
     def _done(result: ChainResult) -> ChainResult:
         result.record = lambda status: rec(status, result.cls, result.outcome)

@@ -28,7 +28,7 @@ from typing import Any, Callable
 from fastapi import APIRouter, Request, Response
 from fastapi.responses import StreamingResponse
 
-from python_migration.unified_api import gojson
+from python_migration.unified_api import budget as budget_mod, gojson
 from python_migration.unified_api.chat_core import ChainResult
 from python_migration.unified_api.panel.envelope import audit_write, err
 from python_migration.unified_api.panel.gate import PanelState
@@ -72,7 +72,12 @@ def _validate_body(raw: bytes, body: Any) -> bool:
 # 进程内转发链凭据位注入，明文不出进程、不回显、不落审计（铁律 5）；
 # 审计 key 为会话指纹 8 位（sha256(token) 截断），绝不落明文 token/messages。
 def build_test_router(state: PanelState, *,
-                      forward: Callable[..., ChainResult]) -> APIRouter:
+                      forward: Callable[..., ChainResult],
+                      budget: Any = None, usage: Any = None) -> APIRouter:
+    """budget/usage（L8）：Go panel.go:719-726 测试台复用统一聊天入口——预算闸与
+    统计全生效。预算拒 → **面板信封形** 429（本组失败惯例 {ok:false,error:{code,message}}，
+    与 /v1/chat/completions 的 OpenAI 形分化的既有契约差异登记）；usage 在拒路径补
+    add_req（Go addReq 在闸前，被拒请求也计用量——净效果每请求恰计一次）。"""
     router = APIRouter()
 
     @router.post("/api/panel/test")
@@ -80,10 +85,28 @@ def build_test_router(state: PanelState, *,
         remote = req.client.host if req.client else ""
         rec = getattr(req.state, "panel_rec", None) or {}
         key = str(rec.get("token_fp", ""))[:8]
+        alias = ""
+
+        def _audit(status: int) -> None:
+            # §3.4 纪律：失败也落行；六字段锁死，绝不落 messages/prompt。
+            audit_write(state, action="panel.test", target=alias, status=status,
+                        remote=remote, key=key)
+
+        # L8 当日积分预算闸：位置在**读 body 之前**（Go chatCompletions 顺序：
+        # addReq → admit → ReadAll）。target 空（未解析 body，不编造）。
+        if budget is not None and not budget.admit():
+            used, limit, _ = budget.snapshot()
+            if usage is not None:
+                try:
+                    usage.add_req()  # Go addReq 在闸前：被拒也计用量
+                except Exception:
+                    pass
+            _audit(429)
+            return err(429, "daily_budget_exceeded",
+                       budget_mod.exhausted_message(used, limit))
 
         raw = await req.body()
         body: Any = None
-        alias = ""
         try:
             parsed = gojson.loads(raw or b"{}")
         except ValueError:
@@ -93,11 +116,6 @@ def build_test_router(state: PanelState, *,
             model = parsed.get("model")
             if isinstance(model, str):
                 alias = model.strip()
-
-        def _audit(status: int) -> None:
-            # §3.4 纪律：失败也落行；六字段锁死，绝不落 messages/prompt。
-            audit_write(state, action="panel.test", target=alias, status=status,
-                        remote=remote, key=key)
 
         try:
             is_stream = _validate_body(raw, body)

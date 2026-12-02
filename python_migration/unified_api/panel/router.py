@@ -14,8 +14,9 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Request, Response
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import JSONResponse
 
+from python_migration.unified_api import prod_dispatch
 from python_migration.unified_api.panel import views
 from python_migration.unified_api.panel.envelope import (
     audit_write as _audit, err as _err, iso_ts as _iso, ok as _ok,
@@ -29,6 +30,12 @@ _log = logging.getLogger(__name__)
 
 # Cookie 会话（契约 表二）：浏览器侧 Max-Age 只是清理，以服务端内存过期为准。
 _COOKIE_MAX_AGE = 86400
+
+# G5 构建版本 stamp（对齐 Go panel.go panelBuildStamp 同款「渲染期替换占位」机制）：
+# index.html 右上角 pill {{PANEL_BUILD}} 由 shell() 渲染替换为本值，运维据此判断
+# 加载到的是否最新页面。值=当前面板构建真值（Python 面板 Phase4 里程碑），不照抄
+# Go r51 时代的 stamp——那是 Go 构建的版本事实，抄过来就是假宣称。
+PANEL_BUILD_STAMP = "面板 Phase4 · 2026-12-02 · M1+M2+请求日志"
 
 
 def build_panel_router(state: PanelState) -> APIRouter:
@@ -96,7 +103,11 @@ def build_panel_router(state: PanelState) -> APIRouter:
         # 五池只读聚合：任何单池失败已在 views 内逐池兜底（exists:false），
         # 此处再兜一层未归一化异常——出现即登记（打日志），不允许吞（契约 §1.2）。
         try:
-            return _ok(views.aggregate(state.base))
+            data = views.aggregate(state.base)
+            # dispatch_wired 接线真值（契约修订 v1.7.2，只增不改）：单一事实源 =
+            # prod_dispatch.DISPATCH_WIRED（禁止此处硬编码副本）；既有字段形状不动。
+            data["dispatch_wired"] = dict(prod_dispatch.DISPATCH_WIRED)
+            return _ok(data)
         except Exception:
             _log.exception("panel accounts aggregation failed")
             return _err(500, "internal_error", "服务器内部错误")
@@ -108,6 +119,9 @@ def build_panel_router(state: PanelState) -> APIRouter:
         if p is None or not p.is_file():
             # 前端单页未就位：回占位说明，不崩、不自己写页面。
             return _err(404, "endpoint_not_found", "面板单页尚未就位：panel/index.html 未找到")
-        return FileResponse(p, media_type="text/html; charset=utf-8")
+        # G5 渲染复原（Go panel.go:39 bytes.ReplaceAll 同款）：{{PANEL_BUILD}} 占位
+        # 替换为构建 stamp 真值后输出；pill 保留（样式零改动，只在渲染层替换占位）。
+        html = p.read_text(encoding="utf-8").replace("{{PANEL_BUILD}}", PANEL_BUILD_STAMP)
+        return Response(html, media_type="text/html; charset=utf-8")
 
     return router

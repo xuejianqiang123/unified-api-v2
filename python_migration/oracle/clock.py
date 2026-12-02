@@ -1,22 +1,26 @@
-"""FakeClock：阶段 0 对拍用的确定性虚拟时钟。
+"""时钟源：FakeClock（测试面确定性虚拟时钟）与 SystemClock（生产面真实时钟）。
 
 设计约束：
-- 本模块内部不调用 ``time.sleep``，也不做任何带 timeout 的真实等待；
+- FakeClock 内部不调用 ``time.sleep``，也不做任何带 timeout 的真实等待；
   时间只在 ``advance()`` 被调用时前进。
-- ``now()`` 返回带时区的 ``datetime``，``monotonic()`` 返回虚拟经过秒数。
+- ``now()`` 返回带时区的 ``datetime``，``monotonic()`` 返回经过秒数。
 - ``sleep()`` 是可被 ``advance()`` 唤醒的阻塞等待（供被测代码在线程中调用）；
   ``wait()`` / ``wait_until()`` 额外支持 ``Cancellation`` 取消，
   对应 scheduler 的 ``awaitWakeupGrace(ctx, planned)``。
+- SystemClock 是真实时钟（墙钟 + 单调钟），生产装配专用。G1 纪律：FakeClock
+  只留测试面——生产 Pool/QuotaClient 装配一律走 SystemClock，否则冷却判据
+  （``now < cool_until``）被冻结时钟钉死为永假、落盘时间戳被污染。
 """
 from __future__ import annotations
 
 import threading
+import time
 from datetime import datetime, timedelta, timezone
 from typing import Union
 
 TimePoint = Union[datetime, float, int]
 
-__all__ = ["Cancellation", "FakeClock"]
+__all__ = ["Cancellation", "FakeClock", "SystemClock"]
 
 
 class Cancellation:
@@ -185,3 +189,24 @@ class FakeClock:
         if late <= late_threshold:
             return cancellation is None or not cancellation.cancelled
         return self.wait(grace_seconds, cancellation)
+
+
+class SystemClock:
+    """真实时钟。生产装配专用；测试一律注入 FakeClock。
+
+    G1 纪律：FakeClock 只留测试面。生产 Pool / QuotaClient 装配一律走
+    SystemClock——否则冷却判据（``now < cool_until``）被冻结时钟钉死为永假、
+    落盘时间戳被污染（冻结钟把 2026-01-01 起点写进 state/relay 档案）。
+    """
+
+    def now(self) -> datetime:
+        """当前 UTC 时刻（tz-aware，与 FakeClock.now() 约定一致）。"""
+        return datetime.now(timezone.utc)
+
+    def monotonic(self) -> float:
+        """单调时钟经过秒数（不受墙钟调整影响，供超时/间隔测量）。"""
+        return time.monotonic()
+
+    def sleep(self, seconds: float) -> None:
+        """阻塞等待真实时间流逝。生产面极少用到；保留接口对称。"""
+        time.sleep(seconds)

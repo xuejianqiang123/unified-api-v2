@@ -6,10 +6,14 @@
   近 5 分钟窗口行计数，**含 superseded 行**；ok = status ∈ [200,400)）+
   `selection_mode` config `pool.selection_mode` 只读透传（键缺 = weighted，
   **不签写端点**）+ `provider_order`（override 档或缺省序）。
-- POST `/api/panel/provider-order`：`{order:[…]}` 全量覆盖生效序（整序替换
-  override，非 delta/patch；子集合法，服务端 fillProviders 补尾；幂等可安全重试）；
-  tmp+rename 原子写 `data/provider_order.json`，**不动 config.json**；审计
-  `panel.provider_order`（target = 逗号连接 names，relay.endpoint.reorder 同款口径）。
+- POST `/api/panel/provider-order`：`{order:[…]}` 或 `{first:"doubao"|"workbuddy"}`
+  （G25 两分支并存，拍板 Option A：order 键在场含空数组一律走 order 分支，
+  空数组 400 契约不丢；order 键完全缺席才启用 first 短写）全量覆盖生效序
+  （整序替换 override，非 delta/patch；order 可为任意子集 1–6 个，服务端
+  补齐只在展示出口；幂等可安全重试）；tmp+rename 原子写 `data/provider_order.json`
+  **存提交原样**（G26：raw 进内存与磁盘，路由吃 raw 不吃补齐序），**不动
+  config.json**；审计 `panel.provider_order`（target：order 形 = 逗号连接提交
+  names 原样、first 形 = first 原样，relay.endpoint.reorder 同款口径）。
 
 数据源三分（能日志派生的不进进程态）：in_flight 必须进程态（「在途」语义日志
 里不存在，inflight.InFlightCounter）；last5m 纯日志派生（requests_reader 同源
@@ -85,7 +89,11 @@ def selection_mode_of(pool_cfg: Any) -> str:
 
 def build_runtime_router(state: PanelState, *, counter: InFlightCounter,
                          aliases: Any, pool_cfg: Any,
-                         order_view: Any = None) -> APIRouter:
+                         order_view: Any = None,
+                         usage: Any = None) -> APIRouter:
+    """usage（可选，usage_stats.UsageStats）：L5 用量账本读面——Go panelJSON 的
+    "usage" 键同源语义（panel.go:139「用量：今日/累计（持久化在 data/usage.json，
+    重启不清零）」）。None（影子/未接线）→ 不写键，不造零值假账本。"""
     router = APIRouter()
     data_dir = Path(state.base) / "data"
     activity_path = data_dir / "activity.jsonl"
@@ -97,13 +105,19 @@ def build_runtime_router(state: PanelState, *, counter: InFlightCounter,
 
     @router.get("/api/panel/runtime")
     async def panel_runtime() -> Response:
-        order, source = provider_order.effective_order(aliases, order_path)
-        return ok({
+        # G23⑤ 启动快照：读内存视图（POST/启动时值），改档必须重启才生效
+        #（Go providerOrderView 同款，消除「活文件」假象）；补齐只在本出口。
+        order, source = provider_order.view_order(order_view, aliases, order_path)
+        data: dict[str, Any] = {
             "in_flight": shape_in_flight(counter.snapshot()),
             "last5m": last5m_summary(activity_path),
             "selection_mode": selection_mode_of(pool_cfg),
             "provider_order": {"order": order, "source": source},
-        })
+        }
+        if usage is not None:
+            # L5 读面（Go panel.go:139）：snapshot 顺手落盘（读时才写，IO 不进请求路径）。
+            data["usage"] = usage.snapshot()
+        return ok(data)
 
     @router.post("/api/panel/provider-order")
     async def set_provider_order(req: Request) -> Response:
@@ -117,16 +131,25 @@ def build_runtime_router(state: PanelState, *, counter: InFlightCounter,
         except ValueError:
             parsed = None
 
-        # 审计 target = 逗号连接 names（relay.endpoint.reorder 同款口径：提交序原样）。
-        submitted = parsed.get("order") if isinstance(parsed, dict) else None
-        target = ",".join(str(n) for n in submitted) if isinstance(submitted, list) else ""
+        # 审计 target（relay.endpoint.reorder 同款「提交原样」口径）：order 形 =
+        # 逗号连接提交 names（不填不补）；first 形（order 键完全缺席）= first 原样。
+        if isinstance(parsed, dict):
+            if isinstance(parsed.get("order"), list):
+                target = ",".join(str(n) for n in parsed["order"])
+            elif "order" not in parsed and isinstance(parsed.get("first"), str):
+                target = parsed["first"]
+            else:
+                target = ""
+        else:
+            target = ""
 
         def _audit(status: int) -> None:
             audit_write(state, action="panel.provider_order", target=target,
                         status=status, remote=remote, key=key)
 
         # 入口边界 = pydantic schema 校验（ProviderOrderBody，E01）：语义校验委托
-        # provider_order.validate_order（单一事实源），失败消息逐字进 400 信封。
+        # provider_order.resolve_order_body（G25 两分支并存，单一事实源），失败
+        # 消息逐字进 400 信封。
         try:
             model = ProviderOrderBody.model_validate(parsed)
         except ValidationError as exc:
@@ -140,9 +163,12 @@ def build_runtime_router(state: PanelState, *, counter: InFlightCounter,
             return err(503, "writer_not_owner",
                        "本实例只读（影子），provider-order 写操作被单写者护栏拒绝")
 
-        effective = provider_order.fill_order(names)
+        # G26：一律 raw 进内存与磁盘（save/set 传提交原样 names），补齐只在
+        # 展示出口（响应 fill_order）——路由吃 raw 不吃补齐序（providerorder.go
+        # :100-102 禁令同源）。
+        effective = provider_order.fill_order(names)  # 仅响应展示序
         try:
-            provider_order.save_override(order_path, effective)
+            provider_order.save_override(order_path, names)
         except OSError as exc:
             # 写失败大声报错（不静默洗内存态）；正交上报：审计照样落行。
             _log.error("provider_order 落盘失败：%s", type(exc).__name__)
@@ -150,8 +176,9 @@ def build_runtime_router(state: PanelState, *, counter: InFlightCounter,
             return err(500, "internal_error", "provider_order.json 落盘失败，本次序未持久化")
         if order_view is not None:
             # v1.7 内存视图切换（契约 §1.9）：落盘成功才 set（写失败不静默
-            # 洗内存态），dispatch 对后续请求即时消费新序。
-            order_view.set(effective)
+            # 洗内存态），写入提交原样 names（G26），dispatch 对后续请求即时
+            # 消费新序（pref 吃 raw，重排不丢候选不覆盖全序）。
+            order_view.set(names)
         _audit(200)
         return ok({"order": effective, "source": "override", "persisted": True})
 

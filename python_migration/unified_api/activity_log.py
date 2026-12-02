@@ -5,6 +5,10 @@
 - account 空时省略键（现文件 61 行 superseded 行即无 account，对齐 Go omitempty）；
 - superseded 仅 true 时出现（现文件 62 行全部 `"superseded":true`）；
 - failclass 为现文件缺漏字段，恒在行尾补记（成功 = "ok"）——差异已在交付回传登记；
+- **G7 用量维度增补**（拍板④A，行契约 v1.2）：``chars``（响应体量字符数，恒写，
+  挨 tokens）与 ``key``（客户端密钥标识、非明文指纹，空省略、挨 account）——
+  补齐 Go usage.jsonl 行键 `{chars, key, latency_ms, model, status, tokens, ts}`
+  丢失的两维（latency_ms 由 ms 等价覆盖）；旧行无此二键，读方按可选键容忍；
 - at 为本地时区 ISO8601 +08:00、小数秒 **6 位**（契约 §4.1 定案：isoformat(timespec="microseconds")）；
   现文件 Go RFC3339Nano 为纳秒去尾零（6/7 位两种），消费方按 ISO8601 解析、不做字符串等长比较；
 - 值编码经 gojson 标量（Go encoding/json 形态：紧凑、HTML 转义、非 ASCII 原样）+ LF 行尾。
@@ -43,11 +47,12 @@ def now_at() -> str:
 
 def build_line(*, at: str, provider: str, model: str, alias: str, account: str,
                status: int, ms: int, stream: bool, tokens: int = -1,
-               failclass: str = "ok", superseded: bool = False) -> bytes:
-    """按现文件字段序拼一条 JSON 行（不含换行）。account 空省略、superseded 仅 true 出现。
+               failclass: str = "ok", superseded: bool = False,
+               chars: int = 0, key: str = "") -> bytes:
+    """按现文件字段序拼一条 JSON 行（不含换行）。account/key 空省略、superseded 仅 true 出现。
 
-    字段序契约（锁死，改序必须同步改测试）：
-    at, provider, model, alias, [account], status, ms, stream, tokens, [superseded], failclass
+    字段序契约（锁死，改序必须同步改测试；G7 v1.2 增补 chars/key）：
+    at, provider, model, alias, [account], [key], status, ms, stream, tokens, chars, [superseded], failclass
     值经 gojson 标量编码（Go escaping），键为固定 ASCII 字面量，手工拼接保住结构体字段序。
     """
     items: list[tuple[str, Any]] = [
@@ -55,8 +60,11 @@ def build_line(*, at: str, provider: str, model: str, alias: str, account: str,
     ]
     if account:
         items.append(("account", account))
+    if key:
+        items.append(("key", key))
     items += [("status", int(status)), ("ms", int(ms)),
-              ("stream", bool(stream)), ("tokens", int(tokens))]
+              ("stream", bool(stream)), ("tokens", int(tokens)),
+              ("chars", int(chars))]
     if superseded:
         items.append(("superseded", True))
     items.append(("failclass", failclass))
@@ -80,12 +88,14 @@ class ActivityLog:
 
     def record(self, *, provider: str = "", model: str = "", alias: str = "",
                account: str = "", status: int = 0, ms: int = 0, stream: bool = False,
-               failclass: str = "ok", tokens: int = -1, superseded: bool = False) -> bool:
+               failclass: str = "ok", tokens: int = -1, superseded: bool = False,
+               chars: int = 0, key: str = "") -> bool:
         """append 一行请求流水。任何异常都在此吞掉，返回是否落盘成功。绝不向调用方抛。"""
         try:
             line = build_line(at=now_at(), provider=provider, model=model, alias=alias,
                               account=account, status=status, ms=ms, stream=stream,
-                              tokens=tokens, failclass=failclass, superseded=superseded)
+                              tokens=tokens, failclass=failclass, superseded=superseded,
+                              chars=chars, key=key)
             with self._lock:
                 with open(self._path, "ab") as f:  # 追加 + LF；锁内一次 write 不交错
                     f.write(line + b"\n")

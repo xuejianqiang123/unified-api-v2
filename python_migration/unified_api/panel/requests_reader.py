@@ -75,6 +75,12 @@ def _parse_row(line: str) -> dict[str, Any] | None:
         return None
     if "failclass" in obj and not isinstance(obj["failclass"], str):
         return None
+    # G7 新增可选键（行契约 v1.2）：chars（响应体量 int，恒写）/ key（密钥标识 str，
+    # 空省略）。旧行（668 行 + v1.1 行）无此二键照读；键在则类型必须对（坏行口径同上）。
+    if "chars" in obj and (not isinstance(obj["chars"], int) or isinstance(obj["chars"], bool)):
+        return None
+    if "key" in obj and not isinstance(obj["key"], str):
+        return None
     return obj
 
 
@@ -168,7 +174,7 @@ def _summary_models(rows: list[_Row]) -> list[dict[str, Any]]:
         o = r.obj
         g = groups.setdefault((o["provider"], o["model"]), {
             "model": o["model"], "provider": o["provider"], "alias": o["alias"],
-            "requests": 0, "ok": 0, "ms_sum": 0, "tokens": 0,
+            "requests": 0, "ok": 0, "ms_sum": 0, "tokens": 0, "chars": 0,
             "last_at": o["at"], "last_dt": r.at, "last_no": r.no,
         })
         g["requests"] += 1
@@ -176,6 +182,8 @@ def _summary_models(rows: list[_Row]) -> list[dict[str, Any]]:
             g["ok"] += 1
         g["ms_sum"] += o["ms"]
         g["tokens"] += max(o["tokens"], 0)  # -1 = 未知不计
+        # G7 chars 维度聚合（sum；旧行无键计 0，缺失≠负值）。
+        g["chars"] += max(int(o.get("chars") or 0), 0)
         # last_at = 组内最大 at 原样透传；同刻取行号大者（最新写入）
         if (r.at, r.no) >= (g["last_dt"], g["last_no"]):
             g["last_at"], g["last_dt"], g["last_no"] = o["at"], r.at, r.no
@@ -188,7 +196,7 @@ def _summary_models(rows: list[_Row]) -> list[dict[str, Any]]:
             # round(sum/requests) 按 Go half-away-from-zero 落 int(x+0.5)，
             # 防 Python 银行家舍入在 .5 处跑偏（契约 :357 公式口径）
             "avg_ms": int(g["ms_sum"] / g["requests"] + 0.5),
-            "tokens": g["tokens"], "last_at": g["last_at"],
+            "tokens": g["tokens"], "chars": g["chars"], "last_at": g["last_at"],
         })
     out.sort(key=lambda m: (-m["requests"], m["provider"] + "|" + m["model"]))
     return out

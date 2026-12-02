@@ -42,6 +42,7 @@ class _StubRelay:
     def __init__(self, healthy: int = 5, chat_status: int = 500) -> None:
         self.healthy = healthy
         self.chat_status = chat_status
+        self.chat_calls = 0
 
     def pool_ref(self):
         return self
@@ -50,6 +51,7 @@ class _StubRelay:
         return (self.healthy, 10)
 
     def chat(self, body, **kw):
+        self.chat_calls += 1
         return {"status": self.chat_status, "headers": {},
                 "body_b64": base64.b64encode(_FAIL).decode()}
 
@@ -74,7 +76,10 @@ def _cfg(aliases):
     raw = json.dumps({
         "listen": "127.0.0.1:8900", "api_key": "sk-test-key",
         "aliases": aliases,
-        "providers": {"trae": {"enabled": True, "base_url": "http://127.0.0.1:8000"}},
+        "providers": {"trae": {"enabled": True, "base_url": "http://127.0.0.1:8000"},
+                      # G3 relay 分发门：既有 relay 分发用例在此开门（同现役 config
+                      # enabled=true 口径）；关门态见 test_g3_* 两条。
+                      "relay": {"enabled": True, "state_file": ""}},
         "pool": {"selection_mode": "priority"},
         "panel": {"enabled": True, "auth": "admin:" + _PW},
     }).encode()
@@ -160,13 +165,45 @@ def test_candidate_order_not_reordered_by_healthy_account_count():
     assert _order(out2) == ["relay", "trae"]
 
 
+# ---------------------------------------------------------------- G3 relay enabled 门（对照 trae 门，Go RelayEnabled 语义） ----------------------------------------------------------------
+
+def test_g3_relay_enabled_false_or_missing_is_unwired():
+    # providers.relay.enabled=false/缺省 → relay 未接线（等价 Go Chat==nil），候选
+    # 跳过中转站落到下一家；缺省值=false 对齐 Go 零值。候选序不受门影响。
+    aliases = {"kimi-k3": {"providers": ["relay", "trae"], "model": "kimi-real"}}
+    for relay_cfg in ({}, {"enabled": False}):
+        raw = json.dumps({
+            "listen": "127.0.0.1:8900", "api_key": "sk-test-key", "aliases": aliases,
+            "providers": {"trae": {"enabled": True, "base_url": "http://127.0.0.1:8000"},
+                          "relay": relay_cfg},
+        }).encode()
+        cfg = prod_config.load_prod_config(raw)
+        stub = _StubRelay(chat_status=200)
+        tr = relay.FakeTransport([relay.Response(200, b'{"ok":1}', _TR)])
+        d = prod_dispatch.ProviderDispatcher(cfg, tr, stub)
+        out = d.dispatch(b"{}", "application/json", "kimi-k3", aliases["kimi-k3"])
+        assert stub.chat_calls == 0        # relay 分支进门即回 None，未发请求
+        assert out.provider == "trae"      # 下一家接住
+        assert _order(out) == ["relay", "trae"]  # 候选序不变（未接线也留痕）
+
+
+def test_g3_relay_enabled_true_dispatches():
+    # 显式 true → relay 接线参与分发（现役 config 同口径，行为不漂移）。
+    aliases = {"kimi-k3": {"providers": ["relay", "trae"], "model": "kimi-real"}}
+    cfg = _cfg(aliases)
+    stub = _StubRelay(chat_status=200)
+    d = prod_dispatch.ProviderDispatcher(cfg, relay.FakeTransport([]), stub)
+    out = d.dispatch(b"{}", "application/json", "kimi-k3", aliases["kimi-k3"])
+    assert stub.chat_calls == 1 and out.provider == "relay"
+
+
 # ---------------------------------------------------------------- ProviderOrderView（生效时机三条） ----------------------------------------------------------------
 
 def test_view_restart_recovery_and_bad_file_fallback(tmp_path):
     path = tmp_path / "provider_order.json"
     path.write_text(json.dumps({"order": ["relay", "trae"]}), encoding="utf-8")
     view = provider_order.ProviderOrderView(path)
-    assert view.get() == ["relay", "trae"]  # 重启自文件恢复
+    assert view.get() == ["relay", "trae"]  # 重启自文件恢复（原样，不补齐不去重）
     snap = view.get()
     snap.append("ghost")  # get() 是副本，不污染视图
     assert view.get() == ["relay", "trae"]
@@ -174,6 +211,40 @@ def test_view_restart_recovery_and_bad_file_fallback(tmp_path):
     path.write_text("{corrupt", encoding="utf-8")
     assert provider_order.ProviderOrderView(path).get() is None
     assert provider_order.ProviderOrderView(tmp_path / "nope.json").get() is None
+
+
+def test_load_override_fail_closed_rejects_whole_file(tmp_path):
+    # G23④：脏档整档拒（Go normalizeProviderOrder 同款）——不部分生效、不静默去重。
+    path = tmp_path / "provider_order.json"
+    for bad in (json.dumps({"order": []}),            # 空数组
+                json.dumps({"order": ["ghost"]}),     # 未注册名
+                json.dumps({"order": ["trae", "trae"]}),  # 重复项
+                json.dumps({"order": ["trae", "ghost"]}),  # 混入即整档拒
+                json.dumps(["trae"]),                 # 裸数组非 {"order":[…]} 形
+                json.dumps({"nope": ["trae"]}),       # 缺 order 键
+                json.dumps({"order": "trae"}),        # order 非数组
+                "{corrupt"):
+        path.write_text(bad, encoding="utf-8")
+        assert provider_order.load_override(path) is None, bad
+        assert provider_order.ProviderOrderView(path).get() is None, bad
+    # 合法档原样返回（normalize 只校验不改值：不补齐、不去重、不 casefold）。
+    path.write_text(json.dumps({"order": ["relay", "trae"]}), encoding="utf-8")
+    assert provider_order.load_override(path) == ["relay", "trae"]
+
+
+def test_default_order_seed_and_fill(tmp_path):
+    # G23①：种子 = 首候选频次 + doubao/workbuddy 双值白名单（Go configProviderOrder）。
+    aliases = {"a": {"providers": ["trae", "relay"], "model": "x"},
+               "b": {"providers": ["doubao", "trae"], "model": "y"},
+               "c": {"providers": ["trae", "doubao"], "model": "z"}}
+    assert provider_order.default_order(aliases) == ["doubao"]
+    # 首候选全是 trae（白名单无人入选）→ 全空回落 ["doubao","workbuddy"]。
+    only_trae = {"a": {"providers": ["trae"]}, "b": {"provider": "trae"}}
+    assert provider_order.default_order(only_trae) == ["doubao", "workbuddy"]
+    assert provider_order.default_order({}) == ["doubao", "workbuddy"]
+    # 展示出口补齐（fill_order）：Go 注册 Order 补尾。
+    assert provider_order.fill_order(provider_order.default_order(aliases)) == [
+        "doubao", "workbuddy", "trae", "loomy", "codearts", "relay"]
 
 
 def test_override_subset_keeps_tail_original_order(tmp_path):
@@ -219,11 +290,12 @@ def test_post_provider_order_switches_view_consumed_by_dispatch(tmp_path):
     assert c.post("/api/panel/login", json={"username": "admin", "password": _PW}).status_code == 200
     r = c.post("/api/panel/provider-order", json={"order": ["trae", "relay"]})
     assert r.status_code == 200 and r.json()["data"] == {
-        "order": ["trae", "relay", "doubao", "loomy", "codearts", "workbuddy"],
-        "source": "override", "persisted": True}
-    # POST 成功即对后续请求生效：内存视图切换，dispatch 不重启即消费新序。
-    assert view.get() == ["trae", "relay", "doubao", "loomy", "codearts", "workbuddy"]
+        "order": ["trae", "relay", "workbuddy", "doubao", "loomy", "codearts"],
+        "source": "override", "persisted": True}  # 响应 = 展示补齐序（Go 注册 Order 补尾）
+    # G26：内存视图吃**提交原样**（raw 进内存与磁盘，路由不吃补齐序）；
+    # POST 成功即对后续请求生效，dispatch 不重启即消费新序。
+    assert view.get() == ["trae", "relay"]
     out = dispatcher.dispatch(body, "application/json", "glm-5.3", resolved)
     order = _order(out)
-    assert order == ["trae", "doubao", "codearts", "workbuddy"]  # trae 前置，余者保原序
+    assert order == ["trae", "doubao", "workbuddy", "codearts"]  # pref raw：trae 前置（relay 不在候选），余者保原序
     assert sorted(order) == sorted(resolved["providers"])  # 不丢候选

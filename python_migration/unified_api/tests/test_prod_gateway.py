@@ -17,9 +17,10 @@ if str(_ROOT) not in sys.path:
 
 from python_migration.oracle.clock import FakeClock  # noqa: E402
 from python_migration.unified_api import (  # noqa: E402
-    prod_config, prod_dispatch, prod_gateway, prod_server, relay, shadow_auth,
+    pool as pool_mod, prod_config, prod_dispatch, prod_gateway, prod_server,
+    relay, shadow_auth,
 )
-from python_migration.unified_api.testkit import ReadOnlyOsFS  # noqa: E402
+from python_migration.unified_api.testkit import FakeFS, ReadOnlyOsFS  # noqa: E402
 
 TEST_KEY = "sk-prod-selftest-4c1d9e2a7b"
 UP_KEY = "sk-upstream-fake-01"
@@ -37,9 +38,12 @@ def _cfg(aliases=None, providers=None):
         "aliases": aliases or {"deepseek-v4-flash": {"providers": ["trae"]},
                                "glm-5.3": {"providers": ["trae"]}},
         "providers": providers or {"trae": {"enabled": True, "base_url": "http://127.0.0.1:8000"},
-                                   "relay": {"enabled": True, "state_file": "./data/relay.json"}},
+                                   "relay": {"enabled": True, "state_file": "./data/relay.json",
+                                             "selection_mode": "round_robin"}},
+        # G12 验收双跑判据组合：pool=账号池语义、providers.relay=relay 选号、
+        # session_sticky 不参与选号。修复前此组合启动即崩（pool 值串进 relay 枚举）。
         "pool": {"selection_mode": "priority"},
-        "session_sticky": {"enabled": True},
+        "session_sticky": {"enabled": False},
     }).encode()
     return prod_config.load_prod_config(raw)
 
@@ -59,10 +63,11 @@ class ReadOnlyFsMem:
     def read_bytes(self, path): return b"{}"
 
 
-def _app(transport, cfg=None, pool=None):
+def _app(transport, cfg=None, pool=None, account_pool=None):
     cfg = cfg or _cfg()
     client = relay.Client(pool or _pool(), transport=transport)
-    return prod_gateway.build_prod_app(cfg, client, ReadOnlyFsMem(), trae_transport=transport)
+    return prod_gateway.build_prod_app(cfg, client, ReadOnlyFsMem(), trae_transport=transport,
+                                       account_pool=account_pool)
 
 
 def _client(app):
@@ -95,10 +100,48 @@ def test_models_come_from_config_aliases_not_hardcoded():
 def test_withauth_three_states_and_healthz_public():
     app = _app(relay.FakeTransport())
     raw = TestClient(app)
-    assert raw.get("/healthz").status_code == 200
+    # 拍板②A 一次翻转（G2 healthz 恢复 Go 503 语义）：默认无 account_pool 注入 =
+    # 空号池不可受理 → 503；「公开」判据=裸 client 也放行（非 401），与 /status 三态对照。
+    assert raw.get("/healthz").status_code == 503
     assert raw.get("/status").status_code == 401
     assert TestClient(app, headers={"Authorization": "Bearer wrong"}).get("/status").status_code == 401
     assert raw.get("/v1/models").status_code == 401
+
+
+# ---------------------------------------------------------------- G2 healthz 形状与条件（拍板②A） ----------------------------------------------------------------
+def test_healthz_g2_503_shape_when_no_account_pool():
+    r = TestClient(_app(relay.FakeTransport())).get("/healthz")
+    assert r.status_code == 503
+    assert r.headers["X-Service"] == "workbuddy2api"
+    assert r.json() == {"healthy": 0, "total": 0, "service": "workbuddy2api",
+                        "realm_servable": {"cn": False, "global": False}}
+
+
+def test_healthz_g2_200_when_pool_servable():
+    clock = FakeClock()
+    p = pool_mod.Pool(clock=clock, fs=FakeFS(clock))
+    p.add("u1", "cn")
+    p.add("u2", "global")
+    r = TestClient(_app(relay.FakeTransport(), account_pool=p)).get("/healthz")
+    assert r.status_code == 200
+    assert r.headers["X-Service"] == "workbuddy2api"
+    d = r.json()
+    assert d["healthy"] == 2 and d["total"] == 2 and d["service"] == "workbuddy2api"
+    assert d["realm_servable"] == {"cn": True, "global": True}
+
+
+def test_healthz_g2_healthy_but_all_inflight_full_is_503():
+    # Go 源注释口径：healthy>0 但全占满在途时 chat 会 503，探活必须同口径 → 503。
+    clock = FakeClock()
+    p = pool_mod.Pool(clock=clock, fs=FakeFS(clock))
+    p.set_max_in_flight(1)
+    p.add("u1", "cn")
+    assert p.acquire("u1") is True
+    r = TestClient(_app(relay.FakeTransport(), account_pool=p)).get("/healthz")
+    assert r.status_code == 503
+    d = r.json()
+    assert d["healthy"] == 1 and d["total"] == 1
+    assert d["realm_servable"] == {"cn": False, "global": False}
 
 
 def test_token_not_echoed(caplog):

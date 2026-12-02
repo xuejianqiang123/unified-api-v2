@@ -1,10 +1,12 @@
-"""GET /api/panel/models 路由层测试（契约 §1.8，v1.5.1）：六字段行形、归一、防镀金。
+"""GET /api/panel/models 路由层测试（契约 §1.8，v1.5.1 + G22 修法）：六字段行形、归一、防镀金。
 
 机械纪律锚点：
 - 行形状锁死六字段 {alias,providers[],model,context_length,failover,auto_order}；
-- providers 恒数组形（单 provider 归一）；context_length 无键 null（不猜）；
+- providers 恒数组形（单 provider 归一）；context_length 恒 number（缺键/非数值 → 0，
+  G22 对齐 Go ContextLength int 零值直出；alias_rows 内部保留 null、输出行映射 0）；
 - config 余键（name/model_by_provider 等）**绝不外带**（防镀金）；
-- 排序 = config 枚举序（auto_order = i+1）；空配置降级 aliases:[] 不 5xx。
+- 排序 = autoNames 分组序（G22，Go panel.go:220-233 同源）：failover 且多候选组排前、
+  其余排后，组内字母序；auto_order = 排定序 i+1；空配置降级 aliases:[] 不 5xx。
 """
 from __future__ import annotations
 
@@ -85,7 +87,9 @@ def test_row_shape_six_keys_and_order(tmp_path):
     assert d["ok"] is True
     rows, total = d["data"]["aliases"], d["data"]["total"]
     assert total == len(rows) == 3
-    assert [x["alias"] for x in rows] == ["glm-5.3", "auto", "bare"]  # config 枚举序
+    assert [x["alias"] for x in rows] == ["auto", "bare", "glm-5.3"]
+    # G22 行序 = autoNames 分组序（Go panel.go:220-233）：auto 组（failover 且多候选）
+    # 排前、single 组排后，组内字母序；auto_order = 排定序 i+1。
     assert [x["auto_order"] for x in rows] == [1, 2, 3]
     for row in rows:
         assert set(row) == {"alias", "providers", "model", "context_length",
@@ -96,14 +100,16 @@ def test_normalization_no_gilding(tmp_path):
     c = _make(tmp_path)
     assert _login(c).status_code == 200
     rows = c.get("/api/panel/models").json()["data"]["aliases"]
-    g, a, b = rows
+    by = {x["alias"]: x for x in rows}
+    g, a, b = by["glm-5.3"], by["auto"], by["bare"]
     assert g["providers"] == ["trae"]  # 单 provider 归一元数组
     assert g["model"] == "glm-5.3-real"
-    assert g["context_length"] is None and g["failover"] is False  # 无键不猜
+    # G22：context_length 恒 number（缺键 → 0，Go ContextLength int 零值直出同款）。
+    assert g["context_length"] == 0 and g["failover"] is False
     assert a["providers"] == ["relay", "trae"]  # 去空去重保序
     assert a["context_length"] == 200000 and a["failover"] is True
     assert b["model"] == ""  # 缺 model 同 Go 零值空串
-    assert b["context_length"] is None  # 非数值 → null 不猜
+    assert b["context_length"] == 0  # 非数值 → 0（G22 输出行映射 null→0，不外带 null）
     assert b["failover"] is False  # 非 bool → false
     for row in rows:  # 防镀金：name/model_by_provider/provider 单数形绝不外带
         assert "name" not in row and "model_by_provider" not in row and "provider" not in row

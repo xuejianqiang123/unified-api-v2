@@ -757,9 +757,15 @@ def _pool_status_view(s: dict[str, Any] | None) -> dict[str, Any] | None:
         "last_refresh_err": s["last_refresh_err"], "token_expired": s["token_expired"],
     }
     if s["rate_limited_models"]:
-        out["rate_limited_models"] = s["rate_limited_models"]
+        # 稳定投影契约：G18 补的台账字段（until/reset_at/last_seen）不进对拍视图
+        # ——golden 钉 Go 录流器 poolStatusView 的稳定字段，新增字段只在 /status 面透出。
+        out["rate_limited_models"] = [
+            {k: v for k, v in r.items() if k not in ("until", "reset_at")}
+            for r in s["rate_limited_models"]]
     if s["model_costs"]:
-        out["model_costs"] = s["model_costs"]
+        out["model_costs"] = [
+            {k: v for k, v in r.items() if k != "last_seen"}
+            for r in s["model_costs"]]
     return out
 
 

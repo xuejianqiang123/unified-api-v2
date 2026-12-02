@@ -15,7 +15,8 @@
 Python 侧已接线 provider：
 - trae   → RealHttpTransport → config.providers.trae.base_url（真实 8000）；
 - relay  → relay.Client（内部换 key 号池）；
-其余（doubao/workbuddy/codearts/loomy）迁移库无 client，按"未接线"跳过（等价 Go Chat==nil）。
+其余（doubao/workbuddy/codearts/loomy）迁移库无 client，按"未接线"跳过（等价 Go Chat==nil）；
+doubao/loomy 分支做 G19 会话键派生（接线即用），workbuddy/codearts 直落 None。
 本模块不碰网络时钟磁盘：transport/client 全注入，便于 FakeTransport 覆盖真实序列。
 安全说明（门禁误报依据）：provider 分发层无 HTTP 端点、无登录/短信/支付类敏感面
 （rate_limit 不适用）；凭据只在 provider 适配层注入上游，绝不记录/回显。
@@ -27,9 +28,10 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from python_migration.unified_api import failclass, failover_stream as latch, prod_config, relay
+from python_migration.unified_api import session_ids
 
-__all__ = ["DispatchOutcome", "ProviderDispatcher", "candidates", "model_for",
-           "order_candidates", "rewrite_model_in_body"]
+__all__ = ["DISPATCH_WIRED", "DispatchOutcome", "ProviderDispatcher", "candidates",
+           "model_for", "order_candidates", "rewrite_model_in_body"]
 
 
 @dataclass
@@ -50,11 +52,17 @@ class DispatchOutcome:
 
 
 def candidates(alias: dict[str, Any]) -> list[str]:
-    """alias.providers 去空去重保序；空则回落 provider 字段，再空回 workbuddy。"""
+    """alias.providers 去空去重保序；空则回落 provider 字段，再空回空数组。
+
+    G20 兜底移位：此处**不再**回落 ["workbuddy"]（对齐 Go UnifiedAlias.Candidates()
+    unified.go:122-138——空候选返回 []，无 workbuddy 兜底）。运行期 workbuddy 残余
+    兜底移到 dispatch() 调用点（unified.go:369-372 同款）；G28 启动校验后空候选别名
+    启动即 fatal，调用点兜底实际不可达（保留仅为镜像 Go 运行期语义）。
+    """
     src = alias.get("providers")
     if not isinstance(src, list) or not src:
         p = alias.get("provider")
-        src = [p] if isinstance(p, str) and p.strip() else ["workbuddy"]
+        src = [p] if isinstance(p, str) and p.strip() else []
     out: list[str] = []
     seen: set[str] = set()
     for p in src:
@@ -148,6 +156,11 @@ def rewrite_model_in_body(body: bytes, model: str) -> bytes:
     return bytes(out)
 
 
+def _api_key_of(cfg: prod_config.ProdConfig | None) -> str:
+    """调用方身份密钥（三档派生第②档输入）；无配置（一致性守卫直调）→ 空。"""
+    return (cfg.api_key if cfg is not None else "") or ""
+
+
 def _call_provider(
     provider: str, body: bytes, accept: str, model: str, alias_name: str,
     *, cfg: prod_config.ProdConfig, trae_transport: Any, relay_client: relay.Client,
@@ -155,9 +168,10 @@ def _call_provider(
 ) -> DispatchOutcome | None:
     """调用单家 provider；未接线返回 None（等价 Go ProviderEntry.Chat==nil）。
 
-    session_id 非空时随请求以 X-Session-Id 注入（Go panel.go:725 同口径：
-    测试台固定 panel-test 归同一会话、不与外部客户端串台）；budget 非空时
-    上游调用走超时预算执行路径（契约 §1.7 超时行）。
+    G19：session_id **仅作内部会话键入参**——只喂 doubao/loomy 的会话键派生
+    （session_ids 三档→五档 / 二档），**不作任何出站头**（trae/relay 出站头族
+    不带 X-Session-Id；Chat 三头 vs TestKey 两头是保真项刻意不同，不许统一）。
+    budget 非空时上游调用走超时预算执行路径（契约 §1.7 超时行）。
     """
     if provider == "trae":
         trae = cfg.providers.get("trae") or {}
@@ -165,11 +179,11 @@ def _call_provider(
             return None
         url = str(trae["base_url"]).rstrip("/") + "/v1/chat/completions"
         key = trae.get("api_key")
+        # Chat 头族（保真）：Content-Type + Accept + Authorization，不带 X-Session-Id
+        #（G19① 拆外发；TestKey 两头 vs Chat 三头刻意不同，不许统一）。
         headers = {"Content-Type": "application/json", "Accept": accept}
         if isinstance(key, str) and key.strip():
             headers["Authorization"] = "Bearer " + key.strip()
-        if session_id:
-            headers["X-Session-Id"] = session_id
         req = relay.Request(url=url, method="POST", headers=headers, body=body,
                             budget=budget)
         try:
@@ -193,16 +207,51 @@ def _call_provider(
         return DispatchOutcome(resp.status, dict(resp.headers), resp.body,
                                provider, alias_name, cls, account=account)
     if provider == "relay":
-        result = relay_client.chat(body, accept=accept,
-                                   budget=budget, session_id=session_id)
+        # G3（对照 trae 门，Go RelayEnabled 语义）：providers.relay.enabled 是分发开关，
+        # 缺省/false=号池仍可管理但**不参与 Chat 分发**（等价 Go Chat==nil→未接线分支），
+        # 返回 None 由调用方按候选跳过；显式 true 才接线。现役 config enabled=true，行为不变。
+        relay_cfg = cfg.providers.get("relay") or {}
+        if not isinstance(relay_cfg, dict) or not relay_cfg.get("enabled"):
+            return None
+        # G19①：relay chat 也不带 X-Session-Id（外发头族=Content-Type/Accept/Authorization）。
+        result = relay_client.chat(body, accept=accept, budget=budget)
         status = int(result["status"])
         hdrs = {k: list(v) for k, v in result["headers"].items()}
         payload = __import__("base64").b64decode(result["body_b64"])
         cls = failclass.OK if 200 <= status < 300 and payload.strip() else (
             failclass.EMPTY if 200 <= status < 300 else failclass.classify_failure(status, payload))
         return DispatchOutcome(status, hdrs, payload, provider, alias_name, cls)
-    # doubao/workbuddy/codearts/loomy：迁移库无 client，未接线。
+    if provider == "doubao":
+        # G19③ 会话键接线即用（session_id.go 三档派生 → dbserver/handler.go:988-1012
+        # 五档 conversationKey）：键按 Go 语义派生好——豆包 client（dbserver 平移，
+        # R1 残余）就位时直接消费 _conv_key，派生语义不再变。
+        _conv_key = session_ids.doubao_conversation_key(
+            body, session_ids.derive_session_key(_api_key_of(cfg), session_id))
+        return None  # 未接线（DISPATCH_WIRED.doubao=False）
+    if provider == "loomy":
+        # G19③ loomy 二档会话键（loomy_chat.go:115-120+481-491）：原始入站头优先，
+        # 缺省首条 user 消息 sha1 派生。与豆包五档**不得合并 helper**（派单硬约束）。
+        _sess = session_ids.loomy_session_key(body, session_id)
+        return None  # 未接线（DISPATCH_WIRED.loomy=False）
+    # workbuddy/codearts：迁移库无 client，未接线。
     return None
+
+
+# 接线真值单一事实源（/api/panel/accounts dispatch_wired 字段，契约修订 v1.7.2）。
+# 锚定 _call_provider 的 trae/relay 已接线分支与未接线注释（doubao/workbuddy/
+# codearts/loomy 迁移库无 client，阶段 4 签字 R1 残余；doubao/loomy 分支只做
+# G19 会话键派生，仍返回 None）：本表是「请求分发是否接线」的唯一真值，
+# accounts 路由只读引用、禁止硬编码副本。将来接线新 provider 必须同步本表——
+# tests/test_accounts_dispatch_wired.py 一致性守卫会直调 _call_provider 核对
+# （未接线分支无 I/O 可安全直调），不同步必红。
+DISPATCH_WIRED: dict[str, bool] = {
+    "trae": True,        # RealHttpTransport → config.providers.trae.base_url
+    "relay": True,       # relay.Client（内部换 key 号池）
+    "doubao": False,
+    "workbuddy": False,
+    "codearts": False,
+    "loomy": False,
+}
 
 
 class ProviderDispatcher:
@@ -242,6 +291,10 @@ class ProviderDispatcher:
                  budget: relay.TimeoutBudget | None = None) -> DispatchOutcome:
         """按配置顺序逐家尝试；语义对齐 dispatchUnifiedAlias 的 failover 循环。"""
         cands = candidates(resolved)
+        # G20 兜底移位落点（Go unified.go:369-372 残余同款：name=="" → "workbuddy"）。
+        # G28 启动校验后空候选别名启动即 fatal，此处实际不可达——保留仅为镜像 Go。
+        if not cands:
+            cands = ["workbuddy"]
         # v1.7 dispatch 消费（契约 §1.9）：只消费 override——每请求读一次 pref
         # （视图 RLock 一次），orderCandidates 纯重排；pref 缺席（无 override）
         # 不进路由，别名链候选序原样。只签顺序重排，不按健康账号数重排。
@@ -290,59 +343,5 @@ class ProviderDispatcher:
                                alias=alias_name, cls=failclass.TRANSIENT, attempts=attempts)
 
 
-# ---------------------------------------------------------------- /v1/models context_window（任务 #8） ----------------------------------------------------------------
-def _models_url(base: str) -> str:
-    """从 trae base_url 拼 /v1/models，兼容 base 已含 /v1 的情形。"""
-    b = base.strip().rstrip("/")
-    if b.endswith("/v1/models"):
-        return b
-    if b.endswith("/v1"):
-        return b + "/models"
-    return b + "/v1/models"
-
-
-def models_with_context_window(cfg: prod_config.ProdConfig, trae_transport: Any) -> tuple[list[dict[str, Any]], bool]:
-    """返回 8900 的 5 个 alias 条目，context_window 取自真实 8000 /v1/models。
-
-    映射：alias.model_by_provider.trae 或 alias.model → 上游 model id（大小写不敏感精确匹配）。
-    上游不可用 / 空 / 无匹配 → 该条目 context_window=0 + source=unavailable（fail-closed，
-    绝不硬编码 1000000、不伪造 cw）。返回值第二项=上游是否可用。
-    """
-    trae = cfg.providers.get("trae") or {}
-    base = trae.get("base_url") if isinstance(trae, dict) else ""
-    upstream: dict[str, int] = {}
-    available = False
-    if isinstance(base, str) and base.strip():
-        try:
-            req = relay.Request(url=_models_url(base), method="GET",
-                                headers={"Accept": "application/json"})
-            resp = trae_transport.send(req)
-            if 200 <= resp.status < 300 and resp.body.strip():
-                obj = json.loads(resp.body)
-                rows = obj.get("data") if isinstance(obj, dict) else None
-                if isinstance(rows, list):
-                    available = True
-                    for m in rows:
-                        if not isinstance(m, dict):
-                            continue
-                        mid, cw = m.get("id"), m.get("context_window")
-                        if isinstance(mid, str) and isinstance(cw, (int, float)) and cw > 0:
-                            key = mid.lower()
-                            # 大小写不敏感精确匹配；重复 key 取较大 cw（稳定）。
-                            upstream[key] = max(upstream.get(key, 0), int(cw))
-        except Exception:
-            available = False
-    data: list[dict[str, Any]] = []
-    for alias_id in prod_config.model_ids(cfg):
-        alias = cfg.aliases.get(alias_id) or {}
-        target = model_for(alias, "trae")  # model_by_provider.trae → alias.model
-        cw = upstream.get(target.lower(), 0) if isinstance(target, str) else 0
-        data.append({
-            "id": alias_id,
-            "object": "model",
-            "created": 0,
-            "owned_by": "trae",  # 真实 provider，绝不用 shadow/chatcmpl-shadow
-            "context_window": cw,
-            "context_window_source": "upstream:8000" if cw > 0 else "unavailable",
-        })
-    return data, available
+# /v1/models 形状已迁 models_listing.py（G16/G9/G24 别名路径零网络 + G17b 动态路径）；
+# 旧 models_with_context_window 的 8000 每请求穿透随 G17 摘除（读快照语义，不是加缓存）。

@@ -157,7 +157,12 @@ def test_forward_passthrough_fields_and_session_id(tmp_path):
     sent = json.loads(base64.b64decode(tr.calls[-1]["body_b64"]))
     assert sent["temperature"] == 0.7 and sent["max_tokens"] == 33 and sent["foo"] == "bar"
     assert sent["model"] == "glm-5.3-real"  # 顶层 model 改写为上游真名，其余原样
-    assert req.headers.get("X-Session-Id") == "panel-test"  # 固定会话标识（Go 同款）
+    # G19①/G19b（拍板⑧A=修）：X-Session-Id **不作任何出站头**——测试台 panel-test
+    # 只作内部会话键入参（喂 doubao/loomy 派生，豆包路径得 "s:panel-test"，见
+    # test_session_keys.py）。Chat 头族保真=Content-Type/Accept(+Authorization)。
+    assert req.headers.get("X-Session-Id") is None
+    assert set(req.headers) <= {"Content-Type", "Accept", "Authorization"}
+    assert "Content-Type" in req.headers and "Accept" in req.headers
     assert req.budget is not None and req.budget.connect == 5.0 and req.budget.total == 120.0
 
 

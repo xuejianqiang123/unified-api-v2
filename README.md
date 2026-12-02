@@ -124,7 +124,7 @@ openssl rand -hex 24
     "codearts": { "enabled": false, "accounts": "codearts/accounts.json", "takeover": false }
   },
   "aliases": {
-    "auto": { "providers": ["workbuddy"], "failover": true, "model": "auto", "name": "自动路由" }
+    "deepseek-v4-flash": { "providers": ["workbuddy", "trae"], "failover": true, "model": "deepseek-v4-flash", "name": "DeepSeek V4 Flash" }
   }
 }
 ```
@@ -415,13 +415,13 @@ copy .env.example .env
 |----|----|
 | Base URL | `http://127.0.0.1:8900/v1`（局域网客户端改成宿主机 IP） |
 | API Key | `config.json` 的 `api_key`，请求头 `Authorization: Bearer <key>` |
-| Model | 任意已注册别名，如 `auto`、`deepseek-v4-flash` |
+| Model | 任意已注册别名，如 `deepseek-v4-flash`、`glm-5.3` |
 
 ```bash
 curl -s http://127.0.0.1:8900/v1/chat/completions \
   -H "Authorization: Bearer <你的 api_key>" \
   -H "Content-Type: application/json" \
-  -d '{"model":"auto","messages":[{"role":"user","content":"只回复 OK"}],"stream":false}'
+  -d '{"model":"deepseek-v4-flash","messages":[{"role":"user","content":"只回复 OK"}],"stream":false}'
 ```
 
 **会话连续性**：网关按 API Key 派生稳定会话标识，同一 Key 的多轮请求续写同一个上游会话。多个互不相关的客户端共用一个 Key 时，请传 `X-Session-Id`（或请求体 `metadata.conversation_id`）隔离，否则会共享上下文。`X-Session-Id` 只影响会话归属，不影响鉴权。
@@ -464,7 +464,7 @@ Go 时代的一键脚本 `scripts/deploy.ps1`、任务包装 `scripts/run-unifie
 | 症状 | 原因 | 处理 |
 |------|------|------|
 | 启动即退出：`别名 "x" 指向 doubao，但 providers.doubao.enabled 未开启` | 别名与 provider 开关不一致 | 打开对应 `providers.*.enabled`，或从别名里删掉该 provider |
-| 启动即退出：`别名 "x" 的 provider "y" 未知` | provider 名拼错 | 只允许 `workbuddy` / `doubao` / `trae` / `loomy` / `codearts` |
+| 启动即退出：`别名 "x" 的 provider "y" 未知` | provider 名拼错 | 只允许 `workbuddy` / `doubao` / `trae` / `loomy` / `codearts` / `relay` |
 | `400 unknown_model` | `model` 用了上游模型名或拼错 | 用 `/v1/models` 返回的别名 |
 | `401` / 鉴权失败 | `api_key` 不匹配，或没带 `Bearer` | 核对密钥；确认启动日志里 `api_key=true` |
 | `503` 所有账号均不可用 | Cookie 过期、账号冷却、WorkBuddy 凭证失效 | 按《文件运维手册》§8 查账号状态；更新 Cookie 或重新导入凭证 |
@@ -558,6 +558,37 @@ Go 时代的一键脚本 `scripts/deploy.ps1`、任务包装 `scripts/run-unifie
 ### 8.6 环境变量覆盖
 
 以下常用变量优先于 `config.json`（便于容器部署）：`WB2A_LISTEN`、`WB2A_API_KEY`、`WB2A_AUTH_DIR`、`WB2A_STATE_FILE`、`WB2A_TIMEOUT_SECONDS`、`WB2A_HEADER_TIMEOUT_SECONDS`、`WB2A_IDLE_TIMEOUT_SECONDS`、`WB2A_PROMPT_MODE`、`DOUBAO2API_ACCOUNTS`。
+
+### 8.7 已知差异（Go 对账口径）
+
+与 Go 版逐项对账后**有意保留**的差异与「键在、行为未接线」的配置段（2026-12-02 包 E 拍板⑤A 文案收口）。键面全部保留、不盲删，逐段状态如下：
+
+| 配置段 | 状态 | 说明 |
+|--------|------|------|
+| `metrics` | 活配置 | `metrics.enabled` 消费于 `GET /metrics` 条件注册（缺省 false = 404） |
+| `schedule` | 已知关闭 | 六类排程键留面，调度器未移植；A' 调度器落地后接线（Go 侧真消费） |
+| `budget` | 已知关闭 | `daily_credit_limit` 键面保留；当日积分预算闸整链（L8）排期接线（Go 侧真消费） |
+| `admin` | 部分消费 | `enabled`/`audit_*` 已接管理端点；`audit_file` 路径按契约锁死 |
+| `alerting` | 已知关闭 | webhook 告警链未移植，键面保留防配置意图丢失（Go 侧真消费，接线时按 Go 语义复原） |
+| `upstream` | 部分替代 | `*timeout*` 被契约 §1.7 固定超时预算替代；`user_agent`/`client_version`/`cli_version` 未接线 |
+| `cooldown` | 已知关闭 | `soft_rate`/`soft_rate_max` 软限流未移植；relay 冷却基数走内置常量 |
+
+**时间形态不统一（有意保留）**：`relay.json`/`data/state.json` 等状态档写侧恒 UTC「Z」后缀（对齐 Go `time.Time` 落盘口径）；`activity.jsonl` 请求流水行用 `+08:00` 北京偏移（对齐 Go 流水行键口径）。两账各保源格式、**不统一转换**；读侧解析兼容两种偏移，读写对称。
+
+**relay 分发开关语义**（对齐 Go `RelayEnabled`）：`providers.relay.enabled` 缺省 `false`——false/缺省时号池仍可在面板管理站点与 key，但**不参与请求分发**（别名候选跳过中转站）；显式 `true` 才接线。改后需重启网关。
+
+**数据文件的「路径来源 + 控制开关」事实表**（G27，拍板⑩B「写事实注记，不作缺口」——现役等价、偏差是路径与开关两层；2026-12-02）：
+
+| 类 | Go 来源 | 涉及文件 | Python 现状 |
+|----|---------|----------|-------------|
+| A | 顶层 `state_file` 派生：`dirname(state_file)/<name>`，**空值 = 禁用落盘**（`cmd/server/main.go:100-145` 五个派生函数同款语义） | `model.json` / `checkin.json` / `provider_order.json` / `activity.jsonl` / `db_activity.jsonl` | 五件中**只实现两件**（`provider_order.json` → `panel/provider_order.py`、`activity.jsonl` → `activity_log.py`），路径恒 `_ROOT/data/`、与配置无关，另三件未实现。现役 `state_file="./data/state.json"` 下两侧同目录**零观测差异**；但 Go 的「顶层 `state_file` 搬家 / 置空禁用落盘」整层未承接（Python 不解析顶层 `state_file`） |
+| B | 独立开关 + 独立配置项（**不属 A 类五件**）：开关 `admin.audit_enabled`（默认 `false`；开审计 + 显式空路径 = 拒绝启动）、路径 `admin.audit_file`（缺键 = 默认 `./data/admin_audit.log`） | `admin_audit.log` | 整段未进数据模型（`ProdConfig` 无 `admin` 节）；路径恒 `_ROOT/data/admin_audit.log`、开关换成 `WB2A_PROD`——现役等价属双重巧合（配置值恰好同态），改任一即分叉 |
+| C | 字面量 `"data/usage.json"`，**相对进程 CWD**（`usagestats.go:31-32` 包级单例） | `data/usage.json` | **已实现**（L5 用量账本：`usage_stats.py`，`prod_gateway.py` 注入 `Path(panel.base)/"data"/"usage.json"`）——路径锚定 `panel.base` 而非 CWD；账本单调累计，`/metrics` reset 只清内存**不碰** usage.json |
+| D | env 优先、否则 `dirname(exe)`（`dbserver/keys.go:38-59`） | `keys.json` / `data/usage.jsonl`（dbserver 豆包流水） | 未迁移（dbserver 整链不在迁移面） |
+
+核心判词：Go 用「顶层 `state_file` 路径为空 = 禁用落盘」表达纯内存部署形态，Python 用环境变量布尔（`WB2A_PROD`）——两套机关不同源，两个方向的偏差都存在（prod 开 + state_file 空 → Go 禁写、Python 照写；prod 关 + state_file 非空 → Go 会写、Python 不写）。
+
+**措辞禁令**（写对账/文档/报告时）：① 不可写「五个文件路径都硬编码」——A 类五件只实现了两件；② 不可写「五件中的三件」——`admin_audit.log` 不属 A 类五件（B 类：自有开关与配置项）。
 
 ---
 

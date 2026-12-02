@@ -3,11 +3,14 @@
 机械纪律锚点：
 - in_flight 进程态全枚举键恒值（缺 0），归因粒度 = provider 尝试（failover 计数迁移）；
 - last5m 纯日志派生：窗口含 superseded 行、ok = status ∈ [200,400)、坏行跳过；
-- selection_mode 只读透传（键缺 = weighted）；provider_order 缺省序 = 别名首现序
-  骨干 + 枚举序补尾（判读 A，见 provider_order.py 注记）；
-- POST：空数组 400（Go 实坑）、子集 fillProviders 补尾、幂等重放、tmp+rename
-  落盘、审计 panel.provider_order 六字段（target = 逗号连接提交 names）、
-  落盘失败 500 大声报错、影子只读实例 503 writer_not_owner 拒写。
+- selection_mode 只读透传（键缺 = weighted）；provider_order 缺省序 = 首候选
+  频次种子 + Go 注册 Order 补齐（G23 拍板⑨A）；GET 读启动快照内存视图
+  （G23⑤：绕过面板改档须重启才生效）；
+- POST：两分支并存（G25 Option A：order 键在场含空数组走 order 校验，order
+  键完全缺席才走 first 短写）、空数组 400（Go 实坑）、响应展示 fillProviders
+  补尾、**落盘/内存视图存提交原样**（G26 raw）、幂等重放、tmp+rename 落盘、
+  审计 panel.provider_order 六字段（target：order 形 = 逗号连接提交 names /
+  first 形 = first 原样）、落盘失败 500 大声报错、影子 503 writer_not_owner。
 """
 from __future__ import annotations
 
@@ -39,9 +42,10 @@ from python_migration.unified_api.testkit import ReadOnlyOsFS  # noqa: E402
 _PW = "pw-good-123"
 _ENUM = ["trae", "relay", "doubao", "loomy", "codearts", "workbuddy"]  # §4.1 枚举序
 
-# 读法 A 缺省序断言夹具：别名首现序骨干 [doubao, workbuddy, trae, codearts, relay]
-# + 枚举序补尾 [loomy]。与枚举序不同——专测「别名配置原序」语义。
-_DEFAULT_ORDER = ["doubao", "workbuddy", "trae", "codearts", "relay", "loomy"]
+# G23 缺省序断言夹具（拍板⑨A）：首候选频次种子 [doubao]（glm-5.3 首候选 doubao、
+# kimi-k3 首候选 trae → 白名单过滤剩 doubao）+ Go 注册 Order（workbuddy/doubao/
+# trae/loomy/codearts/relay）补尾。
+_DEFAULT_ORDER = ["doubao", "workbuddy", "trae", "loomy", "codearts", "relay"]
 
 JSON_OK = (b'{"id":"c1","object":"chat.completion","model":"glm-5.3-real",'
            b'"choices":[{"index":0,"message":{"role":"assistant","content":"REAL"},'
@@ -70,7 +74,10 @@ def _cfg(pool=None, aliases=None):
     raw = json.dumps({
         "listen": "127.0.0.1:8900", "api_key": "sk-test-key",
         "aliases": aliases if aliases is not None else _ALIASES,
-        "providers": {"trae": {"enabled": True, "base_url": "http://127.0.0.1:8000"}},
+        "providers": {"trae": {"enabled": True, "base_url": "http://127.0.0.1:8000"},
+                      # G3 relay 分发门：failover 迁移用例需 relay 接线，在此开门
+                      # （同现役 config enabled=true 口径）。
+                      "relay": {"enabled": True, "state_file": ""}},
         "pool": pool if pool is not None else {"selection_mode": "priority"},
         "panel": {"enabled": True, "auth": "admin:" + _PW},
     }).encode()
@@ -255,7 +262,7 @@ def test_get_runtime_shape_and_source_config(tmp_path):
     assert d["last5m"]["requests"] == 1 and d["last5m"]["ok"] == 1
     assert set(d["last5m"]["by_provider"]) == set(_ENUM)
     assert d["selection_mode"] == "priority"  # config 只读透传
-    # 缺省序 = 别名首现序骨干 + 枚举序补尾（判读 A：「别名配置原序」语义）。
+    # 缺省序 = 首候选频次种子 + Go 注册 Order 补齐（G23 拍板⑨A）。
     assert d["provider_order"] == {"order": _DEFAULT_ORDER, "source": "config"}
 
 
@@ -286,13 +293,19 @@ def test_override_subset_filled_and_corrupt_degrades(tmp_path):
     c, _ = _make(tmp_path)
     assert _login(c).status_code == 200
     d = c.get("/api/panel/runtime").json()["data"]
-    # fillProviders：相对序不丢，缺失按枚举序补尾。
+    # fillProviders 出口补齐（Go 注册 Order 补尾）：相对序不丢。
     assert d["provider_order"] == {
-        "order": ["relay", "trae", "doubao", "loomy", "codearts", "workbuddy"],
+        "order": ["relay", "trae", "workbuddy", "doubao", "loomy", "codearts"],
         "source": "override"}
-    # 坏档降级：source:"config" + 缺省序，不 5xx（契约降级句）。
+    # G23⑤ 启动快照：绕过面板改档，旧实例显示/生效仍是启动值（无「活文件」假象）。
     (d_path / "provider_order.json").write_text("{corrupt", encoding="utf-8")
     d = c.get("/api/panel/runtime").json()["data"]
+    assert d["provider_order"]["source"] == "override"  # 旧实例不受改档影响
+    # 坏档降级须重建实例（启动时 fail-closed 整档拒）：source:"config" + 缺省序，
+    # 不 5xx（契约降级句）。
+    c2, _ = _make(tmp_path)
+    assert _login(c2).status_code == 200
+    d = c2.get("/api/panel/runtime").json()["data"]
     assert d["provider_order"] == {"order": _DEFAULT_ORDER, "source": "config"}
 
 
@@ -304,10 +317,11 @@ def test_post_subset_fill_persist_audit(tmp_path):
     r = c.post("/api/panel/provider-order", json={"order": ["relay", "trae"]})
     assert r.status_code == 200
     d = r.json()["data"]
-    filled = ["relay", "trae", "doubao", "loomy", "codearts", "workbuddy"]
+    filled = ["relay", "trae", "workbuddy", "doubao", "loomy", "codearts"]
     assert d == {"order": filled, "source": "override", "persisted": True}
-    # tmp+rename 持久化（形状与 Go 时代档兼容）+ GET 回读咬合。
-    assert json.loads(_order_path(tmp_path).read_text(encoding="utf-8")) == {"order": filled}
+    # G26：落盘存**提交原样**（子集进档 = 子集名）；响应/GET 展示补齐序。
+    assert json.loads(_order_path(tmp_path).read_text(encoding="utf-8")) == {
+        "order": ["relay", "trae"]}
     rows = [x for x in _audit_rows(tmp_path) if x["action"] == "panel.provider_order"]
     assert rows and set(rows[-1]) == {"ts", "action", "target", "status", "remote", "key"}
     assert rows[-1]["target"] == "relay,trae" and rows[-1]["status"] == 200
@@ -329,10 +343,16 @@ def test_post_full_order_idempotent_replay(tmp_path):
 
 @pytest.mark.parametrize("body,frag", [
     ({"order": []}, "不能为空数组"),            # Go 实坑：空数组静默洗平拖拽结果
-    ({}, "order 字段缺失"),
+    ({}, "需要 first"),                        # G25：order 缺席 + first 空/缺
+    ({"first": ""}, "需要 first"),
+    ({"first": "   "}, "需要 first"),
+    ({"first": None}, "需要 first"),
+    ({"first": "ghost"}, "first 只能是"),       # G25：first 其他值
+    ({"first": 123}, "first 须为字符串"),       # 非字符串 first（Go bad_json 同义拒绝）
     ({"order": "trae"}, "order 须为数组"),
     ({"order": ["trae", "trae"]}, "重复元素"),
     ({"order": ["ghost"]}, "不是已注册的 provider 名"),
+    ({"order": ["Doubao"]}, "不是已注册的 provider 名"),  # G25 保真项 9：order 不 casefold
     ({"order": [1]}, "不是已注册的 provider 名"),
     ({"order": _ENUM + ["ghost"]}, "最多 6 个"),
 ])
@@ -343,10 +363,44 @@ def test_post_validation_matrix_400(tmp_path, body, frag):
     assert r.status_code == 400
     d = r.json()
     assert d["ok"] is False and d["error"]["code"] == "invalid_request"
-    assert "order" in d["error"]["message"] and frag in d["error"]["message"]
+    assert frag in d["error"]["message"]  # 逐行 frag（first 分支消息形态与 order 分支不同）
     assert not _order_path(tmp_path).exists()  # 校验失败绝不落盘
     rows = [x for x in _audit_rows(tmp_path) if x["action"] == "panel.provider_order"]
     assert rows and rows[-1]["status"] == 400  # 失败也落行（§3.4）
+
+
+def test_post_first_short_form_expands_and_audits_first_verbatim(tmp_path):
+    # G25 first 短写（order 键完全缺席）：ToLower+TrimSpace，该侧排第一、另一侧第二。
+    c, _ = _make(tmp_path)
+    assert _login(c).status_code == 200
+    r = c.post("/api/panel/provider-order", json={"first": " Doubao "})
+    assert r.status_code == 200
+    filled = ["doubao", "workbuddy", "trae", "loomy", "codearts", "relay"]
+    assert r.json()["data"] == {"order": filled, "source": "override", "persisted": True}
+    # G26：档里是 first 展开后的提交原样 ["doubao","workbuddy"]。
+    assert json.loads(_order_path(tmp_path).read_text(encoding="utf-8")) == {
+        "order": ["doubao", "workbuddy"]}
+    rows = [x for x in _audit_rows(tmp_path) if x["action"] == "panel.provider_order"]
+    assert rows[-1]["target"] == " Doubao "  # first 形：first 原样
+    r = c.post("/api/panel/provider-order", json={"first": "workbuddy"})
+    assert r.status_code == 200
+    assert r.json()["data"]["order"][0] == "workbuddy"
+    assert json.loads(_order_path(tmp_path).read_text(encoding="utf-8")) == {
+        "order": ["workbuddy", "doubao"]}
+    rows = [x for x in _audit_rows(tmp_path) if x["action"] == "panel.provider_order"]
+    assert rows[-1]["target"] == "workbuddy"
+
+
+def test_post_order_in_place_ignores_first(tmp_path):
+    # G25：order 非空时 first 静默忽略（Go 同款，不做互斥校验）。
+    c, _ = _make(tmp_path)
+    assert _login(c).status_code == 200
+    r = c.post("/api/panel/provider-order", json={"order": ["trae"], "first": "doubao"})
+    assert r.status_code == 200
+    assert r.json()["data"]["order"] == [
+        "trae", "workbuddy", "doubao", "loomy", "codearts", "relay"]
+    assert json.loads(_order_path(tmp_path).read_text(encoding="utf-8")) == {
+        "order": ["trae"]}  # G26：raw 进磁盘
 
 
 def test_post_non_object_body_400(tmp_path):

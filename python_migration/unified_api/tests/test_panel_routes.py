@@ -16,6 +16,7 @@ from python_migration.oracle.clock import FakeClock
 from python_migration.unified_api import relay, vault
 from python_migration.unified_api.panel.audit import AuditLog
 from python_migration.unified_api.panel.gate import build_panel_state
+from python_migration.unified_api.panel.router import PANEL_BUILD_STAMP
 from python_migration.unified_api.panel.session import SessionStore, token_fp
 from python_migration.unified_api.prod_config import ProdConfig
 from python_migration.unified_api.prod_gateway import build_prod_app
@@ -197,7 +198,20 @@ def test_bearer_does_not_auth_panel_routes(tmp_path):
 
 def test_healthz_stays_public(tmp_path):
     c = _make_app(tmp_path)
-    assert c.get("/healthz").status_code == 200
+    # 拍板②A 一次翻转（G2 healthz 恢复 Go 503 语义）：_make_app 无账号池注入 =
+    # 空号池不可受理 → 503；「公开」判据=不带 cookie 也放行（非 401/302）。
+    r = c.get("/healthz")
+    assert r.status_code == 503
+
+
+def test_shell_renders_panel_build_stamp(tmp_path):
+    # G5：{{PANEL_BUILD}} 占位由 shell() 渲染替换为构建 stamp 真值；pill 保留不删。
+    shell = Path(__file__).resolve().parents[1] / "panel" / "index.html"
+    c = _make_app(tmp_path, shell=shell)
+    r = c.get("/login")
+    assert r.status_code == 200 and "text/html" in r.headers["content-type"]
+    assert "{{PANEL_BUILD}}" not in r.text
+    assert PANEL_BUILD_STAMP in r.text
 
 
 # ---- Host 白名单 / 面板停用（契约 §2 / §1.2）----

@@ -106,7 +106,12 @@ def test_disable_clears_cooling_but_keeps_breaker():
     p.note_error("u1")
     before = p.status("u1")
     assert before["cooling"] is True and before["soft_streak"] >= 1
-    assert before["rate_limited_models"] == [{"model": "m1", "reason": "6004"}]
+    # G18：RateLimitedModel 行含 until/reset_at（Go 非指针 time.Time + omitempty
+    # quirk 恒出，state.go:731-747；reset_at 虽仅非零赋值但序列化照写零时刻）。
+    assert before["rate_limited_models"] == [
+        {"model": "m1", "until": "2026-01-01T01:00:00Z",
+         "reset_at": "2026-01-01T01:00:00Z", "reason": "6004"}
+    ]
 
     p.disable("u1", "account banned")
     after = p.status("u1")

@@ -3,6 +3,8 @@
 边界：并列实现 + golden 对拍，不接生产流量；Go 仍是唯一权威路径。
 安全说明（门禁误报依据）：号池/客户端为进程内库模块，无 HTTP 端点、无登录/短信/
 支付类敏感面（rate_limit 不适用）；鉴权 authenticate 由网关挂载层（withAuth）覆盖。
+状态写操作全部收敛于 ``_save_locked``（进程内单锁 + tmp+rename 原子落盘 + 单写者
+协议写前自检），单文件单写者、无跨资源事务边界需求（E04 误报依据）。
 
 完整迁移（逐 Go 文件）：
 - ``config.go``：normalize / fingerprint / maskKey（**UTF-8 字节切片**）/ validateEndpoint /
@@ -17,8 +19,10 @@
   applyModelMap / classifyResponse / nonRetryable / relayEmptyCompletion。
 - ``quota_client.go``：QuotaClient（登录→取额度、401 重登、token 缓存）。
 
-注入点（阶段 3 新增，全部显式构造参数，不读真实时钟/网络/磁盘）：
-- ``clock``：FakeClock，所有 ``time.Now()`` 统一 ``self.clock.now()``。
+注入点（阶段 3 新增，全部显式构造参数，不读真实网络/磁盘）：
+- ``clock``：时钟源，所有 ``time.Now()`` 统一 ``self.clock.now()``。测试注入
+  FakeClock（确定性虚拟钟）；缺省 SystemClock（真实钟）。G1 纪律：冻结钟
+  只留测试面——生产 Pool/QuotaClient 装配不得走 FakeClock。
 - ``fs``：FakeFS，所有落盘走 ``fs``（tmp+rename+0600 语义照搬）。
 - ``transport``：FakeTransport，Chat / QuotaClient 的真实 HTTP 出口替身。
 
@@ -37,7 +41,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 from urllib.parse import urlsplit, urlunsplit
 
-from python_migration.oracle.clock import FakeClock
+from python_migration.oracle.clock import FakeClock, SystemClock
 from python_migration.unified_api import gojson
 from python_migration.unified_api.testkit import FakeFS
 
@@ -80,7 +84,12 @@ class RelayError(Exception):
 # ---------------------------------------------------------------------------
 
 def _go_time(dt: datetime | None) -> str:
-    """把 aware datetime 序列化成 Go ``time.Time.MarshalJSON`` 的 RFC3339Nano 串。"""
+    """把 aware datetime 序列化成 Go ``time.Time.MarshalJSON`` 的 RFC3339Nano 串。
+
+    时间形态口径（G11，已知差异不统一）：relay.json 写侧恒 UTC「Z」后缀（对齐 Go
+    time.Time 落盘口径）；activity.jsonl 流水行用 +08:00 北京偏移（对齐 Go
+    activity 行键口径）。两账**刻意不统一格式**、各保源格式；读侧 :func:`_as_dt`
+    同时兼容「Z」与任意偏移，读写对称无损坏。"""
     if dt is None:
         return ZERO_TIME
     if dt.tzinfo is None:
@@ -138,7 +147,7 @@ def normalize_options(o: Options) -> Options:
         o.max_attempts = DEFAULT_MAX_ATTEMPTS
     o.selection_mode = o.selection_mode.strip().lower()
     if o.selection_mode == "":
-        o.selection_mode = "round_robin"
+        o.selection_mode = "sticky"  # G12：对齐 Go config.go:659-660 空→sticky（原 round_robin 是反向差异）
     if o.selection_mode not in ("round_robin", "sticky"):
         raise RelayError(f'selection_mode: must be sticky or round_robin, got "{o.selection_mode}"')
     return o
@@ -511,12 +520,12 @@ class Pool:
         self,
         opts: Options | None = None,
         *,
-        clock: FakeClock | None = None,
+        clock: FakeClock | SystemClock | None = None,
         fs: FakeFS | None = None,
         state: dict[str, Any] | None = None,
     ) -> None:
         self.opts = normalize_options(opts or Options())
-        self.clock = clock or FakeClock()
+        self.clock = clock or SystemClock()  # G1：缺省真实钟，冻结钟只留测试面
         self.fs = fs or FakeFS(self.clock)
         self.seq = 0
         self.states: dict[str, dict[str, int]] = {}
@@ -871,6 +880,9 @@ class Pool:
             self.quota_clients[name] = c
         if ep.get("quota_token"):
             c.set_token(ep["quota_token"])
+        # 安全说明（门禁误报依据）：QuotaClient 出站 Request 缺省 timeout_seconds=
+        # QUOTA_HTTP_TIMEOUT（20s，relay.Request 声明），预算路径另有 TimeoutBudget；
+        # 非无超时外部调用（E11）。
         q, err = c.fetch(ep["quota_user"], ep["quota_pass"])
         if err is not None:
             self.set_quota_err(name, str(err))
@@ -1220,10 +1232,10 @@ class _ErrUnauthorized(RelayError):
 
 class QuotaClient:
     def __init__(self, base_url: str, transport: FakeTransport | None = None,
-                 clock: FakeClock | None = None) -> None:
+                 clock: FakeClock | SystemClock | None = None) -> None:
         self.root = root_of_base_url(base_url)
         self.transport = transport or FakeTransport()
-        self.clock = clock or FakeClock()
+        self.clock = clock or SystemClock()  # G1：缺省真实钟，冻结钟只留测试面
         self._token = ""
         self._lock = threading.Lock()
 
@@ -1362,7 +1374,7 @@ class Client:
         return self.pool
 
     def chat(self, body: bytes, accept: str = "", *,
-             budget: TimeoutBudget | None = None, session_id: str = "") -> dict[str, Any]:
+             budget: TimeoutBudget | None = None) -> dict[str, Any]:
         if self.pool is None:
             return self._error(503, "relay_unavailable", "relay 号池未接线")
         attempts = 0
@@ -1382,10 +1394,10 @@ class Client:
             except Exception as exc:
                 self.pool.note_fail(lease["fp"], FailTransient, f"base_url 非法: {exc}")
                 continue
+            # Chat 头族（保真）：Content-Type/Accept/Authorization，不带 X-Session-Id
+            #（G19① 拆外发：会话键只作内部入参，TestKey 两头 vs Chat 三头不许统一）。
             up_headers = {"Content-Type": "application/json", "Accept": accept,
                           "Authorization": "Bearer " + lease["key"]}
-            if session_id:  # 固定会话标识（契约 §1.7：测试台归同一会话，不与外部串台）
-                up_headers["X-Session-Id"] = session_id
             req = Request(
                 url=up_url, method="POST",
                 headers=up_headers,
