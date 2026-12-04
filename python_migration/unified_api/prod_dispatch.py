@@ -31,7 +31,8 @@ from python_migration.unified_api import failclass, failover_stream as latch, pr
 from python_migration.unified_api import session_ids
 
 __all__ = ["DISPATCH_WIRED", "DispatchOutcome", "ProviderDispatcher", "candidates",
-           "model_for", "order_candidates", "rewrite_model_in_body"]
+           "filter_cooldown_providers", "model_for", "order_candidates",
+           "rewrite_model_in_body"]
 
 
 @dataclass
@@ -88,6 +89,30 @@ def order_candidates(cands: list[str], pref: list[str]) -> list[str]:
     head_set = set(head)
     tail = [p for p in cands if p not in head_set]
     return head + tail
+
+
+def filter_cooldown_providers(cands: list[str], cool: Any) -> list[str]:
+    """跳过限流冷却中的 codearts（Go filterCooldownProviders，unified.go:418-440）。
+
+    codearts 命中 429 后由 dispatch 在尝试外围打冷却窗口（note_rate_limit），
+    窗口内后续请求跳过该候选，避免每轮白跑必然再 429 的 codearts；到期自动恢复
+    （CodeArtsCooldown.cooling 内部按 now 判定）。
+
+    纪律（与 filterCooldownProviders 逐条一致）：
+    - 候选空 / 未注入冷却闸（cool 为 None）→ 原样返回（零跳变）；
+    - 未处于冷却 → 原样返回；
+    - 冷却中 → 过滤掉 codearts；若过滤后为空（codearts 是唯一候选）→ 回退原候选
+      （宁可再试一次已冷却的 codearts，也不制造「无可用 provider」硬故障）。
+
+    cool 只需暴露 ``cooling() -> bool``（CodeArtsCooldown 满足）。纯函数无 IO/时钟，
+    时钟在 cool 实例内部（可注入 fake now），便于 dispatch 层确定性测试。
+    """
+    if not cands or cool is None:
+        return cands
+    if not cool.cooling():
+        return cands
+    out = [p for p in cands if p != "codearts"]
+    return out if out else cands  # 唯一候选放行
 
 
 def model_for(alias: dict[str, Any], provider: str) -> str:
@@ -286,6 +311,11 @@ class ProviderDispatcher:
     pref_fn（可选，契约 §1.9 v1.7 dispatch 消费）：override 序视图读口
     （provider_order.ProviderOrderView.get 同源），每请求只读一次；返回
     None = 无 override，候选序原样（config 缺省序只展示，绝不进路由）。
+
+    codearts_cool（可选，1-06 codearts 冷却闸）：进程内 CodeArtsCooldown 实例，
+    暴露 cooling/note_rate_limit/note_success。None = 不启用冷却（未注入缝，
+    零行为变化）；注入后在候选过滤阶段跳过冷却中的 codearts，并在 codearts
+    每次尝试外围维护冷却状态（429 打窗口 / 成功清 streak）。
     """
 
     def __init__(self, cfg: prod_config.ProdConfig, trae_transport: Any,
@@ -297,7 +327,7 @@ class ProviderDispatcher:
                  loomy_client: Any = None, loomy_loader: Any = None,
                  loomy_store: Any = None,
                  doubao_client: Any = None, doubao_loader: Any = None,
-                 doubao_store: Any = None) -> None:
+                 doubao_store: Any = None, codearts_cool: Any = None) -> None:
         self.cfg = cfg
         self.trae_transport = trae_transport
         self.relay_client = relay_client
@@ -326,6 +356,8 @@ class ProviderDispatcher:
         self.doubao_client = doubao_client
         self.doubao_loader = doubao_loader
         self.doubao_store = doubao_store
+        # 1-06 codearts 冷却闸（进程态）：未注入 = 不启用，跨请求保持窗口/streak。
+        self.codearts_cool = codearts_cool
 
     def _relay_unhealthy(self) -> bool:
         pool = self.relay_client.pool_ref()
@@ -361,6 +393,9 @@ class ProviderDispatcher:
         # filterUnhealthyProviders：relay 耗尽且非唯一候选 → 跳过（P0-1 核心）。
         if self._relay_unhealthy() and any(p != "relay" for p in cands):
             cands = [p for p in cands if p != "relay"]
+        # 1-06 filterCooldownProviders：codearts 限流冷却窗口内跳过该候选
+        #（唯一候选放行；未注入冷却闸零跳变）——对齐 Go unified.go:300/418-440。
+        cands = filter_cooldown_providers(cands, self.codearts_cool)
         attempts: list[dict[str, Any]] = []
         attempt_accounts: list[str] = []  # selector tried：本请求已尝试 uid（防重复号）
         last: DispatchOutcome | None = None
@@ -431,9 +466,25 @@ class ProviderDispatcher:
             attempts = outcome.attempts
             last = outcome
             if outcome.ok:
+                # 1-06：codearts 成功清 streak（Go unified.go:315-318/404-406；
+                # 不清窗口，CodeArtsCooldown.note_success 语义）。异常吞掉，
+                # 冷却闸是进程态辅助状态，绝不影响响应路径。
+                if p == "codearts" and self.codearts_cool is not None:
+                    try:
+                        self.codearts_cool.note_success()
+                    except Exception:
+                        pass
                 return outcome
             if not failclass.retryable(outcome.cls):
                 return outcome  # 不可重试：回放该错误，停止切换
+            # 1-06：codearts 命中 429 限流 → 打冷却窗口（Go unified.go:339-343；
+            # 可重试分支内，与 Go 不可重试先 return 的结构一致）。异常吞掉。
+            if p == "codearts" and outcome.cls == failclass.RATE_LIMIT \
+                    and self.codearts_cool is not None:
+                try:
+                    self.codearts_cool.note_rate_limit()
+                except Exception:
+                    pass
             # 可重试：尝试下一候选
         if last is not None:
             return last

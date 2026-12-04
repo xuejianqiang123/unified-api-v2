@@ -22,8 +22,8 @@ from pydantic import ValidationError
 
 from python_migration.oracle.clock import SystemClock
 from python_migration.unified_api import (
-    admin_api, admin_errors, budget as budget_mod, chat_core, failclass,
-    failover_stream as latch, gojson,
+    admin_api, admin_errors, budget as budget_mod, chat_core, codearts_cooldown,
+    failclass, failover_stream as latch, gojson,
     metrics as metrics_mod, metrics_prom, models_listing, prod_config, prod_dispatch,
     relay, shadow_auth, status_view, usage_stats, writer_owner,
 )
@@ -109,7 +109,8 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
                    admin_service: Any = None,
                    account_pool: Any = None,
                    account_source: Any = None,
-                   daily_budget: Any = None) -> FastAPI:
+                   daily_budget: Any = None,
+                   codearts_cool: Any = None) -> FastAPI:
     """构造生产 FastAPI app。依赖全部注入，便于 FakeTransport 测试。
 
     activity_log：请求流水写者（面板 M3 前置）。生产模式由 prod_server 注入；
@@ -126,6 +127,9 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
     与 admin_service 同一实例）。默认 None = 空池诚实零值（accounts:[]、计数全 0）。
     daily_budget：L8 当日积分预算闸（budget.DailyBudget）。默认按
     cfg.daily_credit_limit 现场构造（0 = 关闭）；测试注入受控时钟实例。
+    codearts_cool：1-06 codearts 冷却闸（CodeArtsCooldown，进程态）。默认现场构造
+    并注入默认 dispatcher（跨请求保持 429 冷却窗口）；注入 dispatcher 时由注入方
+    自行接线；测试可注入受控 now 的实例。
     """
     app = FastAPI(title="unified-api prod S4-3", docs_url=None, redoc_url=None)
     # 账号池接线批地基 PR1：账号源挂 app.state 供 step③ dispatch 穿线与运维观测；
@@ -260,7 +264,9 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
             loomy_client=_loomy_client_obj, loomy_loader=_loomy_loader,
             loomy_store=_loomy_store,
             doubao_client=_doubao_client_obj, doubao_loader=_doubao_loader,
-            doubao_store=_doubao_store)
+            doubao_store=_doubao_store,
+            codearts_cool=(codearts_cool if codearts_cool is not None
+                           else codearts_cooldown.CodeArtsCooldown()))
 
     # 安全说明（门禁误报依据）：/healthz 契约 §1 明确为公开探活端点，无鉴权属设计而非缺失；
     # /v1/* 鉴权 authenticate 由 withAuth 中间件（Bearer 轨）统一覆盖，路由层不重复校验。
