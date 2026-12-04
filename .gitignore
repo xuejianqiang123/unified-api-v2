@@ -88,3 +88,11 @@ usage_checkin.jsonl
 # ===== 整改防复发（2026-11-29 工程目录整改）=====
 # 死日志不回根目录（历史 gateway.*.log 曾落根目录，已归档）
 gateway.*.log
+
+# ===== 浏览器 QA profile 快照（2026-12-04 整改）=====
+# Edge 实测 profile 含缓存/凭据且单文件常超 GitHub 100MB 限制，绝不入库；
+# 需要留证时只提交截屏/汇总文本，不提交整个用户数据目录。
+/.design/edge-qa-profile/
+/.design/panel-harness/qa-edge-profile/
+/.design/panel-harness/qa-edge-profile-b/
+/.design/panel-harness/profile/
