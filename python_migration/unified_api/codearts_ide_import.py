@@ -23,7 +23,8 @@ from typing import Any
 
 from python_migration.unified_api import vault
 
-__all__ = ["IDENotFound", "ide_user_data_dir", "import_from_ide", "parse_ide_credential"]
+__all__ = ["IDENotFound", "ide_user_data_dir", "import_from_ide", "parse_ide_credential",
+           "read_ide_credential"]
 
 _HINT = "确认码道 IDE 已登录（导入读的是它的凭据库）；接管模式下也可用 codearts-import 命令"
 
@@ -50,6 +51,22 @@ def _dpapi_unprotect(blob: bytes) -> bytes:
         _fields_ = [("cbData", ctypes.c_uint32), ("pbData", ctypes.c_void_p)]
     crypt32 = ctypes.windll.crypt32
     kernel32 = ctypes.windll.kernel32
+    # 生产 codearts 重导卡死根因：out_blob.pbData 是 64 位指针（Python int 形态），
+    # 不声明 argtypes 时 ctypes 默认按 32 位 int 转换 → "argument 1: OverflowError:
+    # int too long to convert"，DPAPI 明明解密成功却在 finally 的 LocalFree 抛错。
+    # 显式按 Win32 签名声明（HLOCAL/DATA_BLOB* 都是指针，必须 c_void_p/POINTER）。
+    crypt32.CryptUnprotectData.argtypes = [
+        ctypes.POINTER(DATA_BLOB),         # pDataIn
+        ctypes.POINTER(ctypes.c_wchar_p),  # ppszDataDescr（本调用传 None）
+        ctypes.POINTER(DATA_BLOB),         # pOptionalEntropy（None）
+        ctypes.c_void_p,                   # pvReserved
+        ctypes.c_void_p,                   # pPromptStruct
+        ctypes.c_uint32,                   # dwFlags（CRYPTPROTECT_UI_FORBIDDEN=1）
+        ctypes.POINTER(DATA_BLOB),         # pDataOut
+    ]
+    crypt32.CryptUnprotectData.restype = ctypes.c_int  # BOOL
+    kernel32.LocalFree.argtypes = [ctypes.c_void_p]     # HLOCAL 是指针，不是 int
+    kernel32.LocalFree.restype = ctypes.c_void_p        # 成功返回 NULL
     in_blob = DATA_BLOB(len(blob), ctypes.cast(ctypes.create_string_buffer(blob), ctypes.c_void_p))
     out_blob = DATA_BLOB()
     if not crypt32.CryptUnprotectData(ctypes.byref(in_blob), None, None, None, None, 1,
@@ -131,6 +148,16 @@ def _read_ide(ide_dir: Path) -> dict[str, Any]:
             last = exc
             continue
     raise IDENotFound(str(last) if last else "IDE 凭据解析失败")
+
+
+def read_ide_credential(*, ide_dir: str | Path | None = None) -> dict[str, Any]:
+    """只读读 IDE 凭据 dict（不比新旧、不写 vault）——供 RefreshManager ide_loader 注入。
+
+    与 import_from_ide 共用同一解密链，但只返回解析结果；续期器 refresh_from_ide 分支
+    拿它直接 _write，本轮生产走 takeover 路径，此 loader 作为 IDE 抄回兜底能力保留。
+    """
+    directory = Path(ide_dir) if ide_dir is not None else Path(ide_user_data_dir())
+    return _read_ide(directory)
 
 
 def import_from_ide(*, ide_dir: str | Path | None = None,

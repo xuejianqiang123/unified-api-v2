@@ -1,0 +1,353 @@
+"""豆包 provider 出站 client（纯 Python，照 Go internal/doubaoprotocol/doubao.go +
+dbserver/handler.go + browserbridge/bridge.go 功能对照）。
+
+生产链路（2026-12-04 现状）：
+  入站 OpenAI body → 取最后一条 user 纯文本 + 会话键（doubao_conversation_key 五档）
+  → POST 8909 browser sidecar /chat（a_bogus/msToken 由页面 JS 注入，**不逆向签名**）
+  → sidecar 回豆包原始 SSE envelope（data: <escaped-frame>\\n\\n）
+  → 解 envelope + Pump 解析 → OpenAI 兼容 SSE / completion。
+
+账号/failover 由 ProviderDispatcher 负责，本模块只做单次 chat。账号取 accounts.json
+里第一条有 cookie 的记录（含 msToken）；会话 id 落 doubao/conversations.json（键=conv_key，TTL）。
+
+红线：不重导 Cookie（只读已导入 accounts.json）、不逆向签名、不碰签到写、不碰 relay.json；
+明文 cookie 不落日志/响应。零新三方依赖。
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+from python_migration.unified_api import failclass
+
+__all__ = [
+    "DEFAULT_SIDECAR_URL", "DoubaoClient", "ConversationStore", "last_user_text",
+    "decode_sidecar_stream", "pump_events", "render_sse", "render_completion", "dispatch_doubao",
+]
+
+DEFAULT_SIDECAR_URL = "http://127.0.0.1:8909/chat"
+
+
+class ConversationStore:
+    """会话 id 持久化（键=conv_key，TTL 秒；照 Go dbserver convs map + 落盘）。"""
+
+    def __init__(self, path: str | Path, *, ttl_seconds: int = 14 * 86400) -> None:
+        self.path = Path(path)
+        self.ttl = ttl_seconds
+
+    def _load(self) -> dict[str, Any]:
+        try:
+            d = json.loads(self.path.read_bytes())
+            return d if isinstance(d, dict) else {}
+        except Exception:
+            return {}
+
+    def get(self, key: str) -> str:
+        e = self._load().get(key)
+        if not isinstance(e, dict):
+            return ""
+        cid = str(e.get("conversation_id") or "")
+        if self.ttl > 0 and time.time() - float(e.get("updated_at") or 0) > self.ttl:
+            return ""
+        return cid
+
+    def set(self, key: str, cid: str) -> None:
+        if not cid or not key:
+            return
+        data = self._load()
+        data[key] = {"conversation_id": cid, "updated_at": int(time.time())}
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self.path)
+
+
+class DoubaoClient:
+    """出站包装：只持有 transport + sidecar URL + doubao config（不含 cookie）。
+
+    config 来自 doubao2api/config.json：model_aliases（model→model_item_key）、
+    work_mode（reasoning_effort / bot_id / enabled）。账号由 loader 每次注入。
+    """
+
+    def __init__(self, transport: Any, *, sidecar_url: str = DEFAULT_SIDECAR_URL,
+                 config: dict[str, Any] | None = None) -> None:
+        self.transport = transport
+        self.sidecar_url = sidecar_url
+        self.config = config or {}
+
+    @staticmethod
+    def load_config(path: str | Path) -> dict[str, Any]:
+        try:
+            obj = json.loads(Path(path).read_bytes())
+            return obj if isinstance(obj, dict) else {}
+        except Exception:
+            return {}
+
+    def model_item_key(self, model: str) -> str:
+        aliases = self.config.get("model_aliases")
+        if isinstance(aliases, dict) and isinstance(model, str):
+            v = aliases.get(model)
+            if isinstance(v, str) and v:
+                return v
+        return model or ""
+
+    def work_mode_params(self) -> tuple[str, str, bool]:
+        wm = self.config.get("work_mode")
+        if not isinstance(wm, dict):
+            return "", "", True
+        return (str(wm.get("reasoning_effort") or ""),
+                str(wm.get("bot_id") or ""),
+                bool(wm.get("enabled", True)))
+
+    def chat(self, account: dict[str, Any], text: str, conv_id: str, model: str) -> Any:
+        """POST sidecar /chat；只发账号 cookie、文本与会话参数，不落日志。"""
+        from python_migration.unified_api.relay import Request
+        reasoning, bot_id, work_mode = self.work_mode_params()
+        payload = {
+            "account": str(account.get("name") or "default"),
+            "cookie": str(account.get("cookie") or ""),
+            "text": text,
+            "conversation_id": conv_id,
+            "model_item_key": self.model_item_key(model),
+            "reasoning_effort": reasoning,
+            "bot_id": bot_id,
+            "work_mode": work_mode,
+        }
+        body = json.dumps(payload, ensure_ascii=False).encode()
+        # 头族只送 sidecar 需要的 Content-Type（无鉴权头：sidecar 是本机 loopback）。
+        return self.transport.send(Request(
+            url=self.sidecar_url, method="POST",
+            headers={"Content-Type": "application/json", "Accept": "text/event-stream"},
+            body=body))
+
+
+def _text_of(content: Any) -> str:
+    """message.content：字符串直取；数组取 text/input_text part 拼接。"""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = []
+        for p in content:
+            if isinstance(p, dict) and p.get("type") in ("text", "input_text") and isinstance(p.get("text"), str):
+                parts.append(p["text"])
+        return "".join(parts)
+    return ""
+
+
+def last_user_text(body: bytes) -> str:
+    """最后一条 user 消息纯文本（Go BuildBody lastUser；无 user 回退最后有文本的消息）。"""
+    try:
+        obj = json.loads(body)
+    except Exception:
+        return ""
+    if not isinstance(obj, dict) or not isinstance(obj.get("messages"), list):
+        return ""
+    msgs = [m for m in obj["messages"] if isinstance(m, dict)]
+    for m in reversed(msgs):
+        if m.get("role") == "user":
+            t = _text_of(m.get("content"))
+            if t.strip():
+                return t
+    for m in reversed(msgs):
+        t = _text_of(m.get("content"))
+        if t.strip():
+            return t
+    return ""
+
+
+def decode_sidecar_stream(raw: bytes) -> bytes:
+    """sidecar envelope: 每行 `data: <escaped-frame>`，帧内 `\\n` 还原为换行；[DONE] 止。"""
+    out: list[bytes] = []
+    for line in raw.split(b"\n"):
+        line = line.rstrip(b"\r")
+        if not line.startswith(b"data:"):
+            continue
+        payload = line[5:].strip()
+        if payload == b"[DONE]":
+            break
+        if not payload:
+            continue
+        frame = payload.replace(b"\\n", b"\n")
+        if frame.strip():
+            out.append(frame + b"\n\n")
+    return b"".join(out)
+
+
+def pump_events(raw: bytes) -> tuple[list[tuple[str, str]], str]:
+    """解析豆包原始 SSE → [(kind, text)]（kind=content/reasoning）+ conversation_id。
+
+    照 Go doubaoprotocol.Pump：CHUNK_DELTA 优先；无 delta 时退回 STREAM_CHUNK 的
+    10000 text_block；10040 thinking→reasoning；10019 file_operation→content 提示；
+    SSE_ACK 取 conversation_id；SSE_REPLY_END 的 brief 在正文为空时兜底。
+    """
+    events: list[tuple[str, str]] = []
+    conv_id = ""
+    saw_delta = False
+    seen_tools: set[str] = set()
+    event = ""
+    data_lines: list[str] = []
+
+    def as_obj(payload: str) -> dict[str, Any]:
+        try:
+            obj = json.loads(payload)
+            return obj if isinstance(obj, dict) else {}
+        except Exception:
+            return {}
+
+    def dispatch() -> None:
+        nonlocal conv_id, saw_delta, event
+        payload = "\n".join(data_lines)
+        ev = event
+        event = ""
+        data_lines.clear()
+        if not payload:
+            return
+        if ev == "CHUNK_DELTA":
+            text = str(as_obj(payload).get("text") or "")
+            if text:
+                saw_delta = True
+                events.append(("content", text))
+        elif ev == "STREAM_CHUNK":
+            obj = as_obj(payload)
+            for op in obj.get("patch_op") or []:
+                if not isinstance(op, dict):
+                    continue
+                pv = op.get("patch_value") or {}
+                blocks = pv.get("content_block") or [] if isinstance(pv, dict) else []
+                for b in blocks:
+                    if not isinstance(b, dict):
+                        continue
+                    content = b.get("content") or {}
+                    if not isinstance(content, dict):
+                        continue
+                    bt = b.get("block_type")
+                    if bt == 10000 and not saw_delta:
+                        tb = content.get("text_block") or {}
+                        if isinstance(tb, dict) and tb.get("text"):
+                            events.append(("content", str(tb["text"])))
+                    elif bt == 10040:
+                        th = content.get("thinking_block") or {}
+                        if isinstance(th, dict):
+                            t = th.get("streaming_title") or th.get("finish_title") or ""
+                            if t:
+                                events.append(("reasoning", str(t)))
+                    elif bt == 10019:
+                        fo = content.get("file_operation_block") or {}
+                        if isinstance(fo, dict):
+                            summary = (fo.get("header") or {}).get("summary") or ""
+                            line = "[工具] " + str(summary)
+                            if line not in seen_tools:
+                                seen_tools.add(line)
+                                events.append(("content", line))
+                    # 10024 等通用工具块：Go emitActivity 只刷新 stall，无正文，忽略。
+        elif ev == "SSE_ACK":
+            meta = as_obj(payload).get("ack_client_meta") or {}
+            if isinstance(meta, dict) and meta.get("conversation_id"):
+                conv_id = str(meta["conversation_id"])
+        elif ev == "SSE_REPLY_END":
+            obj = as_obj(payload)
+            brief = (obj.get("msg_finish_attr") or {}).get("brief") or ""
+            if isinstance(obj.get("msg_finish_attr"), dict) and brief and not any(k == "content" for k, _ in events):
+                events.append(("content", str(brief)))
+
+    for line in raw.decode("utf-8", "replace").split("\n"):
+        line = line.rstrip("\r")
+        if line == "":
+            dispatch()
+        elif line.startswith("event:"):
+            event = line[6:].strip()
+        elif line.startswith("data:"):
+            data_lines.append(line[5:].strip())
+    dispatch()
+    return events, conv_id
+
+
+def _chunk(cid: str, created: int, delta: dict[str, Any], finish: str | None = None,
+           model: str = "") -> bytes:
+    obj = {"id": cid, "object": "chat.completion.chunk", "created": created,
+           "choices": [{"index": 0, "delta": delta, "finish_reason": finish}]}
+    if model:
+        obj["model"] = model
+    return b"data: " + json.dumps(obj, ensure_ascii=False).encode() + b"\n\n"
+
+
+def render_sse(events: list[tuple[str, str]], model: str, conv_key: str) -> bytes:
+    """事件 → OpenAI SSE：逐 content/reasoning 增量 + finish + [DONE]。"""
+    cid = "chatcmpl-" + hashlib.sha256(conv_key.encode("utf-8")).hexdigest()[:12]
+    created = int(time.time())
+    out: list[bytes] = []
+    for kind, text in events:
+        delta = {"content": text} if kind == "content" else {"reasoning_content": text}
+        out.append(_chunk(cid, created, delta, model=model))
+    out.append(_chunk(cid, created, {}, finish="stop", model=model))
+    out.append(b"data: [DONE]\n\n")
+    return b"".join(out)
+
+
+def render_completion(events: list[tuple[str, str]], model: str, conv_key: str) -> bytes:
+    """事件 → OpenAI 非流式 completion（reasoning 走可选 reasoning_content 字段）。"""
+    text = "".join(t for k, t in events if k == "content")
+    reasoning = "".join(t for k, t in events if k == "reasoning")
+    message: dict[str, Any] = {"role": "assistant", "content": text}
+    if reasoning:
+        message["reasoning_content"] = reasoning
+    obj = {"id": "chatcmpl-" + hashlib.sha256(conv_key.encode("utf-8")).hexdigest()[:12],
+           "object": "chat.completion", "created": int(time.time()), "model": model,
+           "choices": [{"index": 0, "message": message, "finish_reason": "stop"}],
+           "usage": {"prompt_tokens": 0, "completion_tokens": 0, "total_tokens": 0}}
+    return json.dumps(obj, ensure_ascii=False).encode()
+
+
+def dispatch_doubao(client: Any, account: Any, body: bytes, accept: str, provider: str,
+                    alias_name: str, *, conv_key: str = "", store: Any = None,
+                    model: str = "") -> Any | None:
+    """单次豆包分发；无 client / 无账号 cookie → None（未接线，不造空 Cookie 出站）。
+
+    conv_key 由 _call_provider 用 doubao_conversation_key 五档派生好后传入；本函数
+    只消费它查/存会话 id，不重复派生（派单硬约束：与 loomy 二档不合并 helper）。
+    """
+    from python_migration.unified_api.prod_dispatch import DispatchOutcome
+    if client is None or not isinstance(account, dict) or not str(account.get("cookie") or "").strip():
+        return None
+    text = last_user_text(body)
+    if not text:
+        return DispatchOutcome(400, {"Content-Type": ["application/json"]},
+                               json.dumps({"error": {"message": "missing user message",
+                                                     "type": "invalid_request_error",
+                                                     "code": "bad_request"}}).encode(),
+                               provider, alias_name, failclass.classify_failure(400, b""))
+    try:
+        stream = bool(json.loads(body).get("stream")) or "text/event-stream" in (accept or "")
+    except Exception:
+        stream = "text/event-stream" in (accept or "")
+
+    conv_id = store.get(conv_key) if store is not None else ""
+    try:
+        resp = client.chat(account, text, conv_id, model)
+    except Exception as exc:
+        detail = json.dumps({"error": {"message": "upstream_unreachable",
+                                       "code": "upstream_unreachable",
+                                       "type": "transport_error",
+                                       "detail": type(exc).__name__}}).encode()
+        return DispatchOutcome(502, {"Content-Type": ["application/json"]}, detail,
+                               provider, alias_name, failclass.TRANSIENT)
+
+    status = int(getattr(resp, "status", 0))
+    raw = getattr(resp, "body", b"") or b""
+    hdrs = {k: list(v) for k, v in getattr(resp, "headers", {}).items()}
+    if not (200 <= status < 300):
+        return DispatchOutcome(status, hdrs, raw, provider, alias_name,
+                               failclass.classify_failure(status, raw))
+    plain = decode_sidecar_stream(raw)
+    events, new_conv = pump_events(plain)
+    if new_conv and store is not None:
+        store.set(conv_key, new_conv)
+    body_out = render_sse(events, model, conv_key) if stream else render_completion(events, model, conv_key)
+    ct = "text/event-stream" if stream else "application/json"
+    cls = failclass.OK if events else failclass.EMPTY
+    return DispatchOutcome(status, {"Content-Type": [ct]}, body_out, provider, alias_name, cls,
+                           account=str(account.get("name") or ""))

@@ -9,7 +9,8 @@ from fastapi import FastAPI
 from starlette.testclient import TestClient
 
 from python_migration.unified_api import relay
-from python_migration.unified_api.panel.checkin_api import build_checkin_router
+from python_migration.unified_api.panel.checkin_api import (
+    build_checkin_router, checkin_history_payload)
 
 
 def _client(tmp_path: Path, *, trae_admin=None, trae_enabled=True, fn=None):
@@ -93,3 +94,48 @@ def test_no_relay_json_touched_no_real_write(tmp_path):
     c.post("/api/panel/checkin", json={})
     assert rp.read_bytes() == before
     assert not (tmp_path / "data" / "checkin.json").exists()  # 本批未写签到流水
+
+
+# ---- L3 GET /v1/checkin/history 只读回放（Go checkin_history.go 同形）----
+
+def test_history_payload_full_contract_and_no_write(tmp_path):
+    (tmp_path / "data").mkdir(exist_ok=True)
+    rec = {"started_at": "2026-12-03T01:00:00Z", "finished_at": "2026-12-03T01:01:00Z",
+           "total": 3, "ok": 2, "already": 1, "fail": 0, "skipped": 0,
+           "results": [{"uid": "u1", "nickname": "n", "realm": "cn",
+                        "status": "ok", "credits": 10}]}
+    (tmp_path / "data" / "checkin.json").write_text(
+        json.dumps({"version": 1, "records": [rec]}), encoding="utf-8")
+    rp = tmp_path / "data" / "relay.json"
+    rp.write_text("{}")
+    before = rp.read_bytes()
+
+    p = checkin_history_payload(base=tmp_path, now_fn=lambda: 1_700_000_000.0)
+    # Go CheckinHistoryResponse 顶层字段逐字对齐
+    assert set(p) == {"server_now", "tz", "tz_offset_seconds", "today",
+                      "enabled", "hours", "jitter_minutes", "records"}
+    assert p["records"] == [rec]  # records 原样回放，result 字段不改形态
+    assert p["enabled"] is False and p["hours"] == [] and p["jitter_minutes"] == 0
+    assert "next_fire_at" not in p  # 调度器未装配 → omitempty
+    assert p["today"] and p["server_now"] and isinstance(p["tz_offset_seconds"], int)
+    assert rp.read_bytes() == before  # 只读：不碰 relay.json
+    assert (tmp_path / "data" / "checkin.json").read_bytes()  # 原文件仍在、未重写
+
+
+def test_history_payload_honest_empty_no_file(tmp_path):
+    p = checkin_history_payload(base=tmp_path)
+    assert p["records"] == [] and p["enabled"] is False
+
+
+def test_history_payload_injected_schedule(tmp_path):
+    class Sched:
+        def checkin_schedule(self):
+            return True, [9, 21], 15
+        def next_checkin_at(self, now):
+            class T:
+                def is_zero(self): return False
+                def isoformat(self): return "2026-12-04T09:15:00+08:00"
+            return T()
+    p = checkin_history_payload(base=tmp_path, schedule=Sched())
+    assert p["enabled"] is True and p["hours"] == [9, 21] and p["jitter_minutes"] == 15
+    assert p["next_fire_at"] == "2026-12-04T09:15:00+08:00"

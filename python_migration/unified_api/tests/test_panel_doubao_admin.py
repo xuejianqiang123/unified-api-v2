@@ -34,11 +34,13 @@ def _client(tmp_path: Path):
     return c
 
 
-def test_provider_not_implemented_returns_503(tmp_path):
-    # 生产未注入 doubao_admin（doubao2api/ 无实现）→ 503 provider_unavailable
+def test_local_import_without_profile_is_honest(tmp_path, monkeypatch):
+    # 生产已注入本机只读导入（2026-12-04）；无 profile → 明确错误，不伪造成功。
+    monkeypatch.setenv("DOUBAO_PROFILE_DIR", str(tmp_path / "no-such-profile"))
     c = _client(tmp_path)
     r = c.post("/api/panel/accounts/db/import-local", json={})
-    assert r.status_code == 503 and r.json()["error"]["code"] == "provider_unavailable"
+    assert r.status_code == 400 and r.json()["error"]["code"] == "doubao_profile_missing"
+    assert "imported" not in r.json()  # 不伪造账号行
 
 
 def test_forward_status_and_body_preserved():

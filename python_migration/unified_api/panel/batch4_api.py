@@ -53,7 +53,8 @@ def _health(cred: dict[str, Any], now: datetime) -> dict[str, Any]:
 
 def build_batch4_router(*, base: Path, cfg: Any, counter: Any = None,
                         aliases: Any = None, pool_cfg: Any = None,
-                        usage: Any = None) -> APIRouter:
+                        usage: Any = None,
+                        oauth_start: Any = None) -> APIRouter:
     router = APIRouter()
     data_dir = Path(base) / "data"
     cred_path = Path(base) / "codearts" / "accounts.json"
@@ -72,8 +73,14 @@ def build_batch4_router(*, base: Path, cfg: Any, counter: Any = None,
 
     @router.api_route("/api/panel/codearts/login", methods=["GET", "POST"])
     async def codearts_login() -> JSONResponse:
-        return err(503, "login_unavailable",
-                   "codearts Web 授权码登录（PKCE+DPoP）Python 侧未实现；可用 IDE 导入或刷新续期")
+        if oauth_start is None:
+            return err(503, "login_unavailable",
+                       "codearts Web 授权码登录（PKCE+DPoP）未接线；可用 IDE 导入或刷新续期")
+        try:
+            result = oauth_start()  # -> {url, redirect_uri, expires_in}
+        except Exception as exc:
+            return err(500, "login_start_failed", f"生成登录链接失败: {type(exc).__name__}")
+        return ok(result)
 
     @router.get("/api/panel/overview")
     async def overview(req: Request) -> JSONResponse:

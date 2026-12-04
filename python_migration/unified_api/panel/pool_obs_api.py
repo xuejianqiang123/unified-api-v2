@@ -1,6 +1,8 @@
 """旧面板批2 B6-B9：号池状态 / 选号模式写口 / 活动 / 用量读面（纯 Python）。
 
-B6 GET /api/panel/pool：pool.counts() + selection_mode 只读（真实现，不造数）。
+B6 GET /api/panel/pool：pool.counts() + workbuddy.accounts=pool.list_status() + selection_mode
+只读。accounts 照 Go panel.go:164-167 的 h.cfg.Pool.List() 下发（每行含 credits/
+cool_remaining_sec/consecutive_fails），供账号页 WorkBuddy 积分列读面；不造数。
 B7 POST /api/panel/pool/mode {mode:priority|weighted}：pool.set_selection_mode 内存态
 （前端文案「本次运行生效，重启回配置默认」），不写 config、不碰 relay.json。
 B8 GET /api/panel/activity：复用 runtime_api.last5m_summary（activity.jsonl 派生，不重造）。
@@ -39,6 +41,10 @@ def build_pool_obs_router(*, account_source: Any | None, base: Path,
                        "selection_mode": "weighted"})
         data = pool.counts()
         data["selection_mode"] = pool.selection_mode()
+        # Go panel.go:164-167：workbuddy.accounts = Pool.List()（每行 credits/冷却/连败），
+        # 前端账号页 wbMeta 据此点亮 WorkBuddy 积分列。list_status() 是 Go Pool.List() 的
+        # Python 等价（pool.py:816，含 credits/cool_remaining_sec/consecutive_fails）。
+        data["workbuddy"] = {"accounts": pool.list_status()}
         return ok(data)
 
     @router.post("/api/panel/pool/mode")

@@ -243,11 +243,16 @@ class RefreshManager:
                 release()
 
 
-def start_background_refresh(manager: RefreshManager, *, interval_seconds: int = 300) -> Callable[[], None]:
+def start_background_refresh(manager: RefreshManager, *, interval_seconds: int = 300,
+                             takeover: bool = False) -> Callable[[], None]:
     """P3 触发点②后台兜底（Go 5m 周期）：daemon 线程，显式调用才启（仅 prod 装配）。
 
     返回 stop 闭包（随 app lifespan 退出调用）。刷新失败由 ensure_fresh 内部退避+保旧凭据，
     不抛到线程外（未归一化异常只登记，不影响主请求）。PR1 不调用 → 零行为。
+
+    takeover=True：后台也走 refresh_own（refresh_token + DPoP 换 STS）。生产必须显式传
+    True——默认 False 走 refresh_from_ide() 会**无条件**把 IDE 凭据抄回 vault，当 IDE 那份
+    比 STS 换发的新 token 旧时会反向覆盖，把刚续好的凭据打回过期。
     """
     stop = threading.Event()
 
@@ -255,7 +260,7 @@ def start_background_refresh(manager: RefreshManager, *, interval_seconds: int =
         while not stop.wait(interval_seconds):
             from contextlib import suppress
             with suppress(Exception):  # 后台兜底失败不致命（ensure_fresh 已保旧凭据+退避）
-                manager.ensure_fresh()
+                manager.ensure_fresh(takeover=takeover)
 
     t = threading.Thread(target=loop, daemon=True, name="codearts-refresh")
     t.start()

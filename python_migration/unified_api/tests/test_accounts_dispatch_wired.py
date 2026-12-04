@@ -21,8 +21,9 @@ from python_migration.unified_api.prod_gateway import build_prod_app
 from python_migration.unified_api.testkit import ReadOnlyOsFS
 
 _PW = "pw-good-123"
-_WIRING = {"trae": True, "relay": True, "doubao": False,
-           "workbuddy": False, "codearts": False, "loomy": False}
+# 2026-12-04：六家全部接请求分发（client + 动态凭据在 dispatcher 注入）。
+_WIRING = {"trae": True, "relay": True, "doubao": True,
+           "workbuddy": True, "codearts": True, "loomy": True}
 
 
 def _client(tmp_path: Path) -> TestClient:
@@ -49,12 +50,12 @@ def test_accounts_response_has_dispatch_wired_six_keys(tmp_path):
 
 # ---- b. 一致性守卫：常量 == _call_provider 真实接线面 ----
 
-def test_unwired_provider_call_provider_returns_none_guard():
-    for p in ("doubao", "workbuddy", "codearts", "loomy"):
-        assert prod_dispatch.DISPATCH_WIRED.get(p) is False, f"{p} 常量应为 False"
+def test_all_wired_constants_true_and_no_client_direct_call_none():
+    # 六家全部接请求分发：常量 True（构造 app 时注入 client + 动态凭据）。
+    # 无 client 直调仍返回 None（等价未注入=未接线，零跳变），不因常量翻转而伪造成功。
+    for p in ("workbuddy", "codearts", "loomy", "doubao"):
+        assert prod_dispatch.DISPATCH_WIRED.get(p) is True, f"{p} 常量应为 True"
         out = prod_dispatch._call_provider(
             p, b"{}", "text/event-stream", "m", "a",
             cfg=None, trae_transport=None, relay_client=None)
-        assert out is None, (
-            f"{p} 的 _call_provider 不再返回 None（已接线？）——"
-            f"请同步 prod_dispatch.DISPATCH_WIRED 与契约 v1.7.2 dispatch_wired")
+        assert out is None, f"{p} 无 client 直调应仍为 None（未注入缝不伪造成功）"

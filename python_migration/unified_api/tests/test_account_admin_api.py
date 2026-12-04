@@ -73,6 +73,84 @@ def test_quota_honest_empty_when_no_provider_data(tmp_path):
     assert r.status_code == 200 and r.json()["data"]["accounts"] == []
 
 
+def _setup_quota(tmp_path, quota_client):
+    (tmp_path / "data").mkdir(exist_ok=True)
+    (tmp_path / "doubao2api").mkdir(exist_ok=True)
+    (tmp_path / "doubao2api" / "accounts.json").write_text(json.dumps({"accounts": [
+        {"name": "web-7f70686f", "cookie": "sessionid=SECRET"},
+        {"name": "local-225d1f7a", "cookie": "sessionid=SECRET2"},
+    ]}))
+    app = FastAPI()
+    app.include_router(build_account_admin_router(
+        account_source=None, base=tmp_path, quota_client=quota_client))
+    return TestClient(app, base_url="http://127.0.0.1:8900")
+
+
+def test_quota_wired_real_doubao_values(tmp_path):
+    class _Q:
+        def query(self, acc):
+            return {"account": acc["name"], "total": 5400.0, "used": 0.0,
+                    "remaining": 5400.0, "groups": []} if acc["name"].startswith("web") else {
+                "account": acc["name"], "total": 2100.0, "used": 31.0,
+                "remaining": 2069.0, "groups": []}
+
+    c = _setup_quota(tmp_path, _Q())
+    r = c.get("/api/panel/quota")
+    assert r.status_code == 200
+    got = {a["name"]: a for a in r.json()["data"]["accounts"]}
+    assert got["web-7f70686f"]["remaining"] == 5400.0
+    assert got["web-7f70686f"]["total"] == 5400.0
+    assert got["local-225d1f7a"]["remaining"] == 2069.0
+
+
+def test_quota_error_passthrough_no_fake_zero(tmp_path):
+    class _Q:
+        def query(self, acc):
+            return {"account": acc["name"], "total": 0.0, "used": 0.0,
+                    "remaining": 0.0, "error": "登录已过期 710012001"}
+
+    c = _setup_quota(tmp_path, _Q())
+    r = c.get("/api/panel/quota")
+    assert r.status_code == 200
+    for a in r.json()["data"]["accounts"]:
+        assert "710012001" in a.get("error", "")
+
+
+def test_quota_extra_fn_loomy_codearts_workbuddy(tmp_path):
+    """Go 回归：Loomy/CodeArts/WorkBuddy 额度由注入查询器返回，带 provider 供前端区分。"""
+    (tmp_path / "data").mkdir(exist_ok=True)
+    def _extra():
+        return {
+            "loomy": [{"name": "local", "remaining": 5400, "total": 100}],
+            "codearts": [{"name": "hw01", "remaining": 4600, "credits_expiring": 500}],
+            "workbuddy": [{"name": "u1", "remaining": 3298.74}],
+        }
+    app = FastAPI()
+    app.include_router(build_account_admin_router(
+        account_source=None, base=tmp_path, extra_quota_fn=_extra))
+    c = TestClient(app, base_url="http://127.0.0.1:8900")
+    r = c.get("/api/panel/quota")
+    assert r.status_code == 200
+    got = {(a["provider"], a["name"]): a for a in r.json()["data"]["accounts"]
+           if a.get("provider")}
+    assert got[("loomy", "local")]["remaining"] == 5400
+    assert got[("codearts", "hw01")]["credits_expiring"] == 500
+    assert got[("workbuddy", "u1")]["remaining"] == 3298.74
+
+
+def test_quota_extra_fn_error_passthrough(tmp_path):
+    (tmp_path / "data").mkdir(exist_ok=True)
+    def _extra():
+        return {"codearts": [{"name": "hw01", "error": "额度查询 HTTP 401: denied"}]}
+    app = FastAPI()
+    app.include_router(build_account_admin_router(
+        account_source=None, base=tmp_path, extra_quota_fn=_extra))
+    c = TestClient(app, base_url="http://127.0.0.1:8900")
+    r = c.get("/api/panel/quota")
+    ca = [a for a in r.json()["data"]["accounts"] if a.get("provider") == "codearts"]
+    assert len(ca) == 1 and "401" in ca[0]["error"]
+
+
 def test_no_relay_json_touched(tmp_path):
     c, _, _ = _setup(tmp_path)  # _setup 先建 data/ 再写 relay.json
     rp = tmp_path / "data" / "relay.json"

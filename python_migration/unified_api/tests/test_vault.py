@@ -196,7 +196,11 @@ print("CWD_OK", len(plain), sorted(json.loads(plain).keys())[0])
             [sys.executable, "-c", code], cwd=str(cwd), capture_output=True, text=True, timeout=60,
         )
         assert p.returncode == 0, f"CWD={cwd} {p.stderr}"
-        assert p.stdout.strip() == "CWD_OK 2528 accounts", (cwd, p.stdout)
+        # 凭据轮换（codearts STS 续期）会合法改变 accounts.json 明文长度，本门禁只验证
+        # 三种 CWD 下都能解出非空 accounts 结构且不新建 .vaultkey，不锁死字节数快照。
+        out = p.stdout.strip()
+        assert out.startswith("CWD_OK ") and out.endswith(" accounts"), (cwd, out)
+        assert int(out.split()[1]) > 0, (cwd, out)
     assert _key_inventory() == before
 
 

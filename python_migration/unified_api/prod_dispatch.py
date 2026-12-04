@@ -167,6 +167,8 @@ def _call_provider(
     session_id: str = "", budget: relay.TimeoutBudget | None = None,
     workbuddy_client: Any = None, workbuddy_account: Any = None,
     codearts_client: Any = None, codearts_account: Any = None,
+    loomy_client: Any = None, loomy_account: Any = None, loomy_store: Any = None,
+    doubao_client: Any = None, doubao_account: Any = None, doubao_store: Any = None,
 ) -> DispatchOutcome | None:
     """调用单家 provider；未接线返回 None（等价 Go ProviderEntry.Chat==nil）。
 
@@ -225,16 +227,20 @@ def _call_provider(
         return DispatchOutcome(status, hdrs, payload, provider, alias_name, cls)
     if provider == "doubao":
         # G19③ 会话键接线即用（session_id.go 三档派生 → dbserver/handler.go:988-1012
-        # 五档 conversationKey）：键按 Go 语义派生好——豆包 client（dbserver 平移，
-        # R1 残余）就位时直接消费 _conv_key，派生语义不再变。
+        # 五档 conversationKey）：键按 Go 语义派生好，豆包 client 直接消费，派生语义不再变。
+        # 2026-12-04 真接线：POST 8909 browser sidecar（页面 JS 注入 a_bogus，不逆向签名），
+        # 原始 SSE 转 OpenAI 兼容。无 client/账号 → None 未接线，零跳变。
         _conv_key = session_ids.doubao_conversation_key(
             body, session_ids.derive_session_key(_api_key_of(cfg), session_id))
-        return None  # 未接线（DISPATCH_WIRED.doubao=False）
+        from python_migration.unified_api.doubao_client import dispatch_doubao
+        return dispatch_doubao(doubao_client, doubao_account, body, accept, provider, alias_name,
+                               conv_key=_conv_key, store=doubao_store, model=model)
     if provider == "loomy":
         # G19③ loomy 二档会话键（loomy_chat.go:115-120+481-491）：原始入站头优先，
         # 缺省首条 user 消息 sha1 派生。与豆包五档**不得合并 helper**（派单硬约束）。
-        _sess = session_ids.loomy_session_key(body, session_id)
-        return None  # 未接线（DISPATCH_WIRED.loomy=False）
+        from python_migration.unified_api.loomy_client import dispatch_loomy
+        return dispatch_loomy(loomy_client, loomy_account, body, accept, provider, alias_name,
+                              session_id=session_id, store=loomy_store)
     if provider == "workbuddy":
         # G19-B：头族装配/网络失败归一在 workbuddy_client 内（单文件 ≤300 行纪律）；
         # 未注入 client（现役默认）→ None 未接线，零行为变化。
@@ -253,8 +259,9 @@ def _call_provider(
 
 
 # 接线真值单一事实源（/api/panel/accounts dispatch_wired 字段，契约修订 v1.7.2）。
-# 锚定 _call_provider 的 trae/relay 已接线分支与未接线注释（doubao/loomy 分支只做
-# G19 会话键派生仍返回 None；workbuddy/codearts 已有 client 但 PR1 未注入 → None）：
+# 锚定 _call_provider 四家分支的真实接线面（2026-12-04）：
+#   workbuddy/codearts/loomy/doubao：client + 动态凭据已在生产 dispatcher 注入 → True
+#   doubao：POST 8909 browser sidecar（页面 JS 注入签名），原始 SSE 转 OpenAI
 # 本表是「请求分发是否接线」的唯一真值，
 # accounts 路由只读引用、禁止硬编码副本。将来接线新 provider 必须同步本表——
 # tests/test_accounts_dispatch_wired.py 一致性守卫会直调 _call_provider 核对
@@ -262,10 +269,10 @@ def _call_provider(
 DISPATCH_WIRED: dict[str, bool] = {
     "trae": True,        # RealHttpTransport → config.providers.trae.base_url
     "relay": True,       # relay.Client（内部换 key 号池）
-    "doubao": False,
-    "workbuddy": False,
-    "codearts": False,
-    "loomy": False,
+    "doubao": True,      # DoubaoClient → 8909 browser sidecar（页面 JS 注入 a_bogus）
+    "workbuddy": True,   # WorkBuddyClient + selector 动态选号（无号→503 failover）
+    "codearts": True,    # CodeArtsClient + codearts_loader 动态读最新 STS
+    "loomy": True,       # LoomyClient + loomy_loader 动态读 local 账号（SSE 原样透传）
 }
 
 
@@ -285,7 +292,12 @@ class ProviderDispatcher:
                  relay_client: relay.Client, in_flight: Any = None,
                  pref_fn: Any = None, workbuddy_client: Any = None,
                  workbuddy_account: Any = None, selector: Any = None,
-                 codearts_client: Any = None, codearts_account: Any = None) -> None:
+                 codearts_client: Any = None, codearts_account: Any = None,
+                 codearts_loader: Any = None,
+                 loomy_client: Any = None, loomy_loader: Any = None,
+                 loomy_store: Any = None,
+                 doubao_client: Any = None, doubao_loader: Any = None,
+                 doubao_store: Any = None) -> None:
         self.cfg = cfg
         self.trae_transport = trae_transport
         self.relay_client = relay_client
@@ -302,6 +314,18 @@ class ProviderDispatcher:
         # _call_provider 走未接线 None；selector 也不为 codearts 池选号。
         self.codearts_client = codearts_client
         self.codearts_account = codearts_account
+        # codearts STS 会过期：loader 每次 dispatch 动态读最新凭据（生产=RefreshManager 读解密档）；
+        # 未注入时回落到启动时静态 codearts_account（兼容既有注入测试）。
+        self.codearts_loader = codearts_loader
+        # loomy：进程内 client + 账号 loader（读 loomy/accounts.json local）+ 会话 id 存储。
+        self.loomy_client = loomy_client
+        self.loomy_loader = loomy_loader
+        self.loomy_store = loomy_store
+        # doubao：进程内 client（POST 8909 browser sidecar）+ 账号 loader（读
+        # doubao2api/accounts.json）+ 会话 id 存储。签名由 sidecar 页面 JS 注入，不逆向。
+        self.doubao_client = doubao_client
+        self.doubao_loader = doubao_loader
+        self.doubao_store = doubao_store
 
     def _relay_unhealthy(self) -> bool:
         pool = self.relay_client.pool_ref()
@@ -355,6 +379,29 @@ class ProviderDispatcher:
                                      "cls": failclass.TRANSIENT, "reason": "no_account"})
                     continue
                 attempt_accounts.append(getattr(selected_account, "uid", ""))
+            # codearts 单账号 STS 动态选源：每次 dispatch 读最新解密凭据，避免静态注入
+            # 在 STS 续期后失效；loader 未注入或未选到凭据 → 本候选按未接线跳过（None）。
+            codearts_cred = self.codearts_account
+            if self.selector is not None and p == "codearts" and self.codearts_loader is not None:
+                try:
+                    codearts_cred = self.codearts_loader()
+                except Exception:
+                    codearts_cred = None
+            # loomy 单账号动态选源：每次 dispatch 读 loomy/accounts.json local 账号（只读已导入态）。
+            loomy_acc = None
+            if p == "loomy" and self.loomy_loader is not None:
+                try:
+                    loomy_acc = self.loomy_loader()
+                except Exception:
+                    loomy_acc = None
+            # doubao 动态选源：每次 dispatch 读 doubao2api/accounts.json 第一条有 cookie 的账号
+            #（只读已导入态，不重导 Cookie；cookie 含 msToken 由 sidecar 页面 JS 用）。
+            doubao_acc = None
+            if p == "doubao" and self.doubao_loader is not None:
+                try:
+                    doubao_acc = self.doubao_loader()
+                except Exception:
+                    doubao_acc = None
             rewritten = rewrite_model_in_body(body, model) if model else body
             # in_flight（§1.9）：尝试外围 incr/decr，try/finally 保证归还（异常不漏）。
             if self.in_flight is not None:
@@ -368,7 +415,11 @@ class ProviderDispatcher:
                     workbuddy_client=self.workbuddy_client,
                     workbuddy_account=selected_account or self.workbuddy_account,
                     codearts_client=self.codearts_client,
-                    codearts_account=self.codearts_account)
+                    codearts_account=codearts_cred,
+                    loomy_client=self.loomy_client, loomy_account=loomy_acc,
+                    loomy_store=self.loomy_store,
+                    doubao_client=self.doubao_client, doubao_account=doubao_acc,
+                    doubao_store=self.doubao_store)
             finally:
                 if self.in_flight is not None:
                     self.in_flight.decr(p)

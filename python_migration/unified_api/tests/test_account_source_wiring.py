@@ -100,7 +100,10 @@ def test_workbuddy_no_client_unwired_even_with_selector():
 
 
 def test_dispatch_wired_truth_table_unchanged():
-    # PR1 真值表 workbuddy 仍 False（PR2 才翻）
-    assert prod_dispatch.DISPATCH_WIRED["workbuddy"] is False
+    # 2026-12-04 四家分发接线：workbuddy/codearts 已接请求分发 → True；trae/relay 保持。
+    assert prod_dispatch.DISPATCH_WIRED["workbuddy"] is True
+    assert prod_dispatch.DISPATCH_WIRED["codearts"] is True
     assert prod_dispatch.DISPATCH_WIRED["trae"] is True
     assert prod_dispatch.DISPATCH_WIRED["relay"] is True
+    assert prod_dispatch.DISPATCH_WIRED["loomy"] is True
+    assert prod_dispatch.DISPATCH_WIRED["doubao"] is True

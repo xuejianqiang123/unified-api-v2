@@ -92,11 +92,57 @@ def test_codearts_no_cred_with_client_is_unwired():
 
 # ---- 零跳变守卫 ----
 
-def test_dispatch_wired_codearts_still_false():
-    assert prod_dispatch.DISPATCH_WIRED["codearts"] is False
+def test_dispatch_wired_codearts_and_workbuddy_now_true():
+    # 2026-12-04 四家分发接线：workbuddy/codearts 已在生产 dispatcher 注入 client → True
+    assert prod_dispatch.DISPATCH_WIRED["codearts"] is True
+    assert prod_dispatch.DISPATCH_WIRED["workbuddy"] is True
     assert prod_dispatch.DISPATCH_WIRED["trae"] is True
     assert prod_dispatch.DISPATCH_WIRED["relay"] is True
-    assert prod_dispatch.DISPATCH_WIRED["workbuddy"] is False
+    assert prod_dispatch.DISPATCH_WIRED["doubao"] is True
+    assert prod_dispatch.DISPATCH_WIRED["loomy"] is True
+
+
+def test_codearts_loader_reads_fresh_cred_each_dispatch():
+    # codearts STS 会续期：loader 每次 dispatch 读最新凭据，不注入静态快照。
+    from python_migration.unified_api import session_router
+    from python_migration.oracle.clock import FakeClock
+    from python_migration.unified_api import pool as pool_mod
+    seen = []
+
+    class FakeCA:
+        def chat(self, cred, body, accept, model=""):
+            seen.append(cred["security_token"])
+            return relay.Response(200, b'{"choices":[]}')
+
+    creds = iter([{"name": "hw", "security_token": "OLD"},
+                  {"name": "hw", "security_token": "NEW"}])
+    loader = lambda: next(creds)
+    cfg = prod_config.ProdConfig(listen="127.0.0.1:8900", api_key="k")
+    rclient = relay.Client(relay.Pool(relay.Options(state_file=""), state={"endpoints": []}))
+    clock = FakeClock()
+    p = pool_mod.Pool(clock=clock, fs=FakeFS(clock))
+    rtr = session_router.Router(clock=lambda: datetime(2026, 12, 3, tzinfo=_UTC),
+                                uid_source=lambda: p.available_uids())
+    source = AccountSource(p, {}, rtr, codearts_loader=loader)
+    d = ProviderDispatcher(cfg, relay.FakeTransport(), rclient, selector=source.select,
+                           codearts_client=FakeCA(), codearts_loader=source.select_codearts)
+    d.dispatch(b'{"model":"m"}', "", "a", _resolved())
+    d.dispatch(b'{"model":"m"}', "", "a", _resolved())
+    assert seen == ["OLD", "NEW"]  # 每次读最新，续期后不失效
+
+
+def test_workbuddy_injected_client_reaches_branch():
+    # workbuddy client 注入 + selector 选到账号 → 分支被消费；无账号 → 503 不空 Auth 出站。
+    class FakeWB:
+        def chat(self, a, body, accept=""):
+            return relay.Response(200, b'{"choices":[]}')
+
+    d = _dispatcher(workbuddy_client=FakeWB())
+    # selector 未注入 → workbuddy 用 fallback workbuddy_account=None → dispatch_workbuddy
+    # 以 auth.Auth() 兜底（本测试仅验证 client 注入后分支可达，不验证凭据健康）。
+    resolved = {"model": "m", "providers": ["workbuddy"], "model_by_provider": {"workbuddy": "m"}}
+    out = d.dispatch(b'{"model":"m"}', "", "a", resolved)
+    assert out.status == 200 and out.ok
 
 
 def test_existing_trae_relay_shape_unchanged():
@@ -144,10 +190,29 @@ def test_background_tick_helper_is_daemon_and_stoppable():
     import threading
     from python_migration.unified_api.codearts_refresh import start_background_refresh
     class NoopMgr:
-        def ensure_fresh(self):
+        def ensure_fresh(self, *, takeover: bool = False):
             pass
     stop = start_background_refresh(NoopMgr(), interval_seconds=3600)
     alive = [t for t in threading.enumerate() if t.name == "codearts-refresh"]
     assert alive and alive[0].daemon is True
     stop()
     stop()  # 幂等
+
+
+def test_background_tick_passes_takeover_true_to_manager():
+    # 生产必须显式 takeover=True：默认 False 会走 refresh_from_ide() 无条件抄回 IDE
+    # 旧凭据，反向覆盖 STS 换发的新 token（IDE 与 vault 不同步时已踩过）。锁住该传参。
+    import time
+    from python_migration.unified_api.codearts_refresh import start_background_refresh
+    seen: list[bool] = []
+
+    class Recorder:
+        def ensure_fresh(self, *, takeover: bool = False):
+            seen.append(takeover)
+
+    stop = start_background_refresh(Recorder(), interval_seconds=0.05, takeover=True)
+    try:
+        time.sleep(0.25)
+    finally:
+        stop()
+    assert seen and all(t is True for t in seen)

@@ -149,3 +149,49 @@ def test_metrics_absent_by_default_is_404():
     # enabled 缺省 false → 不注册（Go handler.go:88-90 同款），必须 404。
     c = _client(_app(_ok_transport(), cfg=_cfg(metrics=None)))
     assert c.get("/metrics").status_code == 404
+
+
+# ------------------------------------------------ L3 回归 /v1/checkin/history ------------------------------------------------
+def test_v1_checkin_history_wired_readonly(tmp_path):
+    """Go checkin_history.go:233 对外只读端点已接线：回放 data/checkin.json，形状对齐
+    CheckinHistoryResponse，不触发签到写、不消耗资格。"""
+    data = tmp_path / "data"
+    data.mkdir(exist_ok=True)
+    rec = {"started_at": "2026-12-03T01:00:00Z", "finished_at": "2026-12-03T01:01:00Z",
+           "total": 2, "ok": 1, "already": 1, "fail": 0, "skipped": 0,
+           "results": [{"uid": "u1", "status": "ok"}]}
+    (data / "checkin.json").write_text(
+        json.dumps({"version": 1, "records": [rec]}), encoding="utf-8")
+    ro = ReadOnlyOsFS(base=tmp_path)
+    c = _client(_app(_ok_transport(), ro_fs=ro))
+    r = c.get("/v1/checkin/history")
+    assert r.status_code == 200
+    d = r.json()
+    assert set(d) == {"server_now", "tz", "tz_offset_seconds", "today",
+                      "enabled", "hours", "jitter_minutes", "records"}
+    assert d["records"] == [rec]
+    assert d["enabled"] is False and "next_fire_at" not in d  # 调度器未装配 → 诚实空态
+    assert (data / "checkin.json").read_text(encoding="utf-8")  # 原文件未重写
+
+
+def test_v1_checkin_history_requires_bearer():
+    app = _app(_ok_transport())
+    r = TestClient(app).get("/v1/checkin/history")  # 无 Authorization
+    assert r.status_code == 401
+
+
+def test_v1_checkin_history_ops_gate_group_key_403():
+    """Go：签到历史含全部账号昵称/UID → 分组密钥 403（withOps）。"""
+    group_key = "sk-group-scoped"
+    raw = json.dumps({
+        "listen": "127.0.0.1:8900", "api_key": TEST_KEY,
+        "aliases": {"glm-5.3": {"providers": ["trae"]}},
+        "providers": {"trae": {"enabled": True, "base_url": "http://127.0.0.1:8000"}},
+        "pool": {"selection_mode": "priority"},
+        "api_keys": [{"key": group_key, "name": "g", "groups": ["g1"]}],
+    }).encode()
+    cfg = prod_config.load_prod_config(raw)
+    c = TestClient(_app(_ok_transport(), cfg=cfg),
+                   headers={"Authorization": "Bearer " + group_key})
+    r = c.get("/v1/checkin/history")
+    assert r.status_code == 403 and r.json()["error"]["code"] == "forbidden"

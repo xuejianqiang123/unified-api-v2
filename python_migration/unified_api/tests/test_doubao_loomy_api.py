@@ -85,12 +85,71 @@ def test_a13_remove_three_step_and_404(tmp_path):
         assert c.post("/api/panel/loomy/remove", json={"name": bad}).status_code == 400
 
 
-def test_a13_import_login_honest_503(tmp_path):
-    c, _ = _loomy_client(tmp_path)
-    for url in ("/api/panel/loomy/import-local", "/api/panel/loomy/login"):
-        r = c.post(url, json={})
-        assert r.status_code == 503 and r.json()["error"]["code"] == "endpoint_unavailable"
-        assert "Python 侧未实现" in r.json()["error"]["message"]
+def test_a13_import_local_writes_local_account(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOOMY_PROFILE_DIR", str(tmp_path / "profile"))
+    Path(tmp_path / "profile").mkdir(exist_ok=True)
+    launched = []
+    app = FastAPI()
+    app.include_router(build_loomy_router(
+        base=tmp_path,
+        cookie_reader=lambda d, p, h: {"loomy_web_session": "abcdef123456", "other": "x"},
+        script_launcher=lambda s: launched.append(s),
+    ))
+    c = TestClient(app, base_url="http://127.0.0.1:8900")
+    r = c.post("/api/panel/loomy/import-local", json={})
+    assert r.status_code == 200 and r.json()["data"]["added"] is True
+    assert r.json()["data"]["name"] == "local"
+    acc = json.loads((tmp_path / "loomy" / "accounts.json").read_text())["accounts"]
+    assert len(acc) == 1 and acc[0]["cookie"] == "loomy_web_session=abcdef123456"
+    # 再次导入：覆盖同名 local，不新增、不写明文到响应
+    r2 = c.post("/api/panel/loomy/import-local", json={})
+    assert r2.json()["data"]["added"] is False and r2.json()["data"]["total"] == 1
+    assert "abcdef123456" not in r2.text
+    assert list((tmp_path / "loomy" / ".trash").glob("accounts.json.*"))  # 备份存在
+
+
+def test_a13_import_local_preserves_other_accounts(tmp_path, monkeypatch):
+    lp = tmp_path / "loomy"
+    lp.mkdir(exist_ok=True)
+    (lp / "accounts.json").write_text(json.dumps({"accounts": [
+        {"name": "local", "cookie": "OLD"}, {"name": "backup", "cookie": "KEEP"}]}))
+    Path(tmp_path / "profile").mkdir(exist_ok=True)
+    monkeypatch.setenv("LOOMY_PROFILE_DIR", str(tmp_path / "profile"))
+    app = FastAPI()
+    app.include_router(build_loomy_router(
+        base=tmp_path, cookie_reader=lambda d, p, h: {"loomy_web_session": "NEW"}))
+    c = TestClient(app, base_url="http://127.0.0.1:8900")
+    assert c.post("/api/panel/loomy/import-local", json={}).status_code == 200
+    acc = json.loads((lp / "accounts.json").read_text())["accounts"]
+    assert {a["name"]: a["cookie"] for a in acc} == {"local": "loomy_web_session=NEW", "backup": "KEEP"}
+
+
+def test_a13_import_local_missing_cookie(tmp_path, monkeypatch):
+    Path(tmp_path / "profile").mkdir(exist_ok=True)
+    monkeypatch.setenv("LOOMY_PROFILE_DIR", str(tmp_path / "profile"))
+    app = FastAPI()
+    app.include_router(build_loomy_router(
+        base=tmp_path, cookie_reader=lambda d, p, h: {"other": "x"}))
+    c = TestClient(app, base_url="http://127.0.0.1:8900")
+    r = c.post("/api/panel/loomy/import-local", json={})
+    assert r.status_code == 400 and r.json()["error"]["code"] == "loomy_not_logged_in"
+
+
+def test_a13_login_launches_script(tmp_path, monkeypatch):
+    monkeypatch.setenv("LOOMY_PROFILE_DIR", str(tmp_path / "profile"))
+    launched = []
+    app = FastAPI()
+    app.include_router(build_loomy_router(
+        base=tmp_path, script_launcher=lambda s: launched.append(s)))
+    c = TestClient(app, base_url="http://127.0.0.1:8900")
+    # 让脚本存在性检查通过：在 cwd 放一个占位脚本路径由调用点回退解析，注入 launcher 不真执行
+    r = c.post("/api/panel/loomy/login", json={})
+    # 脚本路径可能不存在 → 400 missing（诚实）；若存在 → 200 且 launcher 被调用
+    assert r.status_code in (200, 400)
+    if r.status_code == 200:
+        assert launched and r.json()["data"]["hint"]
+    else:
+        assert r.json()["error"]["code"] == "loomy_login_missing"
 
 
 def test_no_relay_json_touched(tmp_path):

@@ -182,8 +182,8 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
       <!-- 用户 2026-12-01 要求恢复，只读上线 -->
       <a data-v="accounts"><i>◉</i>账号</a>
       <a data-v="relay"><i>⇄</i>中转站</a>
-      <!-- 改单6/视觉例外②：接入页首版隐藏（/keys /models 未实现必显加载失败，不能用就不进首版）。 -->
-      <a data-v="access" style="display:none"><i>⚿</i>接入</a>
+      <!-- 2026-12-03 回放：接入页后端 /keys /models 真实现，去隐藏；goView 守卫自动放行。 -->
+      <a data-v="access"><i>⚿</i>接入</a>
       <a data-v="guide"><i>▦</i>上手引导</a>
       <a data-v="logs"><i>≡</i>请求日志</a>
     </nav>
@@ -233,10 +233,12 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
           </div>
           <div class="hint" id="chat-hint">同一会话内多轮对话会带上历史消息；点「清空会话」开始新会话。</div>
         </div></div>
-      <!-- 原「任务」页并入概览（改单6/视觉例外②：签到面板首版隐藏，HTML 不删）。 -->
-      <div class="panel" hidden><div class="panel-h"><span>签到 <span class="small muted" id="checkin-next"></span></span>
+      <!-- 原「任务」页并入概览（2026-12-03 回放）：签到流水=只读 GET /checkin，真实现，恢复展示。
+           注意「全部账号」即时签到走 POST /checkin，后端恒 503（710010702 未根治，禁盲写），
+           故该按钮保留但点击得到明确 503，不伪造成功、不绕过红线。 -->
+      <div class="panel"><div class="panel-h"><span>签到流水 <span class="small muted" id="checkin-next"></span></span>
         <span class="row" style="gap:6px">
-          <button class="ghost" onclick="askCheckin()">全部账号</button>
+          <button class="ghost" disabled style="opacity:.5;cursor:not-allowed" title="网关批量签到未接线（后端恒 503，710010702 未根治）：真签到请用各平台自己的入口">全部账号（未接线）</button>
         </span></div>
         <div class="panel-b" style="padding:0">
           <div class="scroll"><table id="task-checkin"></table></div>
@@ -250,7 +252,7 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
     </section>
 
     <section data-v="accounts" hidden>
-      <div class="panel"><div class="panel-h"><span>账号 <span class="small muted">导入已开放 · 启停/排序二期</span></span>
+      <div class="panel"><div class="panel-h"><span>账号 <span class="small muted">导入/启停/排序/删除已开放（按平台）</span></span>
         <span class="row" style="gap:6px;flex-wrap:wrap">
           <button class="ghost" onclick="openM4Import()">导入账号</button>
           <span class="dd" id="dd-wb">
@@ -263,32 +265,32 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
           <span class="dd" id="dd-db">
             <button class="ghost" onclick="toggleDD('dd-db')">豆包 ▾</button>
             <div class="dd-menu">
-              <a onclick="closeDD();doubaoImportClient()">从豆包客户端导入（推荐）</a>
-              <a onclick="closeDD();doubaoWebLogin()">Web 登录（浏览器）</a>
-              <a onclick="closeDD();doubaoImportProfile()">从本机导入（已登录过）</a>
-              <a onclick="closeDD();openDBCookie()">粘贴 Cookie</a>
-              <a onclick="closeDD();importDoubaoLocal(this)">导入本机豆包</a>
+              <a style="opacity:.45;cursor:not-allowed" title="后端无此端点（404），未接线" onclick="na('从豆包客户端导入')">从豆包客户端导入（未实现）</a>
+              <a style="opacity:.45;cursor:not-allowed" title="后端无此端点（404），未接线" onclick="na('豆包 Web 登录')">Web 登录（未实现）</a>
+              <a style="opacity:.45;cursor:not-allowed" title="后端无此端点（404），未接线" onclick="na('豆包本机导入')">从本机导入（未实现）</a>
+              <a style="opacity:.45;cursor:not-allowed" title="后端无 /accounts/db/cookie 端点（404），未接线" onclick="na('豆包粘贴 Cookie')">粘贴 Cookie（未实现）</a>
+              <a title="需 doubao2api provider；当前未接线，点击得明确 503" onclick="closeDD();importDoubaoLocal(this)">导入本机豆包（未接线）</a>
             </div>
           </span>
           <span class="dd" id="dd-trae">
             <button class="ghost" onclick="toggleDD('dd-trae')">Trae ▾</button>
             <div class="dd-menu">
-              <a onclick="closeDD();traeWebLogin()">Web 登录（推荐）</a>
-              <a onclick="closeDD();openTraeToken()">粘贴凭证</a>
-              <a onclick="closeDD();importTraeLocal(this)">导入本机 Trae</a>
+              <a style="opacity:.6" title="trae 侧无此端点（503），请用 trae2api 网页授权" onclick="closeDD();traeWebLogin()">Web 登录（未接线）</a>
+              <a style="opacity:.6" title="trae 侧无此端点（503），未接线" onclick="closeDD();openTraeToken()">粘贴凭证（未接线）</a>
+              <a style="opacity:.6" title="trae 侧无此端点（503），未接线" onclick="closeDD();importTraeLocal(this)">导入本机 Trae（未接线）</a>
             </div>
           </span>
           <span class="dd" id="dd-loomy">
             <button class="ghost" onclick="toggleDD('dd-loomy')">Loomy ▾</button>
             <div class="dd-menu">
-              <a onclick="closeDD();loomyWebLogin()">Web 登录（推荐）</a>
-              <a onclick="closeDD();importLoomyLocal(this)">导入本机 Loomy</a>
+              <a style="opacity:.45;cursor:not-allowed" title="Edge profile 登录未实现（后端 503），未接线" onclick="na('Loomy Web 登录')">Web 登录（未实现）</a>
+              <a style="opacity:.45;cursor:not-allowed" title="Edge profile 读取未实现（后端 503），未接线" onclick="na('导入本机 Loomy')">导入本机 Loomy（未实现）</a>
             </div>
           </span>
           <span class="dd" id="dd-ca">
             <button class="ghost" onclick="toggleDD('dd-ca')">CodeArts ▾</button>
             <div class="dd-menu">
-              <a onclick="closeDD();codeArtsWebLogin()">Web 登录（推荐）</a>
+              <a style="opacity:.45;cursor:not-allowed" title="Web 登录未实现（后端恒 503），请用 IDE 导入" onclick="na('CodeArts Web 登录')">Web 登录（未实现）</a>
               <a onclick="closeDD();importCodeArts(null)">从本机 IDE 导入</a>
             </div>
           </span>
@@ -298,10 +300,10 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
               <a onclick="closeDD();goView('relay')">管理站点与 key</a>
             </div>
           </span>
-          <button class="ghost" id="acc-mode-btn" onclick="cycleMode(this)" style="display:none">选号：—</button>
+          <button class="ghost" id="acc-mode-btn" onclick="cycleMode(this)" title="选号模式：优先级/加权随机（后端 /pool/mode 真实现，本次运行生效）">选号：—</button>
         </span></div>
         <div class="panel-b" style="padding:0"><div class="scroll"><table id="acc-all"></table></div>
-          <div class="hint" style="padding:0 16px 10px;margin:0">「导入账号」已开放（代码凭证写入对应 provider 文件，codearts 加密存储；写入后重启生效）。拖拽排序与启停属二期，暂不可用。请求列最近 500 条落盘保存，重启不清零；豆包积分列为额度（hover 看口径）。relay 行只读：站点与 key 在「中转站」页管理，成功/失败取 relay.json 累计值。WorkBuddy 读面已接入（auths/ 账号显示在本表）。「—」表示该 provider 无此统计，不是故障。</div>
+          <div class="hint" style="padding:0 16px 10px;margin:0">「导入账号」已开放（代码凭证写入对应 provider 文件，codearts 加密存储；写入后重启生效）。WorkBuddy/Trae 行可拖拽排序；WorkBuddy 可启停、各账号行按平台提供「启停/签到/删除」操作。请求列最近 500 条落盘保存，重启不清零；豆包积分列为额度（hover 看口径）。relay 行只读：站点与 key 在「中转站」页管理，成功/失败取 relay.json 累计值。六池读面齐全（含 WorkBuddy auths/ 账号）。「—」表示该 provider 无此统计，不是故障。</div>
         </div></div>
     </section>
 
@@ -475,6 +477,8 @@ function esc(v){return String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&l
 function toast(msg,err){const d=document.createElement('div');d.className='toast'+(err?' err':'');
   d.textContent=msg;document.getElementById('toast').appendChild(d);
   setTimeout(()=>d.remove(),4000);}
+// C 类诚实标注（2026-12-03）：后端无路由（404）或恒 503 的入口，点击给明确提示而非静默失败/伪造成功。
+function na(what){closeDD();toast(what+'：尚未接线（后端无此能力），请用对应平台的其它入口',true);}
 
 async function api(path,opts={}){
   const r=await fetch('/api/panel'+path,{...opts,headers:{'Content-Type':'application/json',...(opts.headers||{})}});
@@ -685,10 +689,11 @@ async function loadOverview(){
       ?{healthy:Number(rsum.healthy_keys)||0,total:relayTotal,enabled:ren,unmeasured:false}
       :((pools.relay&&pools.relay.exists!==false)?poolProv('relay'):undefined);
     const d={providers:{doubao:poolProv('doubao'),trae:poolProv('trae'),relay:relayProv,
-      // codearts/loomy 池真值（§1.3.1 五池有 summary）——行数随 §1.9 签发形状走（裁决②翻案，见下方 order）。
+      // codearts/loomy/workbuddy 池真值（§1.3.1 六池有 summary，views.POOL_ORDER 含 workbuddy）——
+      // 行数随 §1.9 签发形状走（裁决②翻案，见下方 order）。
       loomy:poolProv('loomy'),codearts:poolProv('codearts'),
-      // workbuddy 在 /accounts 五池（trae/relay/doubao/loomy/codearts）之外，迁移库无读面 → 真值缺显「—」。
-      workbuddy:{noSource:true}},
+      // A0 回放（2026-12-03）：workbuddy 读面已接入（views._workbuddy_rows），改真值替 noSource。
+      workbuddy:poolProv('workbuddy')},
       // §1.9 provider_order{order,source:"override"|"config"} 与旧 footer 三元（'override'?运行时偏好:来自别名配置）天然咬合。
       provider_order:(rvm&&rvm.provider_order)||{}};
     // §1.9 runtime 形状先行落码（in_flight 全键恒值/last5m 直读总数/selection_mode 只读）；
@@ -734,6 +739,10 @@ async function loadOverview(){
       // 未接线词汇（用户 2026-12-01）：dispatch_wired=false = 网关还没把请求分发接到该平台（排期中），
       // 并非平台故障；字段缺失（旧端点回归）回退现行为。健康列照旧显真值，不动。
       const wm=((accD||{}).dispatch_wired)||null; const wired=wm?wm[n]!==false:true;
+      // Provider 行也走真实额度信号（异步回填，不拖住首屏）：健康数与状态先按 /accounts
+      // 真值渲染，refreshOverviewQuota 拿到 /quota 后覆盖这两格。豆包/Loomy/CodeArts/WorkBuddy
+      // 有真实额度查询源；trae/relay 无（trae 积分由外部进程管、relay 站点自管）保持原真值。
+      const pqAttr=(n==='doubao'||n==='loomy'||n==='codearts'||n==='workbuddy')?' data-pq="'+esc(n)+'"':'';
       const statusCell=!wired
         ?'<span title="网关还不能把请求路由到该平台（接入排期中），并非平台故障">'+badge('未接线','warn')+'</span>'
         :(relayOff?badge('未启用分发','warn')
@@ -747,9 +756,9 @@ async function loadOverview(){
         ' ondragstart="onProvDragStart(event)" ondragover="onProvDragOver(event)"'+
         ' ondragleave="onProvDragLeave(event)" ondrop="onProvDrop(event)" ondragend="onProvDragEnd(event)">'+
         '<td class="tbl-num mono">'+(i+1)+'</td><td>'+tag(n)+'</td>'+
-        '<td>'+healthCell+'</td>'+
+        '<td'+pqAttr+'>'+healthCell+'</td>'+
         '<td class="tbl-num">'+(act.in_flight==null?'—':esc(infl[n]??0))+'</td>'+
-        '<td>'+statusCell+'</td></tr>';
+        '<td'+(pqAttr?' data-pqstatus="'+esc(n)+'"':'')+'>'+statusCell+'</td></tr>';
     }).join('')+
       '<tr><td colspan="5" class="small muted" style="padding:6px 12px">顺序来源：'+
       esc(po.source==='override'?'已保存的运行时偏好':'来自别名配置')+'</td></tr>';
@@ -771,9 +780,13 @@ async function loadOverview(){
     document.getElementById('ov-window').textContent='窗口 '+(win.count||0)+'/'+(win.capacity||0);
     renderRecent(document.getElementById('ov-recent'),act.recent||[],8);
     // 原「测试台」「任务」两页已并入概览：一并驱动其下拉与表格。
-    // loadModels 顺带刷新接入页的别名表（隐藏元素，无副作用）。
-    // 改单6：签到/任务面板已首版隐藏（其 /checkin /pool 未实现会 404 toast）——摘除 loadTasks()，HTML 保留。
+    // loadModels 顺带刷新接入页的别名表。
+    // 2026-12-03 回放：签到流水面板恢复（GET /checkin 真只读），重新挂回 loadTasks()。
+    // 任务写按钮面板仍隐藏（POST /tasks 部分 503），网关批量签到写仍 503——红线不碰。
     loadModels();
+    loadTasks();
+    // Provider 行豆包健康异步回填（真额度信号），不拖住首屏。
+    if(document.querySelector('[data-pq="doubao"]'))refreshOverviewQuota();
   }catch(e){document.getElementById('health').textContent='连接失败';
     document.getElementById('health').className='pill bad';toast(e.message,true);}
 }
@@ -1209,8 +1222,9 @@ async function loadAccounts(){
     updateModeBtn();
 
     const rows=[];
-    // 五池行源＝§1.3.1 pools[].rows 统一行信封（修单#59）；WorkBuddy 池暂无读面（M4 排期），
-    // 不造行。缺字段显「—」不印假零；relay 行仍走下方 /relay/status 块（一字不动）。
+    // 六池行源＝§1.3.1 pools[].rows 统一行信封（修单#59）：trae/relay/doubao/loomy/codearts/workbuddy。
+    // WorkBuddy 读面已接入（views._workbuddy_rows 从 auths/workbuddy*.json 出行，id=uid），
+    // 2026-12-03 前端回放补齐渲染。缺字段显「—」不印假零；relay 行仍走下方 /relay/status 块。
     const plMap={};((d.pools)||[]).forEach(p=>{plMap[p.pool]=p;});
     // envRow 行信封→表行（行形状骨架不变）：label 取信封；masked_credential/status_reason/
     // last_err 入 tip；quota→积分列（credits_expiring>0 附「临期 X」）；cool_until→冷却秒差；
@@ -1241,6 +1255,8 @@ async function loadAccounts(){
     (((plMap.loomy||{}).rows)||[]).forEach((row,i)=>{rows.push(envRow('loomy',row,i));});
     (((plMap.codearts||{}).rows)||[]).forEach((row,i)=>{rows.push(envRow('codearts',row,i));});
     (((plMap.trae||{}).rows)||[]).forEach((row,i)=>{rows.push(envRow('trae',row,i));});
+    // A0 回放（2026-12-03）：workbuddy 行信封 id=uid，与其余池同构，直接并入渲染。
+    (((plMap.workbuddy||{}).rows)||[]).forEach((row,i)=>{rows.push(envRow('workbuddy',row,i));});
     // 中转站 key：每把 key 一行，站点名 + 脱敏 key；额度由中转站自管，
     // 网关侧没有请求统计，成功/失败取 relay.json 里的 key 计数。
     ((rl.endpoints)||[]).forEach(ep=>{
@@ -1266,15 +1282,38 @@ async function loadAccounts(){
       (rows.length?rows.map(r=>{
         const isRelay=r.provider==='relay';
         const st=acctSt(r);
-        const qattr=r.provider==='doubao'?' data-qprov="doubao" data-qacc="'+esc(r.id||'')+'"':'';
-        // 只读收敛（用户 2026-12-01 例外单）：账号行拖拽排序停用（落库 /accounts/order 无后端）；
-        // 行内写按钮（启停 toggleAcc / 导入 importCodeArts / 签到 / 删除）全部不渲染——写口均不在
-        // 后端 27 条路由内，放出=必 404 toast（「不能用就不进首版」）；保留 relay 的中转站导航。
-        const trOpen='<tr>';
-        const dragCell='<td class="small muted">—</td>';
-        const ops=isRelay
-          ? '<button class="ghost" onclick="goView(\'relay\')" title="站点与 key 在中转站页管理">中转站</button>'
-          : '';
+        // 积分列统一走 /quota 真实额度回填（豆包/Loomy/CodeArts/WorkBuddy）；
+        // data-qprov+data-qacc 定位单元格，按 provider|name 取数，避免跨池同名冲突。
+        const _creditProvs=['doubao','loomy','codearts','workbuddy'];
+        const qattr=_creditProvs.indexOf(r.provider)>=0
+          ?' data-qprov="'+esc(r.provider)+'" data-qacc="'+esc(r.id||'')+'"':'';
+        // 豆包/Loomy 状态也走真实额度信号：额度查得到→健康，登录过期/查询失败→失效。
+        // 用 data-sprov+data-sacc 标记状态单元格，setQuotaCells 拿到 /quota 结果时按 provider 回填。
+        const sattr=(r.provider==='doubao'||r.provider==='loomy')
+          ?' data-sprov="'+esc(r.provider)+'" data-sacc="'+esc(r.id||'')+'"':'';
+        // A 类回放（2026-12-03）：后端 46 路由已就绪，按平台放回真实现的操作入口。
+        // 行信封 id 语义（views.py）：workbuddy=uid、loomy/codearts=name、trae=user_id，envRow 原样透传 r.id。
+        // 拖拽仅 workbuddy/trae 可落库（/accounts/order + /trae/accounts/reorder 真实现）；其余池显「—」。
+        const canDrag=!isRelay&&(r.provider==='workbuddy'||r.provider==='trae');
+        const trOpen=canDrag?'<tr'+dragRow(r.provider,r.id,r.label)+'>':'<tr>';
+        const dragCell=canDrag?'<td class="small muted" title="拖拽调整优先级">⋮⋮</td>':'<td class="small muted">—</td>';
+        let ops='';
+        if(isRelay){
+          ops='<button class="ghost" onclick="goView(\'relay\')" title="站点与 key 在中转站页管理">中转站</button>';
+        }else{
+          const id=esc(r.id||'');
+          // 删除：三池真写口（.trash 备份 + 单写者落盘），codearts 无行内删除（走 IDE 导入覆盖）。
+          if(r.provider==='workbuddy')ops+='<button class="ghost" onclick="removeWBAcc(\''+id+'\',this)" title="删除 WorkBuddy 账号（先备份到 auths/.trash）">删除</button>';
+          if(r.provider==='loomy')ops+='<button class="ghost" onclick="removeLoomyAcc(\''+id+'\',this)" title="删除 Loomy 账号">删除</button>';
+          if(r.provider==='doubao')ops+='<button class="ghost" onclick="removeDoubaoAcc(\''+id+'\',this)" title="删除豆包账号">删除</button>';
+          // 启停：workbuddy 走 /accounts/{provider}/{name}/toggle；trae 走 model-enabled 真转发。
+          // toggleAcc 只支持 workbuddy，绝不挂到 trae/loomy（路径不存在）。
+          if(r.provider==='workbuddy')ops+='<button class="ghost" onclick="toggleAcc(\'workbuddy\',\''+id+'\',this)" title="停用后不参与选号，不删凭证">'+(r.disabled?'启用':'停用')+'</button>';
+          // toggleTraeAcc 内部发 enabled:!enabled，故传当前启用态：停用传0→翻为true，启用传1→翻为false。
+          if(r.provider==='trae')ops+='<button class="ghost" onclick="toggleTraeAcc(\''+id+'\','+(r.disabled?0:1)+',this)" title="启停 Trae 账号的模型请求">'+(r.disabled?'启用':'停用')+'</button>';
+          // 签到：仅 trae 真转发（上游 /api/checkin/account/{id}）；codearts/网关签到写恒 503，绝不放行。
+          if(r.provider==='trae')ops+='<button class="ghost" onclick="checkinTrae(\''+id+'\',this)" title="Trae 单账号签到（真转发上游）">签到</button>';
+        }
         const lastCell=esc(fmtTime(r.run.last_at));
         const numCell=v=>'<td class="tbl-num">'+v+'</td>';
         return trOpen+
@@ -1283,7 +1322,7 @@ async function loadAccounts(){
           '<td class="mono" title="'+esc(r.tip||'')+'">'+esc(r.label)+'</td>'+
           '<td class="tbl-num"'+(isRelay?'':' title="池内轮询序"')+'>'+prioBadge(r.priority)+'</td>'+
           '<td class="tbl-num"'+qattr+'>'+r.credit+'</td>'+
-          '<td>'+st+'</td>'+
+          '<td'+sattr+'>'+st+'</td>'+
           '<td class="tbl-num">'+(r.cool?esc(r.cool)+'s':'—')+'</td>'+
           numCell(isRelay?'—':'<span title="无每账号运行统计（M3）">—</span>')+
           numCell(isRelay?'—':'<span title="无每账号运行统计（M3）">—</span>')+
@@ -1295,6 +1334,9 @@ async function loadAccounts(){
           '<td>'+ops+'</td>'+
           '</tr>';
       }).join(''):emptyRow(15,'无账号'));
+    // 读面接线（2026-12-04）：账号表渲染后立即异步回填四家真实额度与豆包状态。
+    // 无任何额度行时跳过，避免无谓的 /quota 往返；refreshQuota 自身不阻塞表格渲染。
+    if(document.querySelector('[data-qprov]'))refreshQuota();
   }catch(e){toast(e.message,true);}
 }
 
@@ -1667,27 +1709,75 @@ async function refreshQuota(){
   let d;
   try{ d=await api('/quota'); }catch(_){ setQuotaCells(null); return; }
   const q={};
-  ((d&&d.accounts)||[]).forEach(a=>{q[a.name]=a;});
+  // 按 provider|name 索引：Loomy/CodeArts/WorkBuddy/豆包可能同名，不能只按 name。
+  ((d&&d.accounts)||[]).forEach(a=>{
+    const prov=a.provider||'doubao';
+    q[prov+'|'+a.name]=a;
+  });
   setQuotaCells(q);
 }
+// setQuotaCells 用 /quota 真值回填积分列（四家 provider 统一），口径按 provider 区分：
+// 豆包=额度(total/used/remaining)，Loomy=永久/每日，CodeArts=积分(+临期)，WorkBuddy=积分。
+// 查不到/报错如实显示，绝不伪造 0。空 q（端点失败）统一显「—」。
 function setQuotaCells(q){
-  document.querySelectorAll('[data-qprov="doubao"]').forEach(td=>{
-    const acc=td.dataset.qacc||'';
+  document.querySelectorAll('[data-qprov]').forEach(td=>{
+    const prov=td.dataset.qprov||'', acc=td.dataset.qacc||'';
     if(!q){ td.innerHTML='<span class="small muted">—</span>'; return; }
-    const it=q[acc];
+    const it=q[prov+'|'+acc];
     if(!it){ td.innerHTML='<span class="small muted">—</span>'; return; }
     if(it.error){
-      // 上游取不到时如实显示原因，不伪造数字；给个一眼可见的短标签，
-      // 完整错误保留在 title（悬停可看）。登录过期是最常见的情形。
       const short=/710012001|登录已过期|expired/i.test(it.error)?'登录过期':'查询失败';
       td.innerHTML='<span class="small" style="color:var(--bad);font-weight:600" title="'+esc(it.error)+'">'+esc(short)+'</span>';
       return;
     }
-    const rem=Number(it.remaining||0),tot=Number(it.total||0),used=Number(it.used||0);
-    // 不在数字后加星号：口径差异放 title 与表头提示，数字本身要能直接读。
+    const rem=Number(it.remaining||0);
+    if(!Number.isFinite(rem)||it.remaining==null){ td.innerHTML='<span class="small muted">—</span>'; return; }
     const txt=String(Math.round(rem*10)/10);
-    const tip='豆包额度：剩余 '+rem+' / 总量 '+tot+'（已用 '+used+'）\n与 WorkBuddy 积分口径不同，不可直接相加';
-    td.innerHTML='<span title="'+esc(tip)+'">'+esc(txt)+'</span>';
+    let tip='';
+    if(prov==='doubao'){
+      const tot=Number(it.total||0),used=Number(it.used||0);
+      tip='豆包额度：剩余 '+rem+' / 总量 '+tot+'（已用 '+used+'）\n与 WorkBuddy 积分口径不同，不可直接相加';
+    }else if(prov==='loomy'){
+      tip='Loomy：永久额度 '+rem+(it.total!=null?'\n每日额度 '+it.total:'');
+    }else if(prov==='codearts'){
+      tip='CodeArts 积分余额 '+rem+(it.credits_expiring>0?'\n其中 '+it.credits_expiring+' 分即将到期':'');
+    }else{ tip='WorkBuddy 积分余额 '+rem; }
+    let html='<span title="'+esc(tip)+'">'+esc(txt)+'</span>';
+    if(prov==='codearts'&&Number(it.credits_expiring)>0){
+      html+='<span class="small muted" style="margin-left:6px" title="总额中的 '+esc(it.credits_expiring)+' 分即将到期">临期 '+esc(Number(it.credits_expiring).toLocaleString())+'</span>';
+    }
+    td.innerHTML=html;
+  });
+  // 状态列同步点亮（豆包/Loomy 有 data-sprov）：额度查得到=凭证有效；查询失败=失效。
+  document.querySelectorAll('[data-sprov]').forEach(td=>{
+    if(!q)return;
+    const prov=td.dataset.sprov||'', acc=td.dataset.sacc||'';
+    const it=q[prov+'|'+acc];
+    if(!it)return;
+    if(it.error){
+      const expired=/710012001|登录已过期|expired|401|cookie/i.test(it.error);
+      td.innerHTML='<span title="'+esc(it.error)+'">'+badge(expired?'凭证失效':'查询失败','bad')+'</span>';
+    }else if(it.remaining!=null){
+      td.innerHTML='<span title="额度查询成功，凭证有效">'+badge('健康','ok')+'</span>';
+    }
+  });
+}
+
+// refreshOverviewQuota 用真实额度回填概览 Provider 表：每个 provider 查得到的账号数=健康数，
+// 有 error 的不计入健康（登录过期=失效）。仅在拿到该 provider 的额度项时覆盖，否则保留原真值。
+async function refreshOverviewQuota(){
+  let d;
+  try{ d=await api('/quota'); }catch(_){ return; }
+  const list=((d&&d.accounts)||[]);
+  if(!list.length)return;
+  ['doubao','loomy','codearts','workbuddy'].forEach(prov=>{
+    const mine=list.filter(a=>(a.provider||'doubao')===prov);
+    if(!mine.length)return;
+    const healthy=mine.filter(a=>!a.error&&a.remaining!=null&&Number.isFinite(Number(a.remaining))).length;
+    const hEl=document.querySelector('[data-pq="'+prov+'"]');
+    const sEl=document.querySelector('[data-pqstatus="'+prov+'"]');
+    if(hEl)hEl.innerHTML=badge(String(healthy),'ok')+' <span class="small muted">/ '+esc(mine.length)+'</span>';
+    if(sEl)sEl.innerHTML=badge(healthy>0?'在线':(mine.length>0?'异常':'未启用'),healthy>0?'ok':'bad');
   });
 }
 
@@ -1703,10 +1793,18 @@ function loadAccess(){loadKeys();loadModels();}
 async function loadKeys(){
   try{
     const d=await api('/keys');
-    let html=keyRow('API 地址',d.api_url||'—','填到客户端的 Base URL')+
-      keyRow('统一 Key',d.api_key||'—','所有请求共用这一把');
-    if((d.models||[]).length){
-      html+='<div class="hint" style="margin:0">可用模型别名：'+d.models.map(m=>'<span class="tag" style="margin-right:5px">'+esc(m)+'</span>').join('')+'</div>';
+    // API 地址＝当前访问 origin + /v1（拓扑无关，局域网访问也对）；后端返回时以其为准。
+    const baseUrl=d.api_url||(location.origin.replace(/\/$/,'')+'/v1');
+    // 统一 Key：凭据不回显铁律（DECISIONS:34）——后端只回指纹，不回明文。
+    // 显示指纹供核对，明文从 config.json 的 api_key 字段读取（面板不落明文、不回显）。
+    const fp=d.api_key_fp||'';
+    let html=keyRow('API 地址',baseUrl,'填到客户端的 Base URL')+
+      keyRow('统一 Key',fp?('指纹 '+fp):'—','所有请求共用这一把；明文不回显，从 config.json 的 api_key 读取')+
+      (fp?'<div class="hint" style="margin:0">出于安全，面板只显示 Key 指纹（sha256 前 12 位）。'
+        +'完整 Key 请从服务端 <code>config.json</code> 的 <code>api_key</code> 字段读取并填入客户端。</div>':'');
+    const models=d.models||d.aliases||[];
+    if(models.length){
+      html+='<div class="hint" style="margin:0">可用模型别名：'+models.map(m=>'<span class="tag" style="margin-right:5px">'+esc(m)+'</span>').join('')+'</div>';
     }
     document.getElementById('key-box').innerHTML=html;
   }catch(e){toast(e.message,true);}
@@ -1819,11 +1917,14 @@ function checkinHasWorkBuddy(results){
 // 原「豆包专属任务」整块只有签到一个动作，与签到块重复，已合并为同一组按钮。
 async function loadTasks(){
   try{
-    const [c,p,tr]=await Promise.all([
-      api('/checkin'),api('/pool'),
+    const [c,tr]=await Promise.all([
+      api('/checkin'),
       // Trae 只提供当前签到状态（上游不落历史），取不到不影响另两家展示。
       api('/trae/accounts').catch(()=>({})),
     ]);
+    // 签到流水真源＝GET /checkin 的 c.workbuddy.checkins（checkin_api 从 data/checkin.json 读 records）。
+    // 原代码误用 /pool 的 p.workbuddy.checkins（pool.counts() 无此字段）→ 流水恒空；
+    // 2026-12-03 回放改回真源，/pool 调用去除（少一个无用请求）。
     // 状态行：三家各报各的时点。
     const wbNext=(c.workbuddy||{}).next, dbS=c.doubao||{};
     const parts=[
@@ -1841,7 +1942,7 @@ async function loadTasks(){
     // 语义差异必须保留：WorkBuddy 是「每次批量执行一条」，豆包与 Trae 是「每账号每次一条」，
     // 所以 WB 行的「账号/批次」写「全部账号」，结果列给四个计数。
     const rows=[];
-    (((p.workbuddy||{}).checkins)||[]).forEach(r=>{
+    (((c.workbuddy||{}).checkins)||[]).forEach(r=>{
       const st=r.started_at?new Date(r.started_at):null,en=r.finished_at?new Date(r.finished_at):null;
       const okAt=st&&!isNaN(st);
       const dur=(st&&en&&!isNaN(st)&&!isNaN(en))?fmtDur(en-st):'—';

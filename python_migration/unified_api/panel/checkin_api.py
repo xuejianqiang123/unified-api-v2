@@ -2,6 +2,10 @@
 
 C5 GET /api/panel/checkin（只读）→ 真做：从 data/checkin.json + usage_stats 现有派生，
   只回状态字段，不触发任何写。
+L3 GET /v1/checkin/history（对外只读）→ 真做：Go checkin_history.go:233 的同形移植，
+  回放 data/checkin.json 的 records + 服务端时区/今日元数据；withAuth+withOps 鉴权在
+  prod_gateway 装配层挂；调度器未装配生产 → enabled=false/hours=[]/无 next_fire_at。
+  纯只读，绝不触发签到写或消耗签到资格（710010702 红线）。
 A9 POST /api/panel/trae/checkin/{id} → trae 侧有 POST /api/checkin/account/{id}
   （main.py:15428）→ 照批3 转发壳（status/body 保真、trae 单写者、面板不直签）。
 B12 POST /api/panel/codearts/checkin → 诚实 503 checkin_unavailable（写签到+当天资格，
@@ -17,6 +21,8 @@ C6 POST /api/panel/checkin → 诚实 503 checkin_unavailable（710010702 未根
 from __future__ import annotations
 
 import json
+import time
+from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
 
@@ -25,11 +31,65 @@ from fastapi.responses import JSONResponse
 
 from python_migration.unified_api.panel.envelope import err, ok
 
-__all__ = ["build_checkin_router"]
+__all__ = ["build_checkin_router", "checkin_history_payload"]
 
 TraeAdmin = Callable[[str, str, bytes], tuple[int, bytes]]
 _NO_WRITE = "签到请走真实客户端/IDE（网关不盲写消耗签到资格）"
 _NO_GATEWAY = "网关签到未启用（710010702 未根治），请使用真实客户端签到"
+
+
+def checkin_history_payload(*, base: Path,
+                            schedule: Any | None = None,
+                            now_fn: Callable[[], float] | None = None) -> dict[str, Any]:
+    """Go checkinHistory (checkin_history.go:233-258) 的纯只读回放，逐字段对齐
+    CheckinHistoryResponse (checkin_history.go:220-230)。
+
+    数据源 = data/checkin.json（Go CheckinHistoryStore 的同构落盘），records 原样回放，
+    **不触发任何签到写、不消耗资格**（710010702 红线）。records 内每条 result 的
+    uid/nickname/realm/status/credits/detail/provider 照 Go CheckinResult 透传，不改形态。
+
+    enabled/hours/jitter_minutes/next_fire_at 来自调度器 CheckinSchedule：
+    Python 调度器未装配进生产（L1 P6 裁定）→ schedule=None → 诚实空态
+    （enabled=false、hours=[]、jitter=0、无 next_fire_at），不伪造时点。注入 schedule
+    时按 Go CheckinSchedule() 契约读 enabled/hours/jitter + NextCheckinAt(now) 派生。
+    """
+    now = datetime.fromtimestamp((now_fn or time.time)())
+    off = now.astimezone().utcoffset()
+    offset_seconds = int(off.total_seconds()) if off is not None else 0
+    tz_name = now.astimezone().tzname() or ""
+    payload: dict[str, Any] = {
+        "server_now": now.astimezone().isoformat(),  # RFC3339
+        "tz": tz_name,
+        "tz_offset_seconds": offset_seconds,
+        "today": now.astimezone().strftime("%Y-%m-%d"),
+        "enabled": False,
+        "hours": [],
+        "jitter_minutes": 0,
+        "records": [],
+    }
+
+    # records：纯只读回放，复用 C5 同一路径口径（data/checkin.json）。
+    checkin_path = Path(base) / "data" / "checkin.json"
+    try:
+        doc = json.loads(checkin_path.read_bytes())
+        raw = doc.get("records") if isinstance(doc, dict) else None
+        payload["records"] = [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
+    except Exception:
+        payload["records"] = []
+
+    # 调度器元数据：未注入 → 保持诚实空态（上方初值）。注入 → 按 Go 契约读。
+    if schedule is not None:
+        try:
+            enabled, hours, jitter = schedule.checkin_schedule()
+            payload["enabled"] = bool(enabled)
+            payload["hours"] = list(hours) if hours else []
+            payload["jitter_minutes"] = int(jitter)
+            nxt = schedule.next_checkin_at(now)
+            if nxt is not None and not getattr(nxt, "is_zero", lambda: False)():
+                payload["next_fire_at"] = nxt.isoformat()
+        except Exception:
+            pass  # schedule 契约异常 → 保留空态，不炸端点（Go 亦 nil 保护）
+    return payload
 
 
 def build_checkin_router(*, base: Path,

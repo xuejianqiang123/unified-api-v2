@@ -17,7 +17,7 @@ from datetime import datetime
 from typing import Any
 
 from fastapi import FastAPI, Request, Response
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import ValidationError
 
 from python_migration.oracle.clock import SystemClock
@@ -37,14 +37,16 @@ from python_migration.unified_api.panel import (import_api, relay_api, relay_ctx
                                                 wb_remove, account_admin_api, pool_obs_api,
                                                 trae_proxy_api, batch4_api,
                                                 doubao_admin_ext, loomy_api, checkin_api)
-from python_migration.unified_api import codearts_ide_import
+from python_migration.unified_api import (codearts_ide_import, codearts_refresh,
+                                          codearts_oauth, doubao_ide_import, doubao_quota)
 from python_migration.unified_api.panel.router import build_panel_router
 
 _TOOL_CHECK = "未检查"
 _TOOL_CHECK_REASON = "生产网关透传真实上游帧；仓库无 tool-capable 能力矩阵，未做工具能力判定"
-# 安全说明（门禁误报依据）：唯一公开路径是存活探针 /healthz；
-# 其余全部路由由本文件 withAuth 中间件统一 Bearer 鉴权（401 fail-closed）。
-_PUBLIC_PATHS = frozenset({"/healthz"})
+# 安全说明（门禁误报依据）：公开路径是存活探针 /healthz 与 CodeArts OAuth 回调 /oauth/callback
+# （浏览器跳转不带 Authorization，故必须免鉴权；该函数内部有 5 分钟 pending 时效 + 用后失效
+#  约束，非登录入口）。其余全部路由由本文件 withAuth 中间件统一 Bearer 鉴权（401 fail-closed）。
+_PUBLIC_PATHS = frozenset({"/healthz", "/oauth/callback"})
 
 
 def _make_pool(cfg: prod_config.ProdConfig, ro_fs: Any, state: dict[str, Any]) -> relay.Pool:
@@ -196,12 +198,69 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
         from python_migration.unified_api.prod_transport import RealHttpTransport
         trae_transport = RealHttpTransport()
     if dispatcher is None:
-        # 账号池接线批地基 PR1：selector 缝穿线。PR1 account_source 已装配但 workbuddy
-        # client 未注入（enabled=false），selector 不会被执行——现役两 provider 零跳变。
+        # 四家分发接线（2026-12-04）：workbuddy/codearts client 用真实 HTTPS 出口构造。
+        # workbuddy 走 selector 每次选健康账号（无号→503 failover，不会空 Auth 出站）；
+        # codearts 走 codearts_loader 每次读最新 STS 凭据（STS 会续期，静态注入必失效）。
+        # 两家未注入/无凭据时 _call_provider 仍返回 None=未接线，现役 trae/relay 零跳变。
         _source = app.state.account_source
+        from python_migration.unified_api import (workbuddy_client, codearts_client,
+                                                  loomy_client, doubao_client)
+        _wb_client = workbuddy_client.WorkBuddyClient(trae_transport) if (_source is not None) else None
+        # loomy：进程内 client（真实 HTTPS 出口）+ 账号 loader（只读 loomy/accounts.json local）
+        # + 会话 id 存储（loomy/conversations.json）。无账号 → 分发层返回 None 未接线。
+        _loomy_client_obj = loomy_client.LoomyClient(trae_transport)
+        _loomy_loader = None
+        _loomy_acc_path = Path(panel.base) / "loomy" / "accounts.json"
+        if _loomy_acc_path.is_file():
+            import json as _json
+            def _loomy_latest_acc():
+                obj = _json.loads(_loomy_acc_path.read_bytes())
+                accs = obj.get("accounts") if isinstance(obj, dict) else None
+                return next((a for a in accs if isinstance(a, dict) and str(a.get("name")) == "local"), None) \
+                    if isinstance(accs, list) else None
+            _loomy_loader = _loomy_latest_acc
+        _loomy_store = loomy_client.ConversationStore(Path(panel.base) / "loomy" / "conversations.json")
+        # doubao：进程内 client（POST 8909 browser sidecar，页面 JS 注入 a_bogus/msToken，
+        # 不逆向签名）+ 账号 loader（只读 doubao2api/accounts.json，不重导 Cookie）
+        # + 会话 id 存储（doubao/conversations.json）。无账号 → 分发层 None 未接线。
+        _doubao_cfg_path = Path(panel.base) / "doubao2api" / "config.json"
+        _doubao_client_obj = doubao_client.DoubaoClient(
+            trae_transport, config=doubao_client.DoubaoClient.load_config(_doubao_cfg_path))
+        _doubao_loader = None
+        _doubao_acc_path = Path(panel.base) / "doubao2api" / "accounts.json"
+        if _doubao_acc_path.is_file():
+            import json as _json
+            def _doubao_latest_acc():
+                obj = _json.loads(_doubao_acc_path.read_bytes())
+                accs = obj.get("accounts") if isinstance(obj, dict) else None
+                return next((a for a in accs if isinstance(a, dict)
+                             and str(a.get("cookie") or "").strip()), None) if isinstance(accs, list) else None
+            _doubao_loader = _doubao_latest_acc
+        _doubao_store = doubao_client.ConversationStore(Path(panel.base) / "doubao" / "conversations.json")
+        _providers = cfg.providers if isinstance(cfg.providers, dict) else {}
+        _ca_dispatch_on = bool((_providers.get("codearts") or {}).get("enabled")) if isinstance(
+            _providers.get("codearts"), dict) else False
+        _ca_client = codearts_client.CodeArtsClient(trae_transport) if _ca_dispatch_on else None
+        _ca_loader = None
+        if _ca_dispatch_on:
+            from python_migration.unified_api import vault
+            _ca_cred_path = Path(panel.base) / "codearts" / "accounts.json"
+            _ca_key_path = str(Path(panel.base) / "data" / ".vaultkey")
+
+            def _ca_latest_cred():
+                raw = vault.read_file(str(_ca_cred_path), key_path=_ca_key_path)
+                return codearts_client.parse_credential_file(raw)
+
+            _ca_loader = _ca_latest_cred
         dispatcher = prod_dispatch.ProviderDispatcher(
             cfg, trae_transport, client, in_flight=counter,
-            pref_fn=order_view.get, selector=(_source.select if _source is not None else None))
+            pref_fn=order_view.get, selector=(_source.select if _source is not None else None),
+            workbuddy_client=_wb_client, codearts_client=_ca_client,
+            codearts_loader=_ca_loader,
+            loomy_client=_loomy_client_obj, loomy_loader=_loomy_loader,
+            loomy_store=_loomy_store,
+            doubao_client=_doubao_client_obj, doubao_loader=_doubao_loader,
+            doubao_store=_doubao_store)
 
     # 安全说明（门禁误报依据）：/healthz 契约 §1 明确为公开探活端点，无鉴权属设计而非缺失；
     # /v1/* 鉴权 authenticate 由 withAuth 中间件（Bearer 轨）统一覆盖，路由层不重复校验。
@@ -411,6 +470,18 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
         metrics_reg.reset()
         return Response(gojson.dumps({"ok": True}), media_type="application/json")
 
+    # L3 回归修复：GET /v1/checkin/history（Go checkin_history.go:233，withAuth+withOps，
+    # 只读回放，不触发签到写 / 不消耗资格）。全局 withAuth 已覆盖 Bearer；此处补 withOps
+    # 保证分组密钥 403（Go：签到历史含全部账号昵称/UID，属运维信息，不开给分组密钥）。
+    # 注解：/v1/checkin（写）维持红线 503，本端点只回放既有落盘，两者分工见 Go 文件头。
+    @app.get("/v1/checkin/history")
+    def v1_checkin_history(req: Request) -> Response:
+        ops = shadow_auth.ops_gate_response(getattr(req.state, "auth_key", None))
+        if ops is not None:
+            return ops
+        return Response(gojson.dumps(checkin_api.checkin_history_payload(
+            base=Path(panel.base))), media_type="application/json")
+
     # GET /metrics（Go metrics_prom.go:365+）：Prometheus 文本 exposition，
     # 字符串拼接零依赖。条件注册（Go handler.go:88-90）：metrics.enabled 缺省
     # false → **不注册**（404，不向未鉴权探测暴露指标面）；开启后 withAuth 同轨。
@@ -465,32 +536,141 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
     # 旧面板批3 A1-A8：trae provider 转发壳（复用同一转发器；A6-A8 trae 侧缺端点→503）。
     app.include_router(trae_proxy_api.build_trae_proxy_router(
         trae_admin=_trae_forwarder, trae_enabled=_trae_on))
-    # 旧面板 P0-3：豆包本地导入照 Go panel_accounts.go:415 转发壳。Python 侧 doubao2api/
-    # 无 provider 实现 → 生产未注入 doubao_admin → 恒 503 provider_unavailable（不造假成功）。
-    app.include_router(doubao_admin.build_doubao_admin_router(doubao_admin=None))
+    # 豆包本机导入（2026-12-04 接入层）：照 Go panel_doubao_import.go 只读本机 profile 的
+    # doubao.com cookie → 按 uid_tt upsert 到 doubao2api/accounts.json。不重导 Cookie、
+    # 不逆向签名、不碰签到写（710010702）；只在用户点「导入本机」时触发。
+    _doubao_accounts = str(Path(panel.base) / "doubao2api" / "accounts.json")
+    app.include_router(doubao_admin.build_doubao_admin_router(
+        doubao_admin=doubao_ide_import.make_doubao_admin(accounts_path=_doubao_accounts)))
     # 旧面板 P0-4：codearts 导入照 Go panel_codearts.go IDE 读取语义（非粘贴 JSON）。
     _ca_cfg = cfg.providers.get("codearts") if isinstance(cfg.providers, dict) else None
     _ca_on = bool(isinstance(_ca_cfg, dict) and _ca_cfg.get("enabled"))
+    # 凭据健康修复（用户拍板方案）：注入 RefreshManager，面板导入优先走 STS 接管续期
+    # （refresh_token + DPoP 换发新 STS），续期失败保旧凭据则回落 IDE 只读导入。
+    # 生产 transport 复用真实 HTTPS 出口；cred_path/key_path 与同根 panel.base 对齐，
+    # 与 batch4/loomy/checkin 等只读面同根。IDE loader 只作 refresh_from_ide 兜底能力。
+    _ca_mgr: Any = None
+    if _ca_on:
+        from python_migration.unified_api.prod_transport import RealHttpTransport
+        _ca_mgr = codearts_refresh.RefreshManager(
+            cred_path=Path(panel.base) / "codearts" / "accounts.json",
+            transport=RealHttpTransport(timeout_seconds=15.0),
+            ide_loader=codearts_ide_import.read_ide_credential,
+            key_path=str(Path(panel.base) / "data" / ".vaultkey"),
+        )
+
+        def _ca_import() -> tuple[str, str]:
+            # takeover=True：refresh_own 走华为 STS 换发新 token；失败时 ensure_fresh
+            # 内部退避并保旧凭据，此处按旧凭据返回（不伪造过期为健康，由读面如实呈现）。
+            cred = _ca_mgr.ensure_fresh(takeover=True)  # type: ignore[union-attr]
+            name = str(cred.get("name") or cred.get("access_key_id") or "codearts")
+            return name, str(cred.get("expires_at") or "")
+
+        _ca_import_fn = _ca_import
+    else:
+        _ca_import_fn = None
     app.include_router(codearts_import_api.build_codearts_import_router(
-        import_fn=(lambda: codearts_ide_import.import_from_ide()) if _ca_on else None))
+        import_fn=_ca_import_fn))
     # 旧面板批1 B1：workbuddy OAuth（Python 侧无 login.exe → 未注入 runner 恒 503 不造假）。
     app.include_router(wb_oauth.build_wb_oauth_router(oauth_runner=None))
     # 旧面板批1 B2：workbuddy 删除（复用 app.state.account_source 的三步删除，不自建写路径）。
     app.include_router(wb_remove.build_wb_remove_router(
         account_source=getattr(app.state, "account_source", None)))
     # 旧面板批2 B3/B4/B5：账号排序/启停/额度读面（既有写者 pool，不碰 relay.json）。
+    # 豆包额度接 8909 browser sidecar 真值（Go quota.go 同形解析）：用独立 RealHttpTransport
+    # 查询，不碰 chat 分发链路；sidecar 不在/登录过期 → error 如实透传，不伪造 0。
+    from python_migration.unified_api.prod_transport import RealHttpTransport as _QuotaTransport
+    from python_migration.unified_api import panel_credits
+    _quota_transport = _QuotaTransport(timeout_seconds=25.0)
+    _doubao_quota_client = doubao_quota.DoubaoQuotaClient(_quota_transport)
+    # Loomy(3s)/CodeArts(4s) 现查上游：与 Go panel_loomy.go:92 / panel_codearts.go:48 同口径，
+    # 独立短超时 transport，慢/失败带 error 不拖整页。WorkBuddy 读 pool.list_status() 的
+    # credits（Go panel.go:164-167 的 Pool.List()），无需网络。
+    _loomy_credit_transport = _QuotaTransport(timeout_seconds=3.0)
+    _codearts_credit_transport = _QuotaTransport(timeout_seconds=4.0)
+
+    def _extra_quota() -> dict[str, list[dict[str, Any]]]:
+        import json as _json
+        from python_migration.unified_api import vault
+        out: dict[str, list[dict[str, Any]]] = {}
+        # ---- Loomy：loomy/accounts.json → points-summary ----
+        try:
+            _lm = _json.loads((Path(panel.base) / "loomy" / "accounts.json").read_bytes())
+            _lm_accs = _lm.get("accounts") if isinstance(_lm, dict) else None
+        except Exception:
+            _lm_accs = None
+        _lm_rows: list[dict[str, Any]] = []
+        for a in (_lm_accs or []):
+            if not isinstance(a, dict):
+                continue
+            name = str(a.get("name") or "")
+            pts = panel_credits.fetch_loomy_points(_loomy_credit_transport, str(a.get("cookie") or ""))
+            row: dict[str, Any] = {"name": name, "remaining": pts.get("permanent"),
+                                   "total": pts.get("daily")}
+            if pts.get("err"):
+                row["error"] = pts["err"]
+            _lm_rows.append(row)
+        out["loomy"] = _lm_rows
+        # ---- CodeArts：vault 凭据 → statistics/plugin → Summarize ----
+        try:
+            _raw = vault.read_file(str(Path(panel.base) / "codearts" / "accounts.json"),
+                                   key_path=str(Path(panel.base) / "data" / ".vaultkey"))
+            _cred = codearts_client.parse_credential_file(_raw)
+        except Exception:
+            _cred = None
+        _ca_rows: list[dict[str, Any]] = []
+        if _cred is not None:
+            _sum = panel_credits.fetch_codearts_quota(_codearts_credit_transport, _cred)
+            row = {"name": str(_cred.get("name") or "codearts"), "remaining": _sum.get("credits")}
+            if _sum.get("credits_expiring") is not None or _sum.get("expiring_known"):
+                row["credits_expiring"] = _sum.get("expiring")
+            if _sum.get("err"):
+                row["error"] = _sum["err"]
+            _ca_rows.append(row)
+        out["codearts"] = _ca_rows
+        # ---- WorkBuddy：pool.list_status() 的 credits（本地，无网络）----
+        _src = getattr(app.state, "account_source", None)
+        _wb_pool = _src._pool if _src is not None else None
+        out["workbuddy"] = [
+            {"name": str(s.get("uid") or ""), "remaining": s.get("credits"),
+             "credits_expiring": s.get("credits_expiring")}
+            for s in (_wb_pool.list_status() if _wb_pool is not None else [])
+        ]
+        return out
+
     app.include_router(account_admin_api.build_account_admin_router(
-        account_source=getattr(app.state, "account_source", None), base=Path(panel.base)))
+        account_source=getattr(app.state, "account_source", None), base=Path(panel.base),
+        quota_client=_doubao_quota_client, extra_quota_fn=_extra_quota))
     # 旧面板批2 B6-B9：号池/模式/活动/用量读面（复用现有 pool/activity/usage 源）。
     app.include_router(pool_obs_api.build_pool_obs_router(
         account_source=getattr(app.state, "account_source", None),
         base=Path(panel.base), usage=usage_book))
+    # CodeArts Web 登录（2026-12-04 接入层）：网关自己走授权码 + PKCE + DPoP，账号不依赖 IDE。
+    # 回调端口必须=监听端口（华为把 code 回调到 127.0.0.1:<port>/oauth/callback）；回调免鉴权，
+    # 靠 5 分钟 pending + 用后失效约束，不碰签到写、不重导 Cookie。
+    try:
+        _oauth_port = int(str(cfg.listen).rsplit(":", 1)[-1])
+    except (ValueError, AttributeError):
+        _oauth_port = 8900
+    from python_migration.unified_api.prod_transport import RealHttpTransport
+    _ca_oauth_start, _ca_oauth_callback = codearts_oauth.build_oauth_handlers(
+        port=_oauth_port, transport=RealHttpTransport(timeout_seconds=15.0),
+        cred_path=Path(panel.base) / "codearts" / "accounts.json",
+        key_path=str(Path(panel.base) / "data" / ".vaultkey"))
+
     # 旧面板批4 B10/B11 + C1-C4：codearts 脱敏读面 + 基础别名端点（复用现有源）。
     app.include_router(batch4_api.build_batch4_router(
         base=Path(panel.base), cfg=cfg, counter=counter, aliases=cfg.aliases,
-        pool_cfg=cfg.pool, usage=usage_book))
-    # 旧面板批5 A10-A12：doubao 管理转发壳（doubao2api 无 provider → 恒 503 不造假）。
-    app.include_router(doubao_admin_ext.build_doubao_ext_router(doubao_admin=None))
+        pool_cfg=cfg.pool, usage=usage_book, oauth_start=_ca_oauth_start))
+
+    @app.get("/oauth/callback", include_in_schema=False)
+    async def codearts_oauth_callback(req: Request) -> HTMLResponse:
+        status, html = _ca_oauth_callback(dict(req.query_params).get("code", ""))
+        return HTMLResponse(content=html, status_code=status)
+    # 豆包管理转发壳：import-profile 接本机只读 profile 导入；其余（import-client/login/
+    # cookie/remove）无 provider → 恒 503 诚实不造假（不重导 Cookie、不逆向签名）。
+    app.include_router(doubao_admin_ext.build_doubao_ext_router(
+        doubao_admin=doubao_ide_import.make_doubao_profile_admin(accounts_path=_doubao_accounts)))
     # 旧面板批5 A13：loomy 网关自管（list/remove 真做，本机客户端/Edge 登录诚实 503）。
     app.include_router(loomy_api.build_loomy_router(base=Path(panel.base)))
     # 旧面板批6 签到类（红线裁定）：C5 只读真做 / A9 trae 转发 / B12+C6 诚实 503 不盲写。
@@ -552,5 +732,17 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
     # 不静默 404——admin_tasks.go「503 而不是静默 404」同旨）。
     app.include_router(admin_api.build_admin_router(
         admin_service, enabled=bool(cfg.admin.get("enabled"))))
+
+    # codearts 后台续期兜底（5m 周期，随 app shutdown 停止）：takeover=True 必须显式传——
+    # 默认 False 走 refresh_from_ide() 无条件抄回 IDE 凭据，IDE 那份比 STS 换发的新 token
+    # 旧时会反向覆盖，把刚续好的凭据打回过期（本地 IDE 与 vault 不同步，已踩过）。
+    # 只在 codearts enabled 且注入成功时启动；daemon 线程 + 内部退避保旧凭据不致命。
+    if _ca_mgr is not None:
+        _stop_ca_refresh = codearts_refresh.start_background_refresh(
+            _ca_mgr, interval_seconds=300, takeover=True)
+
+        @app.on_event("shutdown")
+        def _stop_codearts_refresh() -> None:
+            _stop_ca_refresh()
 
     return app

@@ -238,9 +238,18 @@ def test_g19_loomy_branch_receives_raw_inbound(monkeypatch):
     monkeypatch.setattr(session_ids, "loomy_session_key",
                         lambda b, s="": seen.append((b, s)) or "X")
     body = _msgs()
+
+    class _Client:
+        api_url = "http://loomy.test/api"
+
+        def __init__(self):
+            self.transport = relay.FakeTransport([relay.Response(200, b"data: {}\n\n")])
+
+    # 2026-12-04 loomy 真接线：注入 client + 账号让分支真消费（无注入仍 None 未接线）。
     out = prod_dispatch._call_provider(
         "loomy", body, "", "", "", cfg=_cfg(), trae_transport=None,
-        relay_client=None, session_id="  panel-test  ")
-    assert out is None  # 未接线守卫保持（DISPATCH_WIRED.loomy=False）
+        relay_client=None, session_id="  panel-test  ",
+        loomy_client=_Client(), loomy_account={"cookie": "loomy_web_session=x", "name": "local"})
+    assert out is not None and out.status == 200
     # loomy 收原始入站头（自家 TrimSpace），不经三档——与豆包取值面刻意不同
     assert seen[-1] == (body, "  panel-test  ")
