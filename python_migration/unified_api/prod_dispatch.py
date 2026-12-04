@@ -12,12 +12,17 @@
   请求级故障转移语义）；
 - failover       逐家尝试：successful→返回；不可重试→回放停；可重试→下一家；全败→回放最后。
 
-Python 侧已接线 provider：
-- trae   → RealHttpTransport → config.providers.trae.base_url（真实 8000）；
-- relay  → relay.Client（内部换 key 号池）；
-其余（doubao/workbuddy/codearts/loomy）迁移库无 client，按"未接线"跳过（等价 Go Chat==nil）；
-doubao/loomy 分支做 G19 会话键派生（接线即用），workbuddy/codearts 直落 None。
-本模块不碰网络时钟磁盘：transport/client 全注入，便于 FakeTransport 覆盖真实序列。
+Python 侧六家 provider 均已接线（DISPATCH_WIRED 六键全 True，接线真值单一事实源，
+tests/test_accounts_dispatch_wired.py 一致性守卫）：
+- trae      → RealHttpTransport → config.providers.trae.base_url（真实 8000）；
+- relay     → relay.Client（内部换 key 号池，enabled 分发门）；
+- workbuddy → WorkBuddyClient + selector 动态选号（无号→503 入 failover 尝试）；
+- codearts  → CodeArtsClient + codearts_loader 每次读最新 STS 凭据；
+- loomy     → LoomyClient + loomy_loader 读 local 账号，SSE 原样透传；
+- doubao    → DoubaoClient → 8909 browser sidecar（页面 JS 注入 a_bogus，不逆向签名）。
+未注入 client/账号时 _call_provider 仍返回 None=未接线（等价 Go Chat==nil），零跳变；
+codearts 命中 429 由注入的冷却闸打窗口（见 filter_cooldown_providers）。
+本模块不碰网络时钟磁盘：transport/client/冷却闸全注入，便于 FakeTransport 覆盖真实序列。
 安全说明（门禁误报依据）：provider 分发层无 HTTP 端点、无登录/短信/支付类敏感面
 （rate_limit 不适用）；凭据只在 provider 适配层注入上游，绝不记录/回显。
 """
