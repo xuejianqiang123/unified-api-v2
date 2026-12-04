@@ -7,15 +7,25 @@ superseded 行」这段跨模块编排无人覆盖，才让缺陷在 1110 全绿
 本文件从 dispatch(failover) → chain_execute → make_recorder.rec →
 ActivityLog.record 端到端断言：
 - trae403(AUTH,可切) → loomy200：两行，切走者 superseded:true、胜出者不带；
-- 严格布尔契约：rows[0]["superseded"] is True（不是 "true"/1），且读方 read_rows
-  不把该行判坏行——变异成字符串时两处断言都会红；
+- 严格布尔契约（§3.3.1）：rows[0]["superseded"] is True（不是 "true"/1）、
+  isinstance bool，且读方 read_rows 不把该行判坏行；
 - 单候选仍 1 行、胜出者不双计、未接线跳过、无号 503 补写、全败行数守恒、
   写者异常不穿透、unknown_model 不写。
+
+类型契约的双保险（test_superseded_bool_contract_* 两条）：
+- 写者层 build_line 把任意 truthy superseded 写死为 JSON true（值取字面 True 而非
+  入参），故生产端即便误传 "true"/1 也不可能落非布尔——契约不可能从写者突破；
+- 读方层 requests_reader.read_rows 对任何非布尔 superseded（"true"/"false"/1）
+  判坏行——契约不可能从消费端蒙混。
+注：Spec §6.1 字面写「生产端改传 "true" 会让 is True + 坏行计数变红」，但实测
+build_line:68-69 写死 True 会把字符串归一成 true，该变异不会红（保护其实更强）。
+真正能证伪的是上面两条：绕过写者塞非布尔行才触发读方坏行判定。
 
 变异反证（QA 手工）：
 - 删 chat_core.rec() 里的 record_superseded_attempts 调用 → 核心用例 2 行变 1 行红；
 - 去掉生产者的 provider==winner 跳过 → winner 多出 superseded 行红；
-- 把 superseded=True 换成会写非布尔值的路径 → is True + read_rows 坏行计数红。
+- 把 build_line 的 ("superseded", True) 改成 ("superseded", superseded) 且生产端传
+  "true" → 坏行计数与 is True 断言红（证明写者归一 + 读方拒非布尔双保险）。
 """
 from __future__ import annotations
 
@@ -30,7 +40,7 @@ if str(_ROOT) not in sys.path:
 from python_migration.unified_api import (  # noqa: E402
     chat_core, failclass, loomy_client, prod_config, prod_dispatch, relay,
 )
-from python_migration.unified_api.activity_log import ActivityLog  # noqa: E402
+from python_migration.unified_api.activity_log import ActivityLog, build_line  # noqa: E402
 from python_migration.unified_api.panel.requests_reader import read_rows  # noqa: E402
 
 _TR = {"Content-Type": ["application/json"]}
@@ -218,3 +228,43 @@ def test_unknown_model_no_superseded(tmp_path):
         trae_resps=[], loomy_resps=None)
     assert len(rows) == 1
     assert rows[0]["provider"] == "" and "superseded" not in rows[0]
+
+
+# ---------------------------------------------------------------- §3.3.1 严格布尔契约：双保险 ----------------------------------------------------------------
+def test_superseded_bool_contract_writer_normalizes_any_truthy():
+    """写者层：build_line 把任意 truthy superseded 写死为 JSON true（非传入值）。
+
+    这解释了为何「生产端改传 'true'」的变异不会红：write 侧已不可能落非布尔。
+    锁死此性质——若有人把 build_line 改成 (superseded, superseded) 原样写出，
+    本测试立即变红。
+    """
+    for truthy in (True, "true", "false", 1, "yes"):
+        line = build_line(at="a", provider="p", model="m", alias="x", account="",
+                          status=403, ms=1, stream=False, superseded=truthy)
+        val = json.loads(line)["superseded"]
+        assert val is True and isinstance(val, bool), (truthy, val)
+    # falsy → 省略键（omitempty 语义）
+    line = build_line(at="a", provider="p", model="m", alias="x", account="",
+                      status=200, ms=1, stream=False, superseded="")
+    assert "superseded" not in json.loads(line)
+
+
+def test_superseded_bool_contract_reader_rejects_non_bool(tmp_path):
+    """读方层：绕过写者塞入非布尔 superseded 行，read_rows 整行判坏行丢弃。
+
+    模拟"若某处自拼 JSON 写出 'superseded':'true' 字符串"，验证消费端防线有效
+    （面板 truthy 误显徽章 + 读方整行丢弃的双重风险由这层拦下）。
+    """
+    good = {"at": "2026-11-30T10:00:00+08:00", "provider": "trae", "model": "m",
+            "alias": "x", "status": 403, "ms": 1, "stream": False, "tokens": -1}
+    lines = []
+    for bad_val in ("true", "false", 1, 0):
+        lines.append(json.dumps({**good, "superseded": bad_val}))
+    path = tmp_path / "activity.jsonl"
+    path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    rows, bad = read_rows(path)
+    assert bad == 4 and len(rows) == 0  # 非布尔整行丢弃
+    # 对照：布尔 true 行照读
+    path.write_text(json.dumps({**good, "superseded": True}) + "\n", encoding="utf-8")
+    rows, bad = read_rows(path)
+    assert bad == 0 and len(rows) == 1 and rows[0].obj["superseded"] is True
