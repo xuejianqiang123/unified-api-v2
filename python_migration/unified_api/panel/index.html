@@ -469,6 +469,9 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
 const TASKS=[['checkin','签到'],['activity','活跃地图'],['keepalive','token 保活'],
   ['travel','猫猫旅行'],['school','开学季'],['cat','夜猫子']];
 let currentView='overview';
+// 静默刷新：section 用 hidden 切换，DOM 一直在——切回已看过的页签直接显示，不重拉不闪烁。
+const _viewLoaded=new Set();          // 已经完整加载过的页签
+let _quotaAccountsCache=null;         // 最近一次 /quota 结果，供概览/账号首屏渲染兜底，避免「—/未知」闪一下
 let aliases=[];
 let chatAbort=null;
 let chatHistory=[]; // 测试台会话历史（多轮对话带入上游）
@@ -545,12 +548,26 @@ function goView(v){
   // 页签写进 hash：刷新后停在原页，链接可以直接分享到某一页（如 #guide）。
   // 用 replaceState 而不是给 hashchange 挂监听——避免「改 hash → 触发监听 → 再改 hash」的回环。
   if(location.hash!=='#'+v)history.replaceState(null,'','#'+v);
-  loadView(v);
+  // 静默刷新：section 用 hidden 切换，DOM 一直保留。首次进入才完整加载；
+  // 切回已看过的页签直接显示缓存 DOM，只在后台补一次「状态类」静默刷新，不让用户等几秒、不闪「—/未知」。
+  if(!_viewLoaded.has(v)){
+    _viewLoaded.add(v);
+    loadView(v);
+  }else{
+    silentRefresh(v);
+  }
   window.scrollTo({top:0,behavior:'smooth'});
 }
 document.querySelectorAll('#nav a').forEach(a=>a.onclick=()=>goView(a.dataset.v));
 
-// 全页唯一的刷新入口：只重载当前页签，替代此前每个面板各挂一个「刷新」。
+// 切回已加载页签的静默增量刷新：只更新慢速状态单元格，不动整表 DOM（原函数是就地 innerHTML 覆盖，天然无闪烁）。
+// 概览=Provider 健康/状态；账号=积分/状态列。其余页签无慢速状态，切回即显。
+function silentRefresh(v){
+  if(v==='overview'&&document.querySelector('[data-pq]'))refreshOverviewQuota();
+  else if(v==='accounts'&&document.querySelector('[data-qprov]'))refreshQuota();
+}
+
+// 全页唯一的刷新入口：用户显式点「刷新」时强制完整重载当前页签（静默切换不覆盖此语义）。
 function refreshView(){loadView(currentView);}
 
 function loadView(v){
@@ -565,16 +582,45 @@ function loadGuide(){
   if(el)el.textContent=location.origin+'/v1';
 }
 
-// copyText 复制按钮统一入口：优先 Clipboard API，失败回落 execCommand。
-// 面板可能以 http://<局域网IP> 访问，那种来源不是安全上下文，Clipboard 会拒绝。
+// writeClipboard 统一写入系统剪贴板：优先 Clipboard API，非安全上下文（局域网 http IP）
+// 回退隐藏 textarea + execCommand。返回是否成功，不弹提示（提示由调用方决定）。
+async function writeClipboard(t){
+  if(!t)return false;
+  try{await navigator.clipboard.writeText(t);return true;}catch(e){}
+  const ta=document.createElement('textarea');ta.value=t;
+  ta.setAttribute('readonly','');ta.style.cssText='position:fixed;top:-1000px;left:-1000px;opacity:0';
+  document.body.appendChild(ta);
+  const sel=document.getSelection();const prev=sel&&sel.rangeCount?sel.getRangeAt(0):null;
+  ta.select();ta.setSelectionRange(0,t.length);
+  let ok=false;try{ok=document.execCommand('copy');}catch(e){}
+  ta.remove();if(prev&&sel){sel.removeAllRanges();sel.addRange(prev);}
+  return ok;
+}
+// copyText 复制按钮统一入口：复制按钮自身携带的显示值（API 地址等）。
 async function copyText(btn){
   const t=btn.dataset.copy||'';
-  try{await navigator.clipboard.writeText(t);toast('已复制');}
-  catch(e){
-    const ta=document.createElement('textarea');ta.value=t;document.body.appendChild(ta);
-    ta.select();try{document.execCommand('copy');toast('已复制');}catch(e2){toast('复制失败，请手动选择',true);}
-    ta.remove();
-  }
+  if(!(await writeClipboard(t))){toast(t?'浏览器禁止自动复制，请手动选中输入框内容':'无可复制内容',true);return;}
+  _copied(btn);
+}
+// copyFullKey 复制完整 Key：明文不落页面静态源码——点复制时才经已鉴权会话按需取。
+async function copyFullKey(btn){
+  if(btn.disabled)return;
+  const old=btn.getAttribute('data-label')||btn.textContent;
+  btn.setAttribute('data-label',old);btn.disabled=true;btn.textContent='取 Key…';
+  try{
+    const d=await api('/keys/reveal');
+    const k=(d&&d.api_key)||'';
+    if(!k){toast('后端未返回 Key（请检查 config.json 的 api_key）',true);return;}
+    if(!(await writeClipboard(k))){toast('浏览器禁止自动复制，请手动复制',true);return;}
+    _copied(btn);
+  }catch(e){toast('取 Key 失败：'+(e.message||'未知错误'),true);}
+  finally{btn.disabled=false;if(btn.textContent!=='已复制')btn.textContent=old;}
+}
+function _copied(btn){
+  toast('已复制到剪贴板');
+  const old=btn.getAttribute('data-label')||btn.textContent;
+  btn.setAttribute('data-label',old);btn.textContent='已复制';
+  clearTimeout(btn._copyT);btn._copyT=setTimeout(()=>{btn.textContent=old;},1500);
 }
 
 /* ---------- 实时使用 / 请求日志：公共格式化 ---------- */
@@ -679,8 +725,19 @@ async function loadOverview(){
       const pl=pools[name];
       if(!pl||pl.exists===false)return {noSource:true}; // 数据源读不到 → 「— / —」，不印 0（不印假零）
       const s=pl.summary||{};
-      return {healthy:Number(s.healthy)||0,total:Number(s.count)||0,enabled:Number(s.enabled)||0,
-        unmeasured:pl.status==='unknown'&&Number(s.count)>0};
+      const total=Number(s.count)||0;
+      let healthy=Number(s.healthy)||0;
+      let unmeasured=pl.status==='unknown'&&total>0;
+      // 静默渲染兜底：unmeasured 的池若有 /quota 缓存，先用缓存算健康数，避免首屏/刷新闪「—/未知」。
+      // 缓存只是「上次查到的真值」的复用，不是伪造——额度查询成功=凭证有效=健康（与 refreshOverviewQuota 同口径）。
+      if(unmeasured&&_quotaAccountsCache&&_quotaAccountsCache.length){
+        const mine=_quotaAccountsCache.filter(a=>(a.provider||'doubao')===name);
+        if(mine.length){
+          healthy=mine.filter(a=>!a.error&&a.remaining!=null&&Number.isFinite(Number(a.remaining))).length;
+          unmeasured=false;
+        }
+      }
+      return {healthy,total,enabled:Number(s.enabled)||0,unmeasured};
     }
     const rsum=(((rsD||{}).summary))||{};
     let ren=0; ((((rsD||{}).endpoints))||[]).forEach(e=>(e.keys||[]).forEach(k=>{if(k.enabled)ren++;}));
@@ -1708,9 +1765,11 @@ function acctLabel(uid,nick){
 async function refreshQuota(){
   let d;
   try{ d=await api('/quota'); }catch(_){ setQuotaCells(null); return; }
+  const list=((d&&d.accounts)||[]);
+  _quotaAccountsCache=list; // 静默刷新缓存：下次渲染/切页先据此填，避免闪「—/未知」
   const q={};
   // 按 provider|name 索引：Loomy/CodeArts/WorkBuddy/豆包可能同名，不能只按 name。
-  ((d&&d.accounts)||[]).forEach(a=>{
+  list.forEach(a=>{
     const prov=a.provider||'doubao';
     q[prov+'|'+a.name]=a;
   });
@@ -1770,6 +1829,7 @@ async function refreshOverviewQuota(){
   try{ d=await api('/quota'); }catch(_){ return; }
   const list=((d&&d.accounts)||[]);
   if(!list.length)return;
+  _quotaAccountsCache=list; // 与账号页共用缓存
   ['doubao','loomy','codearts','workbuddy'].forEach(prov=>{
     const mine=list.filter(a=>(a.provider||'doubao')===prov);
     if(!mine.length)return;
@@ -1781,11 +1841,14 @@ async function refreshOverviewQuota(){
   });
 }
 
-function keyRow(label,value,desc){
+function keyRow(label,value,desc,reveal){
+  const btnAttr=reveal
+    ?'data-reveal="1" onclick="copyFullKey(this)"'
+    :'data-copy="'+esc(value)+'" onclick="copyText(this)"';
   return '<div class="field"><label>'+esc(label)+' <span class="hint" style="margin:0">· '+esc(desc)+'</span></label>'+
     '<div class="row" style="gap:8px;flex-wrap:nowrap">'+
     '<input id="kv-'+label+'" class="grow" readonly value="'+esc(value)+'" style="font-family:ui-monospace,monospace;font-size:12px">'+
-    '<button class="ghost" onclick="copyKey(\''+label+'\',this)" style="flex:none">复制</button></div></div>';
+    '<button class="ghost" '+btnAttr+' style="flex:none">复制</button></div></div>';
 }
 // 接入页 = 凭证 + 别名表。两者是客户端接入的同一套信息（地址 / Key / 可填的 model），
 // 合并后一屏闭环，不必在两页间取参数。
@@ -1799,9 +1862,9 @@ async function loadKeys(){
     // 显示指纹供核对，明文从 config.json 的 api_key 字段读取（面板不落明文、不回显）。
     const fp=d.api_key_fp||'';
     let html=keyRow('API 地址',baseUrl,'填到客户端的 Base URL')+
-      keyRow('统一 Key',fp?('指纹 '+fp):'—','所有请求共用这一把；明文不回显，从 config.json 的 api_key 读取')+
-      (fp?'<div class="hint" style="margin:0">出于安全，面板只显示 Key 指纹（sha256 前 12 位）。'
-        +'完整 Key 请从服务端 <code>config.json</code> 的 <code>api_key</code> 字段读取并填入客户端。</div>':'');
+      keyRow('统一 Key',fp?('指纹 '+fp):'—','所有请求共用这一把；点「复制」取完整 Key',!!fp)+
+      (fp?'<div class="hint" style="margin:0">出于安全，面板默认只显示 Key 指纹（sha256 前 12 位）。'
+        +'点右侧「复制」按钮可直接取到完整 Key 填入客户端。</div>':'');
     const models=d.models||d.aliases||[];
     if(models.length){
       html+='<div class="hint" style="margin:0">可用模型别名：'+models.map(m=>'<span class="tag" style="margin-right:5px">'+esc(m)+'</span>').join('')+'</div>';
@@ -1809,15 +1872,6 @@ async function loadKeys(){
     document.getElementById('key-box').innerHTML=html;
   }catch(e){toast(e.message,true);}
 }
-async function copyKey(label,btn){
-  const el=document.getElementById('kv-'+label);if(!el)return;
-  const val=el.value;let ok=false;
-  try{await navigator.clipboard.writeText(val);ok=true;}catch(e){}
-  if(!ok){el.select();try{ok=document.execCommand('copy');}catch(e){}}
-  if(ok){const old=btn.textContent;btn.textContent='已复制';setTimeout(()=>btn.textContent=old,1500);}
-  else toast('复制失败，请手动选中',true);
-}
-
 async function loadModels(){
   // 数据源：GET /models 面板别名表（契约 v1.5.1 §1.8 只读版：data{aliases,total}，
   // 行形 {alias,providers[],model,context_length,failover,auto_order}，providers 归一数组）。

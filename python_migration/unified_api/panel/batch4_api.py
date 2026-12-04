@@ -17,9 +17,12 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+
+log = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
@@ -115,6 +118,21 @@ def build_batch4_router(*, base: Path, cfg: Any, counter: Any = None,
             str(getattr(cfg, "api_key", "")).encode()).hexdigest()[:12]
         return ok({"api_key_fp": api_fp,
                    "aliases": list(getattr(cfg, "aliases", {}) or {})})
+
+    @router.get("/api/panel/keys/reveal")
+    async def keys_reveal(req: Request) -> JSONResponse:
+        # 按需披露：仅在用户主动点「复制完整 Key」时经已鉴权会话返回明文。
+        # 面板本身绑定 127.0.0.1 + cookie 会话 + 密码登录（Go 原版明文回显的同款前提）。
+        # 明文不进页面静态源码、不落日志——日志只记「谁在何时取了 key」这一事实。
+        rec = getattr(req.state, "panel_rec", None)
+        who = "-"
+        if isinstance(rec, dict):
+            who = str(rec.get("username") or rec.get("user") or "-")
+        try:
+            log.info("panel keys_reveal requested by=%s", who)
+        except Exception:
+            pass
+        return ok({"api_key": str(getattr(cfg, "api_key", "") or "")})
 
     @router.post("/api/panel/tasks/{name}/run")
     async def task_run(name: str) -> JSONResponse:

@@ -86,6 +86,17 @@ def test_c3_keys_only_fingerprint(tmp_path):
     assert d["api_key_fp"] and "a1" in d["aliases"]
 
 
+def test_keys_reveal_returns_full_key_on_demand(tmp_path):
+    """用户主动取完整 Key：reveal 端点返回明文；常规 /keys 仍只回指纹。"""
+    c = _client(tmp_path)
+    r = c.get("/api/panel/keys/reveal")
+    assert r.status_code == 200
+    d = r.json()["data"]
+    assert d["api_key"] == "SECRET-KEY-XYZ"
+    # 常规端点不受影响：仍不回明文（最小披露基线不变）。
+    assert "SECRET-KEY-XYZ" not in c.get("/api/panel/keys").text
+
+
 def test_c4_task_run_honest_503(tmp_path):
     c = _client(tmp_path)
     r = c.post("/api/panel/tasks/foo/run")
