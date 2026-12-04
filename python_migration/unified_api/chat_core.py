@@ -31,7 +31,7 @@ from python_migration.unified_api import (
 from python_migration.unified_api.prod_transport import split_sse_chunks
 
 __all__ = ["ChainResult", "WrapResult", "chain_execute", "make_recorder",
-           "wrap_success"]
+           "record_superseded_attempts", "wrap_success"]
 
 
 class _ASGIWriter:
@@ -177,6 +177,54 @@ def _observe(metrics: Any, usage: Any, alias: str, is_stream: bool, t0: float,
         pass  # 埋点绝不影响响应路径
 
 
+def record_superseded_attempts(activity_log: Any, outcome: Any, alias: str,
+                               resolved: dict[str, Any] | None, is_stream: bool,
+                               t0: float, client_key: str = "") -> None:
+    """为 failover 中「被切换的失败尝试」补写 superseded:true 流水行。
+
+    Go 双路径（无埋点三家补写 / 有埋点三家原地打标）在 Python 汇成一条补写路径：
+    Python 无分散埋点、activity.jsonl 又 append-only，故统一补写、对齐「每尝试
+    一行、切走者带标记、胜出者不带」的结果语义（机制差异登记为可接受偏差）。
+
+    只消费 dispatch 已维护的 ``outcome.attempts``：
+    - activity_log / outcome 缺席（影子模式 / unknown_model）→ 不写；
+    - wired != True（未接线，Go Chat==nil 根本不尝试）→ 不写；
+    - provider == outcome.provider（胜出者由 rec() 写正常行）→ 不写，防双计。
+
+    每行复用写者 ``activity_log.record(..., superseded=True)``——Python 真布尔经
+    build_line → gojson.dumps 落成 JSON true（严格布尔契约，禁止自拼 JSON / 传
+    "true"/1）。ms 用「到落行为止累计耗时」近似（attempts 无逐次记时）；tokens
+    对齐 Go superseded 行 -1；账号留空；failclass/cls 原样透传。
+
+    整段 try/except 吞异常（与 rec() 同纪律）：写失败只被写者 dropped++，绝不上抛
+    响应路径。只落流水，不重复 _observe（metrics/usage/budget 一次请求一次）。
+    """
+    if activity_log is None or outcome is None:
+        return
+    attempts = getattr(outcome, "attempts", None)
+    if not attempts:
+        return
+    winner = getattr(outcome, "provider", "")
+    try:
+        for attempt in attempts:
+            if not isinstance(attempt, dict):
+                continue
+            if attempt.get("wired") is not True:
+                continue
+            prov = attempt.get("provider", "")
+            if not prov or prov == winner:
+                continue
+            mdl = prod_dispatch.model_for(resolved, prov) if resolved is not None else ""
+            activity_log.record(
+                provider=prov, model=mdl, alias=alias, account="",
+                status=int(attempt.get("status", 0)),
+                ms=max(0, int((time.monotonic() - t0) * 1000)),
+                stream=is_stream, tokens=-1, failclass=attempt.get("cls", failclass.TRANSIENT),
+                chars=0, key=client_key, superseded=True)
+    except Exception:
+        pass  # 流水写者抛任何异常都吞掉：绝不上抛到响应路径
+
+
 def make_recorder(client: relay.Client, activity_log: Any, alias: str,
                   resolved: dict[str, Any] | None, is_stream: bool,
                   t0: float, *, metrics: Any = None,
@@ -203,6 +251,14 @@ def make_recorder(client: relay.Client, activity_log: Any, alias: str,
         _observe(metrics, usage, alias, is_stream, t0, status, outcome, daily_budget)
         if activity_log is None:
             return
+        # failover 被切换尝试先落 superseded 行（Spec §4.2）：受同一 fired 守卫，
+        # 多响应分支重复调 record 也不会双写；winner 由下方正常行负责，两者互斥。
+        try:
+            if outcome is not None and getattr(outcome, "attempts", None):
+                record_superseded_attempts(activity_log, outcome, alias, resolved,
+                                           is_stream, t0, client_key)
+        except Exception:
+            pass  # 与写者同纪律：superseded 落行失败绝不上抛响应路径
         try:
             prov = outcome.provider if outcome is not None else ""
             acc = _rec_account(client, outcome) if outcome is not None else ""
