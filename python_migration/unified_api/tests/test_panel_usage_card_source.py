@@ -82,3 +82,56 @@ def test_usage_card_icons_are_inline_svg_not_emoji():
     assert start > 0
     seg = html[start:start + 900]
     assert not any(ord(ch) > 0x1F000 for ch in seg), "卡片图标区出现 emoji"
+
+
+# ---------- 溢出防护（2026-12-05 现场：明细压到相邻卡片上） ----------
+
+def _css_block(html: str, selector: str) -> str:
+    """精确截取某条 CSS 规则的声明体（到匹配的右花括号为止）。
+
+    不能用固定长度窗口——窗口越界会把下一条规则（如 .card-sub .item 的 nowrap）
+    算进本规则，造成假阳性/假阴性（本判据首版即踩此坑）。
+    """
+    start = html.find(selector + "{")
+    assert start >= 0, f"未找到规则 {selector}"
+    i = html.find("{", start) + 1
+    depth = 1
+    while i < len(html) and depth:
+        if html[i] == "{":
+            depth += 1
+        elif html[i] == "}":
+            depth -= 1
+        i += 1
+    return html[start:i]
+
+
+def test_card_sub_does_not_force_nowrap_on_container():
+    """回归：.card-sub 容器不得 nowrap。
+
+    现场实测：卡片 279px、内容区 194px、明细需 209px → 溢出 15px 压到右邻卡片
+    （截图表现为「缓存 16」被截断/覆盖）。容器 nowrap 会让文字直接溢出而非换行。
+    """
+    block = _css_block(_html(), ".card-sub")
+    assert "nowrap" not in block, ".card-sub 容器出现 nowrap，长数值会溢出压到相邻卡片"
+
+
+def test_card_sub_items_keep_nowrap_inside_group():
+    """组内仍须 nowrap，避免「输入 304.2K」被拆成两行。"""
+    html = _html()
+    block = _css_block(html, ".card-sub .item")
+    assert "nowrap" in block, "明细组内未保持 nowrap，标签与数值可能被拆行"
+
+
+def test_cards_min_width_covers_detail_line():
+    """卡片最小宽度须覆盖明细行实际所需。
+
+    实测锚点（1440 视口，2026-12-05）：明细行需 209px，卡片含图标 38px + gap 13px
+    + 左右内边距 32px，故卡片最小宽须 ≥ 209 + 38 + 13 + 32 ≈ 292px。
+    取 292 为下限，避免写死某一个具体档位（300 亦通过）。
+    """
+    import re
+    block = _css_block(_html(), ".cards")
+    m = re.search(r"minmax\((\d+)px", block)
+    assert m, "未找到 minmax 最小宽度声明"
+    width = int(m.group(1))
+    assert width >= 292, f"卡片最小宽 {width}px 不足 292px，明细行会溢出"

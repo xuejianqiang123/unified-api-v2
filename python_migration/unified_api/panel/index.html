@@ -35,7 +35,9 @@ main{flex:1;min-width:0;padding:22px 26px 40px}
 .bad{background:rgba(248,81,73,.14);color:var(--bad);border-color:rgba(248,81,73,.3)}
 .pill.muted{background:rgba(139,148,158,.12);color:var(--dim);border-color:rgba(139,148,158,.28)}
 .grid{display:grid;gap:14px}
-.cards{grid-template-columns:repeat(auto-fit,minmax(236px,1fr));margin-bottom:18px}
+/* 卡片最小宽 300px：实测明细行需 209px（内容区 194px 时溢出 15px），
+   加宽后内容区约 280px，可单行容纳且对数值增长留余量（2026-12-05 实测校准）。 */
+.cards{grid-template-columns:repeat(auto-fit,minmax(300px,1fr));margin-bottom:18px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
 .card .k{font-size:12px;color:var(--dim);margin-bottom:6px}
 .card .v{font-size:24px;font-weight:600;letter-spacing:.5px}
@@ -49,10 +51,15 @@ main{flex:1;min-width:0;padding:22px 26px 40px}
 .card-main{flex:1;min-width:0}
 .card-main .k{margin-bottom:4px}
 .card-main .v{font-size:25px;line-height:1.25;letter-spacing:.2px}
+/* 明细行：三组「标签+数值」用 flex 均分，**允许在组之间换行**（nowrap 会让文字直接
+   溢出卡片压到邻居上，2026-12-05 截图实证：卡片 279px、内容区 194px、明细需 209px）。
+   组内仍 nowrap，保证「输入 304.2K」不被拆成两行。
+   分隔用「条目左边框」而非独立 "/" 文本——换行时不会在行尾留下孤立斜杠。 */
 .card-sub{margin-top:7px;font-size:12px;color:var(--dim);line-height:1.5;
-  display:flex;flex-wrap:nowrap;align-items:baseline;gap:0 5px;white-space:nowrap}
+  display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 0}
+.card-sub .item{white-space:nowrap;flex:0 0 auto}
+.card-sub .item + .item{margin-left:9px;padding-left:9px;border-left:1px solid var(--line)}
 .card-sub b{font-weight:600;color:#a8b6c8}
-.card-sub .sep{opacity:.45}
 /* 明细覆盖说明独立成行：与三行明细挤同一行会被卡片宽度裁掉（2026-12-05 截图实证）。 */
 .card-note{margin-top:3px;font-size:11px;color:var(--dim);opacity:.62;line-height:1.4}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:16px;overflow:hidden}
@@ -755,11 +762,11 @@ async function loadOverview(){
       })();
       const sub=(p,c,ca,totalForShare)=>{
         if(!hasDetail)return '';
-        // 三行明细（单行不折行，卡片宽度按 minmax(236px) 已留够）。
+        // 三组明细（组内 nowrap、组间可换行；分隔靠 .item 左边框，无孤立斜杠）。
         const line='<div class="card-sub">'+
-          '<span>输入 <b>'+esc(compact(p))+'</b></span><span class="sep">/</span>'+
-          '<span>输出 <b>'+esc(compact(c))+'</b></span><span class="sep">/</span>'+
-          '<span>缓存 <b>'+esc(compact(ca))+'</b></span>'+
+          '<span class="item">输入 <b>'+esc(compact(p))+'</b></span>'+
+          '<span class="item">输出 <b>'+esc(compact(c))+'</b></span>'+
+          '<span class="item">缓存 <b>'+esc(compact(ca))+'</b></span>'+
           '</div>';
         // 覆盖说明独立成行：明细只统计起点之后，与主数值必然存在落差，
         // 不显式解释会被读成「数据丢了」（累计卡 635M vs 明细 9.5M 尤甚）。
