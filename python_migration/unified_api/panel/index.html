@@ -35,8 +35,10 @@ main{flex:1;min-width:0;padding:22px 26px 40px}
 .bad{background:rgba(248,81,73,.14);color:var(--bad);border-color:rgba(248,81,73,.3)}
 .pill.muted{background:rgba(139,148,158,.12);color:var(--dim);border-color:rgba(139,148,158,.28)}
 .grid{display:grid;gap:14px}
-/* 卡片最小宽 300px：实测明细行需 209px（内容区 194px 时溢出 15px），
-   加宽后内容区约 280px，可单行容纳且对数值增长留余量（2026-12-05 实测校准）。 */
+/* 卡片最小宽 300px：**三列并排 + 明细单行**的实测最优档（2026-12-05 参数扫描）。
+   扫描结论（1280 视口）：280–320px 均能 3 列（卡片 324px、内容区 245px）；
+   340px 会掉成 2 列（第三张卡换行），故不能靠一味加宽来换单行。
+   单行所需宽度改由「明细字号 11.5px + 收紧内距」满足。 */
 .cards{grid-template-columns:repeat(auto-fit,minmax(300px,1fr));margin-bottom:18px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
 .card .k{font-size:12px;color:var(--dim);margin-bottom:6px}
@@ -44,21 +46,24 @@ main{flex:1;min-width:0;padding:22px 26px 40px}
 .card .v small{font-size:12px;color:var(--dim);font-weight:400;margin-left:4px}
 /* 用量卡（2026-12-05 改版，对齐设计稿）：左侧图标徽章 + 右侧「标题 / 主数值 / 明细行」三段。
    .card-ico 用内联 SVG（团队 P0：禁 emoji）；.card-sub 承载「输入 / 输出 / 缓存」三行明细。 */
-.card-usage{display:flex;align-items:flex-start;gap:13px}
-.card-ico{flex:none;width:38px;height:38px;border-radius:10px;display:flex;align-items:center;
+.card-usage{display:flex;align-items:flex-start;gap:11px}
+.card-ico{flex:none;width:34px;height:34px;border-radius:9px;display:flex;align-items:center;
   justify-content:center;background:rgba(88,120,247,.14);color:#7c93ff;border:1px solid rgba(88,120,247,.24)}
-.card-ico svg{width:19px;height:19px;display:block}
+.card-ico svg{width:17px;height:17px;display:block}
 .card-main{flex:1;min-width:0}
 .card-main .k{margin-bottom:4px}
 .card-main .v{font-size:25px;line-height:1.25;letter-spacing:.2px}
-/* 明细行：三组「标签+数值」用 flex 均分，**允许在组之间换行**（nowrap 会让文字直接
-   溢出卡片压到邻居上，2026-12-05 截图实证：卡片 279px、内容区 194px、明细需 209px）。
-   组内仍 nowrap，保证「输入 304.2K」不被拆成两行。
-   分隔用「条目左边框」而非独立 "/" 文本——换行时不会在行尾留下孤立斜杠。 */
-.card-sub{margin-top:7px;font-size:12px;color:var(--dim);line-height:1.5;
-  display:flex;flex-wrap:wrap;align-items:baseline;gap:2px 0}
+/* 明细行：**强制单行**（用户明确要求，2026-12-05）。
+   演进：① 容器 nowrap 无兜底 → 溢出压相邻卡片；② 容器 wrap → 数值变长就折两行；
+   ③ 定稿 nowrap + overflow:hidden 兜底，单行所需宽度靠「11.5px 字号 + 收紧内距」满足。
+   参数扫描实证（1280 视口、卡片 324px、内容区 245px）：11.5px 下实际值/用户值/
+   压力值（1,234.5K / 1,234.5K / 1,234.5M）全部单行且不裁切；12px 时压力值需 254px 会裁切。
+   overflow:hidden 是护栏：万一数值极端长，宁可裁切也不压到邻居、不折行。 */
+.card-sub{margin-top:7px;font-size:11.5px;color:var(--dim);line-height:1.5;
+  display:flex;flex-wrap:nowrap;align-items:baseline;gap:0;
+  white-space:nowrap;overflow:hidden}
 .card-sub .item{white-space:nowrap;flex:0 0 auto}
-.card-sub .item + .item{margin-left:9px;padding-left:9px;border-left:1px solid var(--line)}
+.card-sub .item + .item{margin-left:7px;padding-left:7px;border-left:1px solid var(--line)}
 .card-sub b{font-weight:600;color:#a8b6c8}
 /* 明细覆盖说明独立成行：与三行明细挤同一行会被卡片宽度裁掉（2026-12-05 截图实证）。 */
 .card-note{margin-top:3px;font-size:11px;color:var(--dim);opacity:.62;line-height:1.4}

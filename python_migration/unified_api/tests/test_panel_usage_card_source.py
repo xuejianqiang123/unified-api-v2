@@ -84,7 +84,13 @@ def test_usage_card_icons_are_inline_svg_not_emoji():
     assert not any(ord(ch) > 0x1F000 for ch in seg), "卡片图标区出现 emoji"
 
 
-# ---------- 溢出防护（2026-12-05 现场：明细压到相邻卡片上） ----------
+# ---------- 明细行必须单行显示（2026-12-05 用户两次反馈后定稿） ----------
+#
+# 演进史（判据随需求反转，不是降判据）：
+#   ① 首版容器 white-space:nowrap → 文字溢出压到相邻卡片（用户反馈「超边距」）；
+#   ② 二版容器 flex-wrap:wrap → 不溢出了，但数值变长就折成两行（用户反馈「调整为一行」）；
+#   ③ 定稿：**容器也不许换行**，靠「加宽卡片 + 收紧内距」把单行所需宽度做够，
+#      并对长数值留压力余量。两种失败模式都要被判据挡住。
 
 def _css_block(html: str, selector: str) -> str:
     """精确截取某条 CSS 规则的声明体（到匹配的右花括号为止）。
@@ -105,33 +111,48 @@ def _css_block(html: str, selector: str) -> str:
     return html[start:i]
 
 
-def test_card_sub_does_not_force_nowrap_on_container():
-    """回归：.card-sub 容器不得 nowrap。
-
-    现场实测：卡片 279px、内容区 194px、明细需 209px → 溢出 15px 压到右邻卡片
-    （截图表现为「缓存 16」被截断/覆盖）。容器 nowrap 会让文字直接溢出而非换行。
-    """
+def test_card_sub_never_wraps():
+    """明细行必须单行：容器不得 flex-wrap:wrap（用户明确要求一行显示）。"""
     block = _css_block(_html(), ".card-sub")
-    assert "nowrap" not in block, ".card-sub 容器出现 nowrap，长数值会溢出压到相邻卡片"
+    assert "flex-wrap:wrap" not in block, "容器允许换行，数值变长会折成两行（用户要求单行）"
+    assert "nowrap" in block, "容器未声明 nowrap，明细可能折行"
 
 
 def test_card_sub_items_keep_nowrap_inside_group():
-    """组内仍须 nowrap，避免「输入 304.2K」被拆成两行。"""
-    html = _html()
-    block = _css_block(html, ".card-sub .item")
+    """组内须 nowrap，避免「输入 304.2K」被拆成两行。"""
+    block = _css_block(_html(), ".card-sub .item")
     assert "nowrap" in block, "明细组内未保持 nowrap，标签与数值可能被拆行"
 
 
-def test_cards_min_width_covers_detail_line():
-    """卡片最小宽度须覆盖明细行实际所需。
+def test_card_sub_has_overflow_guard():
+    """单行前提下必须防溢出：容器需有 overflow 兜底，不能压到相邻卡片。"""
+    block = _css_block(_html(), ".card-sub")
+    assert "overflow:hidden" in block, "单行 + 无 overflow 兜底会让文字压到相邻卡片"
 
-    实测锚点（1440 视口，2026-12-05）：明细行需 209px，卡片含图标 38px + gap 13px
-    + 左右内边距 32px，故卡片最小宽须 ≥ 209 + 38 + 13 + 32 ≈ 292px。
-    取 292 为下限，避免写死某一个具体档位（300 亦通过）。
+
+def test_cards_min_width_keeps_three_columns():
+    """卡片最小宽须落在「三列并排」区间，同时明细能单行。
+
+    实测锚点（2026-12-05，1280 视口参数扫描）：280–320px 为三列档
+    （卡片 324px、内容区 245px）；≥340px 会掉成两列（第三张卡换行）。
+    故取值须在 [280, 330] 区间内——下限保证明细不被压太窄，上限保证不掉列。
     """
     import re
     block = _css_block(_html(), ".cards")
     m = re.search(r"minmax\((\d+)px", block)
     assert m, "未找到 minmax 最小宽度声明"
     width = int(m.group(1))
-    assert width >= 292, f"卡片最小宽 {width}px 不足 292px，明细行会溢出"
+    assert 280 <= width <= 330, (
+        f"卡片最小宽 {width}px 超出三列区间 [280,330]："
+        f"<280 明细空间不足，>330 会掉成两列（第三张卡换行）")
+
+
+def test_card_sub_font_size_fits_single_line():
+    """明细字号须 ≤11.5px：12px 时压力值（1,234.5K×2 + 1,234.5M）需 254px，
+    而 1280 视口内容区仅 245px，会被 overflow 裁切（实测）。"""
+    import re
+    block = _css_block(_html(), ".card-sub")
+    m = re.search(r"font-size:\s*([\d.]+)px", block)
+    assert m, "未找到明细字号声明"
+    size = float(m.group(1))
+    assert size <= 11.5, f"明细字号 {size}px 过大，长数值下会被裁切"
