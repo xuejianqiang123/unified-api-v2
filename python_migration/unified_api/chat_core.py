@@ -276,13 +276,39 @@ def make_recorder(client: relay.Client, activity_log: Any, alias: str,
     return rec
 
 
-def scan_sse_content(chunks: tuple[bytes, ...]) -> tuple[bool, bool]:
-    """扫描 SSE 帧集合 → (是否含 data: 帧, 是否含内容帧)。
+def _has_tool_payload(delta: dict[str, Any]) -> bool:
+    """工具调用是否携带有效载荷（非空 tool_calls / 非空 function_call）。
 
-    内容帧口径（契约 §1.7 空流判定，v1.5.3 裁定 2）：data: 帧 JSON 里
-    choices[].delta 携带 content / reasoning_content 键（值非 null）才算内容帧；
-    data: [DONE]、role-only 帧、空 delta 帧均不算。非 data: 整段帧（上游忽略
-    stream 直回 JSON 的兼容边）不参与「空流」判定（has_data=False 回退旧口径）。
+    2026-12-05 现场根因：trae deepseek-v4.1-flash 工具轮只回 `delta.tool_calls`，
+    不含 content/reasoning_content；旧判定把这种 200 + 4 帧响应误归空流 502。
+    空数组 / 空对象不算载荷，保持 role-only、[DONE]、空转帧判空语义。
+    """
+    calls = delta.get("tool_calls")
+    if isinstance(calls, list):
+        for call in calls:
+            if not isinstance(call, dict):
+                continue
+            fn = call.get("function")
+            if call.get("id") or call.get("type"):
+                return True
+            if isinstance(fn, dict) and any(
+                    fn.get(k) not in (None, "") for k in ("name", "arguments")):
+                return True
+    legacy = delta.get("function_call")
+    if isinstance(legacy, dict) and any(
+            legacy.get(k) not in (None, "") for k in ("name", "arguments")):
+        return True
+    return False
+
+
+def scan_sse_content(chunks: tuple[bytes, ...]) -> tuple[bool, bool]:
+    """扫描 SSE 帧集合 → (是否含 data: 帧, 是否含有效载荷帧)。
+
+    有效载荷口径（契约 §1.7 空流判定，v1.5.3 裁定 2 + 2026-12-05 工具轮补钉）：
+    data: 帧 JSON 的 choices[].delta 携带非空 content / reasoning_content，或
+    非空 tool_calls / function_call，都算有效载荷；data: [DONE]、role-only 帧、
+    空 delta 帧、空转帧均不算。非 data: 整段帧（上游忽略 stream 直回 JSON 的
+    兼容边）不参与「空流」判定（has_data=False 回退旧口径）。
     """
     has_data = False
     for fr in chunks:
@@ -309,6 +335,8 @@ def scan_sse_content(chunks: tuple[bytes, ...]) -> tuple[bool, bool]:
                     v = delta.get(key)
                     if v is not None and v != "":
                         return True, True
+                if _has_tool_payload(delta):
+                    return True, True
     return has_data, False
 
 
@@ -316,8 +344,9 @@ def wrap_success(alias: str, outcome: Any, is_stream: bool) -> WrapResult:
     """成功路径门闩改写（chatCompletions 同源）：上游真名回写别名 + 空载荷兜底。
 
     SSE 逐帧（split_sse_chunks 按 \\n\\n 切帧）/ 非流式整段。空载荷判定
-    （v1.5.3 裁定 2 口径）：流式 = 整条流**无任何内容帧**（role-only 首帧/
-    纯 [DONE] 都算空）→ empty_stream；非流式 2xx 空响应体 → empty_completion
+    （v1.5.3 裁定 2 + 2026-12-05 工具轮补钉）：流式 = 整条流**无任何有效载荷帧**
+    （content / reasoning_content / 非空 tool_calls / 非空 function_call；
+    role-only 首帧、纯 [DONE]、空转帧都算空）→ empty_stream；非流式 2xx 空响应体 → empty_completion
     （调用方归一 502）。判定发生在首字节发出之前（本层缓冲式重组），
     「已转发过帧后的中断」由传输层已读帧保留路径覆盖、状态不回改。
     """
@@ -338,7 +367,7 @@ def wrap_success(alias: str, outcome: Any, is_stream: bool) -> WrapResult:
             cap.Write(fr)
         has_data, has_content = scan_sse_content(tuple(out.chunks))
         if not out.chunks or (has_data and not has_content):
-            # 空流 = 无帧，或有 data: 帧但整条流无内容帧（role-only/[DONE] 算空）。
+            # 空流 = 无帧，或有 data: 帧但整条流无有效载荷帧（role-only/[DONE] 算空）。
             return WrapResult(ok=False, error="empty_stream", message="上游返回空 SSE 流")
         return WrapResult(ok=True, chunks=tuple(out.chunks))
 

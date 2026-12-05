@@ -320,6 +320,44 @@ def test_stream_with_any_content_frame_not_empty(tmp_path):
     assert '"content":"hi"' in r.text
 
 
+# 工具调用流：上游 200 + tool_calls 帧，delta 无 content/reasoning_content。
+# 现场形状取自 2026-12-05 trae deepseek-v4.1-flash 强制工具调用实测（4 帧 / 1247B）。
+_TOOL_ONLY = (b'data: {"id":"","object":"chat.completion.chunk","model":"glm-5.3-real",'
+              b'"choices":[{"index":0,"delta":{"content":""},"finish_reason":null}]}\n\n'
+              b'data: {"id":"c1","object":"chat.completion.chunk","model":"glm-5.3-real",'
+              b'"choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}\n\n'
+              b'data: {"id":"c1","object":"chat.completion.chunk","model":"glm-5.3-real",'
+              b'"choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_probe_1",'
+              b'"type":"function","function":{"name":"get_weather","arguments":"{\\"city\\":\\"BJ\\"}"}}]},'
+              b'"finish_reason":null}]}\n\n'
+              b'data: {"id":"c1","object":"chat.completion.chunk","model":"glm-5.3-real",'
+              b'"choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],'
+              b'"usage":{"prompt_tokens":778,"completion_tokens":60,"total_tokens":838}}\n\n'
+              b'data: [DONE]\n\n')
+_EMPTY_TOOL_CALLS = (b'data: {"id":"c1","choices":[{"index":0,'
+                     b'"delta":{"tool_calls":[]},"finish_reason":null}]}\n\n'
+                     b'data: [DONE]\n\n')
+
+
+def test_stream_with_tool_calls_only_not_empty(tmp_path):
+    """工具调用是有效载荷：不得因 delta 无 content 而误判 502 空流。"""
+    c, *_ = _make(tmp_path, [relay.Response(200, _TOOL_ONLY,
+                                            {"Content-Type": ["text/event-stream"]})])
+    assert _login(c).status_code == 200
+    r = _post(c, {"model": "glm-5.3", "messages": _MSG, "stream": True})
+    assert r.status_code == 200
+    assert '"tool_calls"' in r.text and '"get_weather"' in r.text
+
+
+def test_stream_with_empty_tool_calls_still_empty(tmp_path):
+    """反例：空 tool_calls 数组不是有效载荷，仍判空 502。"""
+    c, *_ = _make(tmp_path, [relay.Response(200, _EMPTY_TOOL_CALLS,
+                                            {"Content-Type": ["text/event-stream"]})])
+    assert _login(c).status_code == 200
+    r = _post(c, {"model": "glm-5.3", "messages": _MSG, "stream": True})
+    assert r.status_code == 502 and "空 SSE 流" in r.json()["error"]["message"]
+
+
 # ---------------------------------------------------------------- 审计与流水 ----------------------------------------------------------------
 def test_audit_row_shape_and_never_messages(tmp_path):
     c, tr, act, tp = _make(tmp_path, [relay.Response(200, JSON_OK,

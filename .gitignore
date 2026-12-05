@@ -83,6 +83,14 @@ usage_checkin.jsonl
 # codearts/accounts.json 含华为云 STS 四件套 + DPoP 私钥（等价于账号密码），绝不能入库
 /codearts/
 
+# ===== doubao provider 运行期数据 =====
+# doubao/conversations.json 含上游会话 ID（与 loomy 同性质），运行期生成，绝不入库
+/doubao/
+
+# ===== wb2a 补偿任务运行期状态 =====
+# state/write-attempts-*.json 记录每次写尝试，运行期生成，不入库
+/scripts/wb2a_compensation/state/
+
 /tmp/*
 
 # ===== 整改防复发（2026-11-29 工程目录整改）=====

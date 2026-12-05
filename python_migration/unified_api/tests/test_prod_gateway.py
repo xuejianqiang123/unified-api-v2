@@ -272,6 +272,23 @@ def test_non_2xx_stream_returns_real_status():
     assert r.status_code == 401 and r.json()["error"]["code"] == "invalid_api_key"
 
 
+def test_tool_calls_only_stream_is_not_empty():
+    """生产 /v1 端点：仅 tool_calls 的 SSE 是有效载荷，不得回 502 空流。"""
+    body = (b'data: {"id":"c1","choices":[{"index":0,"delta":{"role":"assistant"},'
+            b'"finish_reason":null}]}\n\n'
+            b'data: {"id":"c1","choices":[{"index":0,"delta":{"tool_calls":[{'
+            b'"index":0,"id":"call_probe_1","type":"function","function":{'
+            b'"name":"get_weather","arguments":"{}"}}]},"finish_reason":null}]}\n\n'
+            b'data: {"id":"c1","choices":[{"index":0,"delta":{},'
+            b'"finish_reason":"tool_calls"}]}\n\n'
+            b'data: [DONE]\n\n')
+    t = relay.FakeTransport(relay.Response(200, body,
+                                           {"Content-Type": ["text/event-stream"]}))
+    r = _client(_app(t)).post("/v1/chat/completions", json=_msg(stream=True))
+    assert r.status_code == 200
+    assert '"tool_calls"' in r.text and '"get_weather"' in r.text
+
+
 def test_read_ops_do_not_change_relay_state():
     calls = []
     class RO:
