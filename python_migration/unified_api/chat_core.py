@@ -105,12 +105,16 @@ def _extract_usage(body: bytes, chunks: tuple[bytes, ...] = ()) -> dict[str, Any
     """从响应提取 usage 观测（Go chatStatsReader/fillStatFromUsage 同口径）。
 
     流式 = **最后一个含 usage 的 data 帧为准**（stream_capture.go:33「最后
-    一个 usage 帧为准」）；非流式 = 整段 JSON 的 usage。无观测返回 None——
+    一个 usage 帧为准」）；无逐帧 chunks 时从 body 按 SSE 空行切帧（生产
+    DispatchOutcome 只有 body）。非流式 = 整段 JSON 的 usage。无观测返回 None——
     缺失≠0（不编造，宁可数字偏小）。credit 仅显式出现才算观测（显式 0 合法）。
     """
     found: dict[str, Any] | None = None
     frames: list[bytes] = []
-    for fr in chunks:
+    # 生产 DispatchOutcome 只带 body、不带 chunks：无逐帧输入时按 SSE 空行切帧，
+    # 否则整条流会被当单个 JSON 解析 → usage 永远取不到（今日 token 恒 0）。
+    sources = chunks or split_sse_chunks(body or b"")
+    for fr in sources:
         for line in fr.split(b"\n"):
             if line.startswith(b"data:"):
                 frames.append(line[5:].strip())
