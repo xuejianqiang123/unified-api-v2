@@ -60,6 +60,12 @@ class UsageStats:
         self._data: dict[str, Any] = {
             "day": "", "today_req": 0, "today_tokens": 0,
             "total_req": 0, "total_tokens": 0, "since": "",
+            # 明细（2026-12-05 增补）：输入/输出/缓存三分量，三项之和 == tokens。
+            # 历史累计（617M）无明细可拆，故 detail_since 单独记起点——UI 据此标注
+            # 「自 X 起」，不把总量按比例反推填充（那是编造）。
+            "today_prompt_tokens": 0, "today_completion_tokens": 0, "today_cache_tokens": 0,
+            "total_prompt_tokens": 0, "total_completion_tokens": 0, "total_cache_tokens": 0,
+            "detail_since": "",
         }
         if self._path is not None:
             try:
@@ -81,6 +87,10 @@ class UsageStats:
             self._data["day"] = today
             self._data["today_req"] = 0
             self._data["today_tokens"] = 0
+            # 明细今日位同样归零；累计位单调不动（2026-12-05 增补）。
+            self._data["today_prompt_tokens"] = 0
+            self._data["today_completion_tokens"] = 0
+            self._data["today_cache_tokens"] = 0
 
     def add_req(self) -> None:
         """记一次请求（**全路径**：chat 统一入口计一次，Go addReq :45-53）。"""
@@ -101,6 +111,38 @@ class UsageStats:
             self._roll_locked()
             self._data["today_tokens"] += int(tokens)
             self._data["total_tokens"] += int(tokens)
+            self._dirty = True
+
+    def add_tokens_detail(self, *, total: int, prompt: int, completion: int,
+                          cache: int) -> None:
+        """累加 token 及明细（输入/输出/缓存三分量），面板卡片三行明细数据源。
+
+        拆分口径（调用方 chat_core._observe 已算好，本方法不自算）：
+        ``prompt`` = 新增输入（prompt_tokens − cache_hit，cache_hit 已含在 prompt_tokens 内）、
+        ``completion`` = 输出、``cache`` = 缓存命中；三项之和恒等于 ``total``。
+
+        历史累计无明细可拆（617M 那段是总量记账时代的产物）：首次累加明细时落
+        ``detail_since``，UI 据此标注统计起点；**绝不把历史总量按比例反推**（编造）。
+
+        total <= 0 与 add_tokens 同哨兵语义：直接返回，不污染账本。
+        """
+        if total <= 0:
+            return
+        with self._lock:
+            self._roll_locked()
+            total = int(total)
+            self._data["today_tokens"] += total
+            self._data["total_tokens"] += total
+            # 明细三分量各自累加（负值按 0 处理：观测异常时不让单次脏值污染累计）。
+            self._data["today_prompt_tokens"] += max(0, int(prompt))
+            self._data["today_completion_tokens"] += max(0, int(completion))
+            self._data["today_cache_tokens"] += max(0, int(cache))
+            self._data["total_prompt_tokens"] += max(0, int(prompt))
+            self._data["total_completion_tokens"] += max(0, int(completion))
+            self._data["total_cache_tokens"] += max(0, int(cache))
+            if not self._data["detail_since"]:
+                # 起点 = 首次明细记账时刻；已有则保持（不随后续请求漂移）。
+                self._data["detail_since"] = _rfc3339(_now_local())
             self._dirty = True
 
     def snapshot(self) -> dict[str, Any]:

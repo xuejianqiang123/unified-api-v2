@@ -101,6 +101,22 @@ def _rec_account(client: relay.Client, outcome: Any) -> str:
     return ""
 
 
+def _cache_hit_of(found: dict[str, Any]) -> int:
+    """缓存命中 token：新式 `prompt_tokens_details.cached_tokens` 优先，回退老式字段。
+
+    两种形态并存（2026-12-05 实测）：trae 走 OpenAI 新式嵌套
+    ``usage.prompt_tokens_details.cached_tokens``（值已含在 prompt_tokens 内，
+    故「新增输入」= prompt_tokens − cached_tokens）；DeepSeek 直连仍用
+    ``prompt_cache_hit_tokens``。缺失 → 0（观测缺失，不编造）。
+    """
+    details = found.get("prompt_tokens_details")
+    if isinstance(details, dict):
+        cached = details.get("cached_tokens")
+        if isinstance(cached, (int, float)) and cached >= 0:
+            return int(cached)
+    return int(found.get("prompt_cache_hit_tokens") or 0)
+
+
 def _extract_usage(body: bytes, chunks: tuple[bytes, ...] = ()) -> dict[str, Any] | None:
     """从响应提取 usage 观测（Go chatStatsReader/fillStatFromUsage 同口径）。
 
@@ -134,7 +150,10 @@ def _extract_usage(body: bytes, chunks: tuple[bytes, ...] = ()) -> dict[str, Any
     out: dict[str, Any] = {
         "prompt_tokens": int(found.get("prompt_tokens") or 0),
         "completion_tokens": int(found.get("completion_tokens") or 0),
-        "cache_hit": int(found.get("prompt_cache_hit_tokens") or 0),
+        # 缓存命中双形态（2026-12-05）：新式 prompt_tokens_details.cached_tokens
+        # （实测 trae deepseek 走这个，值含在 prompt_tokens 内）+ 老式 DeepSeek
+        # prompt_cache_hit_tokens。只认老式会让 trae 的缓存行恒 0。
+        "cache_hit": _cache_hit_of(found),
         "cache_miss": int(found.get("prompt_cache_miss_tokens") or 0),
         "cache_write": int(found.get("prompt_cache_write_tokens") or 0),
     }
@@ -176,7 +195,21 @@ def _observe(metrics: Any, usage: Any, alias: str, is_stream: bool, t0: float,
                 has_credit=u is not None and "credit" in u,
                 credit=(u or {}).get("credit", 0.0))
         if usage is not None and u is not None and u.get("total_tokens") is not None:
-            usage.add_tokens(int(u["total_tokens"]))  # Go UsageTokens：末帧 total_tokens
+            total = int(u["total_tokens"])
+            # 明细拆分（2026-12-05，面板卡片三行明细）：三项之和 == total_tokens。
+            #   新增输入 = prompt_tokens − cache_hit（cache_hit 已含在 prompt_tokens 内）
+            #   输出     = completion_tokens
+            #   缓存     = cache_hit
+            # 上游未回 usage 时整段不进（缺失≠0）。账本无明细方法（旧替身/影子）→ 回退总量。
+            prompt = int(u.get("prompt_tokens") or 0)
+            comp = int(u.get("completion_tokens") or 0)
+            cache = int(u.get("cache_hit") or 0)
+            fresh_input = max(0, prompt - cache)
+            add_detail = getattr(usage, "add_tokens_detail", None)
+            if callable(add_detail):
+                add_detail(total=total, prompt=fresh_input, completion=comp, cache=cache)
+            else:
+                usage.add_tokens(total)  # Go UsageTokens：末帧 total_tokens
     except Exception:
         pass  # 埋点绝不影响响应路径
 

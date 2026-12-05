@@ -35,11 +35,26 @@ main{flex:1;min-width:0;padding:22px 26px 40px}
 .bad{background:rgba(248,81,73,.14);color:var(--bad);border-color:rgba(248,81,73,.3)}
 .pill.muted{background:rgba(139,148,158,.12);color:var(--dim);border-color:rgba(139,148,158,.28)}
 .grid{display:grid;gap:14px}
-.cards{grid-template-columns:repeat(auto-fit,minmax(170px,1fr));margin-bottom:18px}
+.cards{grid-template-columns:repeat(auto-fit,minmax(236px,1fr));margin-bottom:18px}
 .card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:16px}
 .card .k{font-size:12px;color:var(--dim);margin-bottom:6px}
 .card .v{font-size:24px;font-weight:600;letter-spacing:.5px}
 .card .v small{font-size:12px;color:var(--dim);font-weight:400;margin-left:4px}
+/* 用量卡（2026-12-05 改版，对齐设计稿）：左侧图标徽章 + 右侧「标题 / 主数值 / 明细行」三段。
+   .card-ico 用内联 SVG（团队 P0：禁 emoji）；.card-sub 承载「输入 / 输出 / 缓存」三行明细。 */
+.card-usage{display:flex;align-items:flex-start;gap:13px}
+.card-ico{flex:none;width:38px;height:38px;border-radius:10px;display:flex;align-items:center;
+  justify-content:center;background:rgba(88,120,247,.14);color:#7c93ff;border:1px solid rgba(88,120,247,.24)}
+.card-ico svg{width:19px;height:19px;display:block}
+.card-main{flex:1;min-width:0}
+.card-main .k{margin-bottom:4px}
+.card-main .v{font-size:25px;line-height:1.25;letter-spacing:.2px}
+.card-sub{margin-top:7px;font-size:12px;color:var(--dim);line-height:1.5;
+  display:flex;flex-wrap:nowrap;align-items:baseline;gap:0 5px;white-space:nowrap}
+.card-sub b{font-weight:600;color:#a8b6c8}
+.card-sub .sep{opacity:.45}
+/* 明细覆盖说明独立成行：与三行明细挤同一行会被卡片宽度裁掉（2026-12-05 截图实证）。 */
+.card-note{margin-top:3px;font-size:11px;color:var(--dim);opacity:.62;line-height:1.4}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:16px;overflow:hidden}
 .panel-h{padding:13px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;
   justify-content:space-between;gap:10px;font-size:13px;font-weight:600}
@@ -702,17 +717,91 @@ async function loadOverview(){
     const msAll=(((ra||{}).summary)||{}).models||[], msDay=(((rt||{}).summary)||{}).models||[];
     const sumReq=ms=>ms.reduce((a,m)=>a+(Number(m.requests)||0),0);
     const sumTok=ms=>ms.reduce((a,m)=>a+Math.max(0,Number(m.tokens)||0),0); // tokens=-1 不计（§4.2 sum(max(tokens,0)) 同口径）
-    const u={today_req:sumReq(msDay),total_req:sumReq(msAll),
-      today_tokens:sumTok(msDay),total_tokens:sumTok(msAll)};
+    // 2026-12-05 修：卡片原只取 /requests 日志派生，而 activity.jsonl 的 tokens 对
+    // trae/relay/codearts/loomy 恒为 -1（Go recordDispatchAttempt 保真项），sumTok 恒 0，
+    // 于是账本已记百万 token 时卡片仍显示 0/0。改为**优先取 L5 账本**
+    // （runtime.usage 单调累计真值），账本缺席/全零才回退日志派生，不印假零。
+    const usageOf=rv=>(rv&&rv.usage)||null;
+    const led=usageOf(rvm);
+    const u=(led&&(Number(led.today_tokens)>0||Number(led.total_tokens)>0))
+      ?{today_req:Number(led.today_req)||0,total_req:Number(led.total_req)||0,
+        today_tokens:Number(led.today_tokens)||0,total_tokens:Number(led.total_tokens)||0}
+      :{today_req:sumReq(msDay),total_req:sumReq(msAll),
+        today_tokens:sumTok(msDay),total_tokens:sumTok(msAll)};
+
     const num=v=>Number(v||0).toLocaleString();
+    // 紧凑单位（设计稿口径 1238.3M）：≥1e9 → B、≥1e6 → M、≥1e3 → K，其余原值。
+    // 保留一位小数并去尾零（76.8M / 1238.3M / 4.6M），保证三行明细与主数值同刻度可读。
+    const compact=v=>{
+      const n=Number(v||0);
+      if(!isFinite(n)||n===0)return '0';
+      const f=(x,u)=>{const s=x.toFixed(1).replace(/\.0$/,'');return s+u;};
+      if(Math.abs(n)>=1e9)return f(n/1e9,'B');
+      if(Math.abs(n)>=1e6)return f(n/1e6,'M');
+      if(Math.abs(n)>=1e3)return f(n/1e3,'K');
+      return String(Math.round(n));
+    };
     const uc=document.getElementById('ov-cards');
     if(uc){
+      // 明细数据源：账本 ledger（有明细才显示三行）；无账本/旧账本无明细 → 不显示明细行，
+      // 也不按总量反推拆分（反推=编造）。detail_since 用于标注统计起点。
+      const hasDetail=!!(led&&(Number(led.total_prompt_tokens)||Number(led.total_completion_tokens)
+        ||Number(led.total_cache_tokens)));
+      // 统计起点「MM-DD」（仅明细口径需要；无起点返回空串）
+      const sinceDay=(()=>{
+        const s=(led&&led.detail_since)||'';
+        const m=/^(\d{4})-(\d{2})-(\d{2})/.exec(s);
+        return m?(m[2]+'-'+m[3]):'';
+      })();
+      const sub=(p,c,ca,totalForShare)=>{
+        if(!hasDetail)return '';
+        // 三行明细（单行不折行，卡片宽度按 minmax(236px) 已留够）。
+        const line='<div class="card-sub">'+
+          '<span>输入 <b>'+esc(compact(p))+'</b></span><span class="sep">/</span>'+
+          '<span>输出 <b>'+esc(compact(c))+'</b></span><span class="sep">/</span>'+
+          '<span>缓存 <b>'+esc(compact(ca))+'</b></span>'+
+          '</div>';
+        // 覆盖说明独立成行：明细只统计起点之后，与主数值必然存在落差，
+        // 不显式解释会被读成「数据丢了」（累计卡 635M vs 明细 9.5M 尤甚）。
+        let note='';
+        if(sinceDay){
+          let share='';
+          if(totalForShare>0){
+            const d=Number(p)+Number(c)+Number(ca);
+            const pct=d/totalForShare*100;
+            share=' · 占 '+(pct<0.1?'<0.1':pct.toFixed(1))+'%';
+          }
+          note='<div class="card-note">'+esc(sinceDay)+' 起统计'+esc(share)+'</div>';
+        }
+        return line+note;
+      };
+      // 图标：内联 SVG（禁 emoji）。coins = 累计用量，spark = 今日用量。
+      const ICON_COINS='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="6" rx="7" ry="3"/><path d="M5 6v5c0 1.66 3.13 3 7 3s7-1.34 7-3V6"/><path d="M5 11v5c0 1.66 3.13 3 7 3s7-1.34 7-3v-5"/></svg>';
+      const ICON_SPARK='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2 4.5 13.5H11l-1 8.5L19.5 10H13l0-8z"/></svg>';
+      const ICON_PULSE='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3-8 4 16 3-8h4"/></svg>';
+      // 三卡统一走 usageCard（同图标徽章 + 同标题/主数值/副行结构），否则「今日请求」
+      // 会缺图标、主数值基线与其他两张错位（2026-12-05 截图实证）。
+      // mainHtml 为**已转义**的 HTML 片段（调用方自行 esc 或传纯文本），本函数不再二次转义。
+      const usageCard=(icon,label,mainHtml,subHtml)=>
+        '<div class="card card-usage"><div class="card-ico">'+icon+'</div>'+
+        '<div class="card-main"><div class="k">'+esc(label)+'</div>'+
+        '<div class="v">'+mainHtml+'</div>'+subHtml+'</div></div>';
+      const todayP=led?Number(led.today_prompt_tokens)||0:0;
+      const todayC=led?Number(led.today_completion_tokens)||0:0;
+      const todayCa=led?Number(led.today_cache_tokens)||0:0;
+      const totalP=led?Number(led.total_prompt_tokens)||0:0;
+      const totalC=led?Number(led.total_completion_tokens)||0:0;
+      const totalCa=led?Number(led.total_cache_tokens)||0:0;
       uc.innerHTML=[
-        ['今日请求', num(u.today_req), '/ '+num(u.total_req)],
-        ['今日 token', num(u.today_tokens), '/ '+num(u.total_tokens)],
-      ].map(([k,v,t])=>'<div class="card"><div class="k">'+esc(k)+
-          '</div><div class="v">'+esc(v)+'<small style="font-size:12px;color:var(--dim);font-weight:400"> '+esc(t)+'</small></div></div>').join('')+
-        '<div class="small muted" style="grid-column:1/-1">统计口径：今日=北京日界 00:00；累计=现存日志行累计（日志截断/归档即失真），非终身累计——单调累计真值见用量账本</div>';
+        usageCard(ICON_PULSE,'今日请求',
+          esc(num(u.today_req))+'<small style="font-size:12px;color:var(--dim);font-weight:400"> / '+esc(num(u.total_req))+'</small>',''),
+        usageCard(ICON_SPARK,'今日 Token',esc(compact(u.today_tokens)),
+          sub(todayP,todayC,todayCa,0)),
+        usageCard(ICON_COINS,'累计 Token',esc(compact(u.total_tokens)),
+          sub(totalP,totalC,totalCa,Number(u.total_tokens)||0)),
+      ].join('')+
+        '<div class="small muted" style="grid-column:1/-1">统计口径：今日=北京日界 00:00；数据源优先用量账本（data/usage.json，重启不清零），账本不可用时回退现存日志行累计（日志截断/归档即失真），非终身累计——单调累计真值见用量账本'+
+        (hasDetail?'；输入/输出/缓存明细'+(sinceDay?'自 '+esc(sinceDay)+' 起':'')+'累计，早于该起点的历史用量只记总量、无明细可拆':'')+'</div>';
     }
     document.getElementById('health').textContent='已连接';
     document.getElementById('health').className='pill ok';
