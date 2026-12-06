@@ -1,6 +1,8 @@
 """步骤 4 判据 A：CodeArts 三连序列 + ClaimKind 四态 + codeArtsSignedToday 守卫。
 
-🔴 失效点注入：序列顺序错（claim 先于 delivery）→ 红；DPoP 头缺失 → 红。
+🔴 失效点注入：序列顺序错（claim 先于 delivery）→ 红；Authorization 非
+SDK-HMAC-SHA256 签名、或 Agent-Type 进 SignedHeaders、或出 DPoP/Bearer 头 → 红
+（2026-12-06 生产 401 APIG.0301 decrypt token fail 实证：ops 站走签名不走 Bearer）。
 """
 from __future__ import annotations
 
@@ -9,6 +11,7 @@ from datetime import datetime, timedelta, timezone
 
 from python_migration.unified_api.scheduler.codearts_checkin import (
     ALREADY_CLAIMED_CODE,
+    OPS_AGENT_TYPE,
     OPS_CHANNEL,
     ClaimKind,
     ClaimResult,
@@ -57,11 +60,14 @@ class _FakeTransport:
 
 def _client(tr=None, name="hw030609214626850"):
     tr = tr or _FakeTransport()
-    cred = {"name": name, "access_token": "at", "dpop_private_key_jwk": {"kty": "EC"}}
-    return CodeArtsCheckin(tr, cred=cred, sign_dpop_fn=lambda jwk, m, u: "DPoP-JWT", account_name=name), tr
+    cred = {"name": name, "access_key_id": "AKID", "secret_access_key": "SK",
+            "security_token": "ST"}
+    return CodeArtsCheckin(tr, cred=cred, account_name=name,
+                           now_fn=lambda: datetime(2026, 12, 5, 1, 0, 0,
+                                                   tzinfo=timezone.utc)), tr
 
 
-def test_sequence_order_and_dpop_headers():
+def test_sequence_order_and_sdk_signature_headers():
     c, tr = _client()
     res = c.claim_daily()
     assert res.kind == ClaimKind.CLAIMED and res.credit == 100
@@ -69,9 +75,21 @@ def test_sequence_order_and_dpop_headers():
     methods = [(m, p) for m, p, _ in tr.calls]
     assert [p.split("/")[-1] for _, p in methods] == ["delivery", "claim", "confirm"]
     assert methods[0][0] == "GET" and methods[1][0] == "POST" and methods[2][0] == "POST"
-    # 每个请求都带 DPoP 头（🔴：缺失 → 红）
+    # 每个请求：SDK-HMAC-SHA256 签名 + STS 头 + ops 路由头签名后追加（🔴：口径错 → 红）
     for _, _, hdrs in tr.calls:
-        assert "DPoP" in hdrs and hdrs["DPoP"] == "DPoP-JWT"
+        auth = hdrs.get("Authorization", "")
+        assert auth.startswith("SDK-HMAC-SHA256 Access=AKID,") and "Signature=" in auth
+        assert hdrs.get("x-security-token") == "ST"
+        assert hdrs.get("x-sdk-date") and hdrs.get("x-sdk-content-sha256")
+        assert hdrs.get("Agent-Type") == OPS_AGENT_TYPE and hdrs.get("X-Language") == "zh-cn"
+        # Agent-Type/X-Language 绝不进 SignedHeaders（进签名判 401 verify ak sk fail）
+        signed = auth.split("SignedHeaders=", 1)[1].split(",", 1)[0]
+        assert "agent-type" not in signed and "x-language" not in signed
+        # DPoP/Bearer 是 STS 续期口径，绝不出 ops 站（Bearer → APIG.0301 decrypt token fail）
+        assert "DPoP" not in hdrs and not auth.startswith("Bearer")
+    # GET 无 Content-Type（Go doInternal 同款）；POST 有
+    assert "Content-Type" not in tr.calls[0][2]
+    assert tr.calls[1][2]["Content-Type"] == "application/json"
 
 
 def test_claim_kind_four_states():

@@ -6,8 +6,11 @@
   3. POST /v1/ops/confirm               —— 确认（仅当 claim 返回 data.id 非 null；
                                            confirm 失败**不**翻盘成 failed——积分已入待确认态）
 
-签名口径：snap-access（与 chat 同 host **另一套签名**）—— DPoP dpop+jwt（ES256），
-`Agent-Type` 头**签名后追加**（不进 canonical）。复用 `codearts_refresh.sign_dpop`。
+签名口径：snap-access ops 与 chat 是**两套口径**（Go client.go DoOps/doInternal）——
+SDK-HMAC-SHA256 签名（AK/SK/security_token，复用 `codearts_client.sign_request`，
+与 Go sign.go 逐字节同构）；`Agent-Type: PromptCenter` + `X-Language: zh-cn`
+**签名后追加**（进 canonical 会被判 401）；DPoP/Bearer 是 STS 续期口径，**不出 ops 站**
+（Bearer 上 APIG 会走 IAM token 解密 → 恒 401 APIG.0301 decrypt token fail）。
 
 ClaimKind 四态（对用户含义不同，不能合并）：
   claimed        本次真领到   → ok
@@ -27,6 +30,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable, List, Optional
 
+from .. import codearts_client
 from .. import relay
 
 __all__ = [
@@ -34,6 +38,9 @@ __all__ = [
     "OPS_CLAIM_PATH",
     "OPS_CONFIRM_PATH",
     "OPS_CHANNEL",
+    "OPS_AGENT_TYPE",
+    "OPS_LANGUAGE",
+    "USER_AGENT",
     "DAILY_LOGIN_TYPE",
     "ALREADY_CLAIMED_CODE",
     "ClaimKind",
@@ -51,6 +58,13 @@ OPS_CONFIRM_PATH = "/v1/ops/confirm"
 OPS_CHANNEL = "IDE"
 DAILY_LOGIN_TYPE = "USER_LOGIN"
 ALREADY_CLAIMED_CODE = 40001
+
+# Go client.go:169-172 opsAgentType/opsLanguage：ops 路由头，**签名后追加**。
+# 值错路由不中（未找到合法可路由 api）；进 canonical 判 401 verify ak sk signature fail。
+OPS_AGENT_TYPE = "PromptCenter"
+OPS_LANGUAGE = "zh-cn"
+# Go client.go:29 userAgent：必须官方 IDE 形态（deepseek-harness/ 开头会被 WAF 403）。
+USER_AGENT = "codearts/1.0.0"
 
 # Go claimedStatuses：服务端在 claimable 未刷新时用它们表达「已领」。
 _CLAIMED_STATUSES = {"CLAIMED", "CONFIRMED", "CONSUMED"}
@@ -114,16 +128,13 @@ class CodeArtsCheckin:
 
     def __init__(self, transport: Any, *, cred: dict[str, Any],
                  base: str = "https://snap-access.cn-north-4.myhuaweicloud.com",
-                 sign_dpop_fn: Callable[[dict, str, str], str] | None = None,
-                 account_name: str = "") -> None:
+                 account_name: str = "",
+                 now_fn: Callable[[], Any] | None = None) -> None:
         self._transport = transport
         self._base = base.rstrip("/")
         self._cred = cred or {}
         self._account_name = account_name or str(cred.get("name") or "unknown")
-        if sign_dpop_fn is None:
-            from .. import codearts_refresh
-            sign_dpop_fn = codearts_refresh.sign_dpop
-        self._sign_dpop = sign_dpop_fn
+        self._now = now_fn  # 签名含 x-sdk-date，测试注入固定时刻复现金标准
 
     @property
     def account_name(self) -> str:
@@ -132,19 +143,21 @@ class CodeArtsCheckin:
     # -- 请求原语 --
 
     def _ops(self, method: str, path: str, body: Optional[bytes]) -> tuple[int, bytes]:
-        """Go DoOps 同构：DPoP 签名（htm/htu=带 path 的 URL），Agent-Type 签名后追加。"""
+        """Go doInternal/DoOps 同构：SDK-HMAC-SHA256 签名（AK/SK/STS），
+        Agent-Type/X-Language 签名后追加（不进 canonical）；UA/Accept 恒带，
+        Content-Type 仅非 GET（GET 进签名的是空 body）。"""
         url = self._base + path
-        dpop = self._sign_dpop(self._cred.get("dpop_private_key_jwk") or {}, method.upper(), url)
-        headers = {
-            "DPoP": dpop,
-            "Agent-Type": "codearts-ops",
-            "X-Language": "zh-cn",
-            "Content-Type": "application/json",
-        }
-        tok = self._cred.get("access_token") or self._cred.get("security_token") or ""
-        if tok:
-            headers["Authorization"] = "Bearer " + tok
-        req = relay.Request(url=url, method=method, headers=headers, body=body or b"")
+        payload = body or b""
+        headers = codearts_client.sign_request(
+            self._cred.get("access_key_id", ""), self._cred.get("secret_access_key", ""),
+            self._cred.get("security_token", ""), method, url, payload, now_fn=self._now)
+        headers["Agent-Type"] = OPS_AGENT_TYPE
+        headers["X-Language"] = OPS_LANGUAGE
+        headers["User-Agent"] = USER_AGENT
+        headers["Accept"] = "application/json"
+        if method.upper() != "GET":
+            headers["Content-Type"] = "application/json"
+        req = relay.Request(url=url, method=method, headers=headers, body=payload)
         resp = self._transport.send(req)
         return int(getattr(resp, "status", 0)), (getattr(resp, "body", b"") or b"")
 
