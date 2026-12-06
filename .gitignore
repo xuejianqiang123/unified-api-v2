@@ -104,3 +104,9 @@ gateway.*.log
 /.design/panel-harness/qa-edge-profile/
 /.design/panel-harness/qa-edge-profile-b/
 /.design/panel-harness/profile/
+
+# ===== 网关运行时日志（2026-12-05 整改）=====
+# prod-launch.cmd 改为启动与日志解耦：python 输出先落临时文件、跑完再 type
+# 追加正式日志。临时文件是运行时产物，不入库（正式日志本身也在 .design 下）。
+/.design/stage4_prod_server.last.out
+/.design/stage4_prod_server.last.err

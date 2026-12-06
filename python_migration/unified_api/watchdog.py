@@ -69,6 +69,17 @@ class Decision:
     reason: str
 
 
+@dataclass(frozen=True)
+class StaleCandidate:
+    """A real gateway/sidecar process that is past the grace window AND whose
+    port is not listening -- a hung zombie. It holds the prod-server log
+    append handle hostage, which blocks every fresh launch (cmd.exe aborts
+    the whole echo line on a failed redirect), so it must be reaped BEFORE a
+    new instance is spawned."""
+    pid: int
+    port: int
+
+
 def decide(gateway_listening: bool, sidecar_listening: bool,
            *, gateway_starting: bool = False, sidecar_starting: bool = False) -> list[Decision]:
     """Pure: port/process states in, actions out. No I/O, no mutation.
@@ -126,14 +137,14 @@ def start_grace_sec(env=None) -> float:
 
 
 def _cim_candidates(needle: str, proc_names: tuple[str, ...], *,
-                    subprocess_mod=None, now: float | None = None) -> list[float]:
-    """Best-effort guard input: age in seconds of every REAL python/node
+                    subprocess_mod=None, now: float | None = None) -> list[tuple[int, float]]:
+    """Best-effort guard input: (pid, age seconds) of every REAL python/node
     process whose CommandLine matches. The querying powershell.exe is
     excluded three ways: CIM -Filter by process name, $PID, and a Python-side
     name check on output. Any failure returns [] (no false guard); malformed
-    output lines are dropped, never trusted. Returns ages (not bools) so the
-    caller can apply the grace window and count candidates for the run log.
-    """
+    output lines are dropped, never trusted. Returns pids+ages so the caller
+    can apply the grace window (guard), count candidates (run log), and reap
+    stale zombies by pid (stale_candidates)."""
     sp = subprocess_mod or subprocess
     if os.name != "nt" and subprocess_mod is None:
         # Never spawn powershell.exe outside Windows; an injected fake
@@ -151,31 +162,31 @@ def _cim_candidates(needle: str, proc_names: tuple[str, ...], *,
     except (OSError, subprocess.SubprocessError):
         return []
     now = time.time() if now is None else now
-    ages: list[float] = []
+    found: list[tuple[int, float]] = []
     for line in (r.stdout or "").splitlines():
         parts = line.strip().split("|")
         if len(parts) != 3:
             continue
-        _pid, name, epoch = parts
+        pid_s, name, epoch = parts
         # Final gate: even if CIM output is spoofed/mocked, only expected
         # process names are accepted. A bare powershell PID can never
         # suppress recovery.
         if name.strip().lower() not in proc_names:
             continue
         try:
-            ages.append(now - float(epoch))
+            found.append((int(pid_s), now - float(epoch)))
         except ValueError:
-            continue  # unreadable CreationDate -> dropped, never suppresses
-    return ages
+            continue  # unreadable pid/CreationDate -> dropped, never suppresses
+    return found
 
 
-def _fresh_count(ages: list[float], grace_sec: float) -> int:
+def _fresh_count(cands: list[tuple[int, float]], grace_sec: float) -> int:
     """Count candidates whose |CreationDate age| is within the grace window.
     The abs() bounds suppression in BOTH directions: a stale leftover or a
     future-dated (clock-skewed) zombie beyond the grace window can never
     suppress recovery. Inside the window, either direction still counts as
     starting (rounding/skew of a genuinely fresh process)."""
-    return sum(1 for a in ages if abs(a) <= grace_sec)
+    return sum(1 for _pid, a in cands if abs(a) <= grace_sec)
 
 
 def detect_starting(*, subprocess_mod=None, grace_sec: float | None = None) -> dict[str, int]:
@@ -193,6 +204,48 @@ def detect_starting(*, subprocess_mod=None, grace_sec: float | None = None) -> d
             "sidecar": _fresh_count(
                 _cim_candidates(_SC_NEEDLE, _SC_PROC_NAMES, subprocess_mod=subprocess_mod),
                 grace_sec)}
+
+
+def stale_candidates(*, port_open: bool, role: str = "gateway",
+                     grace_sec: float | None = None,
+                     subprocess_mod=None,
+                     probe=None) -> list[StaleCandidate]:
+    """Zombies: real process of the role, past the grace window, whose port
+    is NOT listening. Such a hung instance holds the prod-server log append
+    handle and blocks every fresh launch, so it must be reaped before a new
+    spawn. A fresh candidate (inside grace) is only 'starting' and is left
+    alone; an old candidate with its port listening is a healthy long-running
+    gateway and is left alone too (age alone never kills)."""
+    if grace_sec is None:
+        grace_sec = start_grace_sec()
+    if port_open:
+        return []  # healthy: nothing is stale
+    if role == "gateway":
+        needle, names, port = _GW_NEEDLE, _GW_PROC_NAMES, GW_PORT
+    else:
+        needle, names, port = _SC_NEEDLE, _SC_PROC_NAMES, SC_PORT
+    return [StaleCandidate(pid, port)
+            for pid, age in _cim_candidates(needle, names, subprocess_mod=subprocess_mod)
+            if abs(age) > grace_sec]
+
+
+def reap_stale(cands: list[StaleCandidate], *, subprocess_mod=None, log_fn=None) -> int:
+    """Kill the WHOLE process tree of each zombie (taskkill /T): the gateway
+    runs as cmd -> python shell -> real interpreter; killing only the leaf
+    leaves the tree and its log handle alive. Returns the number reaped."""
+    sp = subprocess_mod or subprocess
+    lg = log_fn or log
+    reaped = 0
+    for c in cands:
+        cmd = ["taskkill", "/PID", str(c.pid), "/T", "/F"]
+        try:
+            sp.run(cmd, capture_output=True, timeout=10)
+        except (OSError, subprocess.SubprocessError) as exc:
+            lg("reap_stale failed pid=%d port=%d err=%s" % (c.pid, c.port, str(exc)))
+            continue
+        reaped += 1
+        lg("reap_stale killed pid=%d port=%d (stale, not listening)" % (c.pid, c.port))
+    return reaped
 
 
 def gateway_command() -> tuple[list[str], int]:
@@ -216,8 +269,15 @@ def log(msg: str) -> None:
         pass
 
 
-def execute(decisions, *, dry_run: bool = False, subprocess_mod=None, log_fn=None) -> None:
-    """Only stage with side effects. dry_run prints but never spawns/writes."""
+def execute(decisions, *, dry_run: bool = False, subprocess_mod=None, log_fn=None,
+            verify: bool = True, verify_timeout: float = 30.0,
+            verify_interval: float = 2.0) -> None:
+    """Only stage with side effects. dry_run prints but never spawns/writes.
+
+    verify=True (default) closes the P001 false-ok hole: a spawned launcher
+    is logged as "spawned", then the gateway port is probed until it listens
+    ("verified") or the timeout lapses ("nolisten") -- Popen success is never
+    reported as a running service."""
     sp = subprocess_mod or subprocess
     lg = log_fn or log
     for d in decisions:
@@ -238,17 +298,52 @@ def execute(decisions, *, dry_run: bool = False, subprocess_mod=None, log_fn=Non
             else:
                 sp.run(cmd, creationflags=flags, cwd=str(_ROOT),
                        capture_output=True, timeout=60)
-            lg("%s ok cmd=%s" % (d.action, " ".join(cmd)))
+            lg("%s spawned cmd=%s" % (d.action, " ".join(cmd)))
         except (OSError, subprocess.SubprocessError) as exc:
             lg("%s failed err=%s" % (d.action, str(exc)))
+            continue
+        if verify and d.action == "start_gateway_python":
+            _verify_gateway_listening(lg, timeout=verify_timeout,
+                                      interval=verify_interval)
 
 
-def main(argv=None) -> int:
-    """Assembly only: probe -> detect -> decide -> report -> execute."""
+def _verify_gateway_listening(lg, *, timeout: float, interval: float,
+                              probe=None, sleep_fn=None) -> bool:
+    """Probe GW_PORT after a spawn; log the outcome. True only on listen."""
+    probe = probe or port_listening
+    sleep_fn = sleep_fn or time.sleep
+    deadline = time.time() + max(0.0, timeout)
+    while True:
+        if probe(GW_PORT):
+            lg("start_gateway_python verified (port %d listening)" % GW_PORT)
+            return True
+        if time.time() >= deadline:
+            lg("start_gateway_python nolisten (port %d down after %.0fs)"
+               % (GW_PORT, timeout))
+            return False
+        sleep_fn(interval)
+
+
+def main(argv=None, *, subprocess_mod=None) -> int:
+    """Assembly only: probe -> reap stale -> detect -> decide -> report -> execute.
+
+    subprocess_mod is injectable so tests never touch real processes (the
+    stale-candidate probe spawns powershell.exe on Windows otherwise)."""
     argv = sys.argv[1:] if argv is None else argv
     dry_run = "--dry-run" in argv
     grace = start_grace_sec()  # load-time fail on a malformed override
     ports = probe_ports()
+    # Reap hung zombies BEFORE deciding: a stale tree holds the prod-server
+    # log append handle and blocks every fresh launch (cmd.exe aborts the
+    # echo line on a failed redirect), so self-healing stays fake until it
+    # is gone. A fresh candidate (inside grace) is only "starting" and is
+    # never reaped.
+    stale = stale_candidates(port_open=ports["gateway"], role="gateway",
+                             grace_sec=grace, subprocess_mod=subprocess_mod) \
+        + stale_candidates(port_open=ports["sidecar"], role="sidecar",
+                           grace_sec=grace, subprocess_mod=subprocess_mod)
+    if stale and not dry_run:
+        reap_stale(stale, subprocess_mod=subprocess_mod)
     starting = detect_starting(grace_sec=grace)
     decisions = decide(ports["gateway"], ports["sidecar"],
                        gateway_starting=bool(starting["gateway"]),

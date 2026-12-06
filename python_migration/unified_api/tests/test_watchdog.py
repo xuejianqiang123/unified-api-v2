@@ -327,7 +327,7 @@ def test_main_dry_run_no_spawn(monkeypatch, capsys, tmp_path):
     monkeypatch.setattr(watchdog, "detect_starting",
                         lambda **k: {"gateway": False, "sidecar": False})
     monkeypatch.setattr(watchdog, "execute", lambda ds, **kw: calls.append((ds, kw)))
-    rc = watchdog.main(["--dry-run"])
+    rc = watchdog.main(["--dry-run"], subprocess_mod=FakeSubprocess())
     assert rc == 0
     assert calls[0][1]["dry_run"] is True
     assert [d.action for d in calls[0][0]] == ["start_gateway_python"]
@@ -346,8 +346,10 @@ def test_main_logs_probe_starting_decision(monkeypatch, tmp_path):
     monkeypatch.setattr(watchdog, "detect_starting",
                         lambda **k: {"gateway": 0, "sidecar": 1})
     monkeypatch.setattr(watchdog, "execute", lambda ds, **kw: None)
-    watchdog.main([])
-    watchdog.main(["--dry-run"])
+    # Injected subprocess: the stale-candidate probe must never spawn a real
+    # powershell.exe from a unit test (and must never reap anything real).
+    watchdog.main([], subprocess_mod=FakeSubprocess())
+    watchdog.main(["--dry-run"], subprocess_mod=FakeSubprocess())
     lines = p.read_text(encoding="ascii").splitlines()
     assert len(lines) == 2
     assert "gw_listen=1 sc_listen=0 gw_starting=0 sc_starting=1 decision=none dry_run=0" in lines[0]
@@ -362,7 +364,7 @@ def test_main_logs_decision_actions(monkeypatch, tmp_path):
     monkeypatch.setattr(watchdog, "detect_starting",
                         lambda **k: {"gateway": 0, "sidecar": 0})
     monkeypatch.setattr(watchdog, "execute", lambda ds, **kw: None)
-    watchdog.main([])
+    watchdog.main([], subprocess_mod=FakeSubprocess())
     assert "decision=start_gateway_python,start_sidecar" in p.read_text(encoding="ascii")
 
 
