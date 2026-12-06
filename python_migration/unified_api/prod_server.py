@@ -24,9 +24,12 @@ WB2A_RELAY_WRITER=python」时由本进程以唯一写者身份经 Pool._save_lo
 """
 from __future__ import annotations
 
+import json
 import logging
 import os
+import sys
 from pathlib import Path
+from typing import Any
 
 from python_migration.oracle.clock import SystemClock
 from python_migration.unified_api import (account_source, admin_api, auth, hotreload,
@@ -90,7 +93,8 @@ def _resolve_auth_dir(cfg: prod_config.ProdConfig) -> str:
     return str(p if p.is_absolute() else _ROOT / p)
 
 
-def build_app_from_disk(*, prod: bool = False, hotload: bool = False):
+def build_app_from_disk(*, prod: bool = False, hotload: bool = False,
+                        scheduler: bool = False):
     """从真实磁盘只读组装 app；测试可直接调用注入版 prod_gateway.build_prod_app。
 
     写者激活随生产模式：prod=True（WB2A_PROD + WB2A_PROD_GO 双开关）才注入
@@ -100,6 +104,12 @@ def build_app_from_disk(*, prod: bool = False, hotload: bool = False):
     hotload（L2 热载装配，生产 main() 开、测试默认关）：启动对齐 + auths 目录监听
     （仅生产——sync_to_dir 剔除分支会持久化 state.json，影子只读纪律不许碰）
     + config.json 热载（双模式，只读零副作用）。默认关 = 测试装配绝不触 data/state.json。
+
+    scheduler（P6 生产装配，生产 main() 开、测试默认关）：六类排程后台线程
+    （core.Scheduler.run 阻塞循环，Go `go sch.Run(ctx)` 保真）。仅 prod=True 生效
+    （影子只读纪律绝不挂调度线程——线程会真实打上游）。pool/transport/auths_by_uid
+    与主链共享单例（D1），经 wiring.build_scheduler + 本文件 production_overrides 装配；
+    停机随 app shutdown stop() + join（测试冒烟用 patch 挡线程，真跑整点不触发）。
     """
     ro = ReadOnlyOsFS(base=str(_ROOT))
     raw = ro.read_bytes("config.json")
@@ -140,10 +150,37 @@ def build_app_from_disk(*, prod: bool = False, hotload: bool = False):
                                           prod_config.global_enabled(cfg)) if prod else None)
     if hotload:
         _start_hotload(cfg, accounts, auth_dir, prod, auths_by_uid=auths_by_uid)
-    return prod_gateway.build_prod_app(cfg, client, ro, trae_transport=transport,
-                                       activity_log=activity, panel_state=panel_state,
-                                       admin_service=admin_service,
-                                       account_pool=accounts, account_source=source)
+    # P6 调度线程（D1/D6）：仅生产挂载；共享 accounts 池 / transport / auths_by_uid
+    # 单例（Go scheduler.Config{Pool: p, Upstream: up} 同构），装配收口在
+    # wiring.build_scheduler + 本文件 production_overrides（与 scripts/sched_run.py
+    # 真跑同一面，cutover 证据即排程路径证据）。构造零副作用；线程真跑整点排程。
+    sch = None
+    sched_thread = None
+    sched_wiring = None
+    if scheduler and prod:
+        from python_migration.unified_api.scheduler import wiring as sched_wiring  # noqa: F811
+        overrides = production_overrides(str(_ROOT), transport)
+        sch = sched_wiring.build_scheduler(
+            __import__("json").loads(raw), pool=accounts, auths_by_uid=auths_by_uid,
+            repo_root=str(_ROOT), **overrides)
+        sched_thread = sched_wiring.start_scheduler_thread(sch)
+        wake_at, wake_kinds = sch.next_wake()
+        _log.info("scheduler started: next wake %s kinds=%s", wake_at, wake_kinds)
+
+        def _stop_scheduler() -> None:
+            sched_wiring.stop_scheduler_thread(sch, sched_thread)
+    app = prod_gateway.build_prod_app(cfg, client, ro, trae_transport=transport,
+                                      activity_log=activity, panel_state=panel_state,
+                                      admin_service=admin_service,
+                                      account_pool=accounts, account_source=source,
+                                      task_ledger=sch.ledger if sch is not None else None,
+                                      checkin_schedule=(sched_wiring.CheckinScheduleView(sch)
+                                                        if sch is not None else None),
+                                      doubao_log_path=str(_ROOT / "data" / "usage_checkin.jsonl"))
+    if sched_thread is not None:
+        app.state.scheduler = sch
+        app.on_event("shutdown")(_stop_scheduler)  # 与 prod_gateway codearts 同款挂法
+    return app
 
 
 def _start_hotload(cfg: prod_config.ProdConfig, accounts: pool_mod.Pool,
@@ -205,6 +242,131 @@ def _load_state(ro: ReadOnlyOsFS, path: str) -> dict:
         return obj if isinstance(obj, dict) else {"endpoints": []}
     except ValueError:
         return {"endpoints": []}
+
+
+# ---- P6 生产装配面（D6 单一收口）----
+# 唯一定义点：build_app_from_disk 挂载（scheduler=True 且 prod=True）与
+# scripts/sched_run.py 真跑共用本收口——cutover 证据即 8900 排程路径证据。
+# 构造零副作用；fn 惰性读盘。不放 scheduler 包内（该包静态红线只许 stdlib import，
+# 而本收口要引 wb2a/CodeArts 等仓内模块），迁出即零白名单改动、不放宽判据。
+
+
+def _load_wb2a(root: Path) -> Any:
+    """惰性载入顶班脚本模块（豆包 HTTP 调用面，D5 平移范围只含守卫链）。
+
+    wb2a_compensate 自己把 scheduler 目录注入 sys.path 后按顶层名导入共享写者，
+    与测试 test_wb2a_ledger_writeback 的载入形态一致；同名模块缓存复用。
+    """
+    mod = sys.modules.get("wb2a_compensate")
+    if mod is not None:
+        return mod
+    import importlib.util
+    path = root / "scripts" / "wb2a_compensation" / "wb2a_compensate.py"
+    spec = importlib.util.spec_from_file_location("wb2a_compensate", str(path))
+    if spec is None or spec.loader is None:
+        raise RuntimeError("wb2a_compensate not loadable: %s" % path)
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["wb2a_compensate"] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+def production_overrides(root: str | Path, transport: Any) -> dict[str, Any]:
+    """真实生产装配面：返回 dict 直接展开进 wiring.build_scheduler 的 **overrides。
+
+    含 transport/upstream（P2 真实调用面）、豆包三 fn + 落账路径（D5 红线闭包）、
+    CodeArts 两 fn（D4，providers.codearts.enabled 门，Go cfg.Providers 同语义）、
+    global_enabled（L7，仅显式 false 关）。D6 单一收口：本文件挂载与
+    scripts/sched_run.py 真跑共用——cutover 证据即 8900 排程路径证据。构造零副作用；
+    fn 惰性读盘。豆包 HTTP 面复用顶班脚本（逐条对齐 wb2a_compensate），不复制红线实现。
+    """
+    root = Path(root)
+    config_raw: dict[str, Any] = {}
+    try:
+        config_raw = json.loads((root / "config.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        pass
+    gp = config_raw.get("global") if isinstance(config_raw.get("global"), dict) else {}
+    raw_on = gp.get("enabled", True)
+    global_enabled = raw_on if isinstance(raw_on, bool) else True
+
+    from python_migration.unified_api.scheduler import upstream_tasks
+    out: dict[str, Any] = {
+        "transport": transport,
+        "global_enabled": global_enabled,
+        "upstream": upstream_tasks.UpstreamTasks(transport,
+                                                global_enabled=global_enabled),
+    }
+
+    # ---- 豆包（D5）：红线守卫链在 doubao_checkin，HTTP 面在 wb2a ----
+    wb = _load_wb2a(root)
+    dcfg = wb.Config()
+
+    def _accounts() -> list[dict]:
+        try:
+            data = json.loads(Path(dcfg.doubao_accounts).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
+        items: list[dict] = []
+        for it in data.get("accounts") or []:
+            if not isinstance(it, dict):
+                continue
+            cookie = str(it.get("cookie") or "")
+            items.append({
+                "name": str(it.get("name") or "unnamed"),
+                "cookie": cookie,
+                "device_id": str(it.get("device_id") or ""),
+                # Go 同款前置：cookie 缺 msToken 拒写（红线守卫位，绝不盲写）。
+                "has_mstoken": bool(wb.doubao_cookie_map(cookie).get("msToken")),
+            })
+        return items
+
+    def _checkin(cookie: str) -> tuple[str, str]:
+        # checkin_fn 契约单参收 cookie；sidecar 的 account（msToken 存储键）与
+        # device_id（query 指纹）按 cookie 回查账号项（与 accounts_fn 同一份文件）。
+        item = next((it for it in _accounts() if it.get("cookie") == cookie), {})
+        return wb.doubao_sidecar_checkin(dcfg, str(item.get("name") or "default"),
+                                         cookie, str(item.get("device_id") or ""))
+
+    out.update({
+        "doubao_accounts_fn": _accounts,
+        "doubao_detail_fn": lambda cookie: wb.doubao_detail(dcfg, cookie),
+        "doubao_checkin_fn": _checkin,
+        "doubao_ledger_path": dcfg.doubao_ledger,
+        "doubao_state_dir": dcfg.state_dir,
+    })
+
+    # ---- CodeArts（D4）：enabled 门 + STS 接管续期（takeover 配置驱动）----
+    providers = config_raw.get("providers") if isinstance(config_raw.get("providers"), dict) else {}
+    ca_cfg = providers.get("codearts")
+    if isinstance(ca_cfg, dict) and ca_cfg.get("enabled"):
+        from python_migration.unified_api import codearts_ide_import, codearts_refresh
+        from python_migration.unified_api.scheduler.codearts_checkin import (
+            ClaimKind, ClaimResult, CodeArtsCheckin)
+        mgr = codearts_refresh.RefreshManager(
+            cred_path=root / str(ca_cfg.get("accounts") or "codearts/accounts.json"),
+            transport=transport,
+            ide_loader=codearts_ide_import.read_ide_credential,
+            key_path=str(root / "data" / ".vaultkey"))
+        takeover = bool(ca_cfg.get("takeover", True))
+
+        def _cred() -> dict:
+            try:
+                return mgr.ensure_fresh(takeover=takeover)
+            except Exception:  # noqa: BLE001  凭据缺/坏：诚实空 dict，claim 落 fail 行
+                return {}
+
+        def _claim() -> Any:
+            cred = _cred()
+            if not cred:
+                return ClaimResult(ClaimKind.FAILED, 0,
+                                   "codearts: 凭据缺失或读取失败")
+            name = str(cred.get("name") or cred.get("access_key_id") or "codearts")
+            return CodeArtsCheckin(transport, cred=cred, account_name=name).claim_daily()
+
+        out["codearts_cred_fn"] = _cred
+        out["codearts_checkin_fn"] = _claim
+    return out
 
 
 # 安全说明（门禁误报依据）：E29 SENSITIVE_ROUTE 命中为 validate_aliases docstring
@@ -279,7 +441,8 @@ def main() -> None:
     validate_aliases(cfg)
     # hotload=True：L2 热载装配随真实入口出门（契约 §6「禁裸 API 先行」——热载能力
     # 与提示文案同批；启动对齐 + auths watch 仅生产、config watch 双模式）。
-    app = build_app_from_disk(prod=is_prod, hotload=True)
+    # scheduler=is_prod：六类排程线程只在生产挂载（影子只读纪律，见 build_app_from_disk）。
+    app = build_app_from_disk(prod=is_prod, hotload=True, scheduler=is_prod)
     import uvicorn
     uvicorn.run(app, host=host, port=port, log_level="warning", access_log=False)
 

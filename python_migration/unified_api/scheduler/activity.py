@@ -22,7 +22,11 @@ _CST = timezone(timedelta(hours=8))
 def _epoch_ms() -> int:
     return int(datetime.now(_CST).timestamp() * 1000)
 
-__all__ = ["ActivityRunner"]
+__all__ = ["ActivityInterrupted", "ActivityRunner"]
+
+
+class ActivityInterrupted(Exception):
+    """gap_fn 返回 False 时抛出：调度中断（stop_event 触发），非业务错误。"""
 
 
 class ActivityRunner:
@@ -37,10 +41,12 @@ class ActivityRunner:
         realm = getattr(a, "realm", "")
         return isinstance(realm, str) and realm.lower() == "global"
 
-    def report(self, a: Any, *, now_ms_fn=None) -> bool:
+    def report(self, a: Any, *, now_ms_fn=None, gap_fn=None) -> bool:
         """Go runActivity 上报段（scheduler.go:715-745）：N 条全发满 → True。
 
         cid 共用（同会话），rid 逐条独立（wb2api-<ms>-r<i>）。任一条失败 break。
+        gap_fn：i<count 时调用（Go sleepCtx(activityReportGap) 的注入缝），
+        返回 False → 抛 ActivityInterrupted（调度器 stop_event 打断）。
         """
         cid = f"wb2api-{int((now_ms_fn or _epoch_ms)())}"
         sent = 0
@@ -50,6 +56,9 @@ class ActivityRunner:
             except Exception:
                 return False
             sent += 1
+            if i < self.report_count and gap_fn is not None:
+                if not gap_fn():
+                    raise ActivityInterrupted()
         return sent == self.report_count
 
     def check_streak(self, a: Any) -> bool:

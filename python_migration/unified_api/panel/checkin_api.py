@@ -95,7 +95,9 @@ def checkin_history_payload(*, base: Path,
 def build_checkin_router(*, base: Path,
                          trae_admin: TraeAdmin | None = None,
                          trae_enabled: bool = True,
-                         codearts_checkin_fn: Callable[[str], Any] | None = None) -> APIRouter:
+                         codearts_checkin_fn: Callable[[str], Any] | None = None,
+                         schedule: Any | None = None,
+                         doubao_log_path: str | None = None) -> APIRouter:
     router = APIRouter()
     checkin_path = Path(base) / "data" / "checkin.json"
 
@@ -114,9 +116,26 @@ def build_checkin_router(*, base: Path,
                      "already": r.get("already"), "fail": r.get("fail"),
                      "results": r.get("results", [])}
                     for r in records]
-        return ok({"workbuddy": {"next": None, "checkins": checkins},
+        # workbuddy.next：接 CheckinScheduleView 真值（D2）；零值→None（omitempty 语义）
+        next_iso: str | None = None
+        if schedule is not None:
+            try:
+                nxt = schedule.next_checkin_at()
+                if nxt is not None and not nxt.is_zero():
+                    next_iso = nxt.isoformat()
+            except Exception:
+                pass
+        # doubao_log.records：真读 usage_checkin.jsonl（D2），倒序 cap 50
+        doubao_records: list[dict[str, Any]] = []
+        if doubao_log_path:
+            try:
+                from python_migration.unified_api.scheduler.checkin_history import doubao_log_records
+                doubao_records = doubao_log_records(doubao_log_path)
+            except Exception:
+                pass
+        return ok({"workbuddy": {"next": next_iso, "checkins": checkins},
                    "doubao": {"enabled": False, "hour": 9, "results": []},
-                   "doubao_log": {"records": []}})
+                   "doubao_log": {"records": doubao_records}})
 
     @router.post("/api/panel/trae/checkin/{account_id}")
     async def trae_checkin(account_id: str) -> JSONResponse:

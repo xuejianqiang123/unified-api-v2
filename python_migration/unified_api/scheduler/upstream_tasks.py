@@ -3,7 +3,9 @@
 逐端点对照 Go upstream/{report,travel,growth_reward,growth_bonus,checkin_activity,client}.go：
   - growth 域（streak/redeem/lottery/heatmap/makeup/buddy/travel）走 chatBase；
   - billing 域（report/user-resource/daily-checkin/activity-status/claim-*）走 billingBase；
-  - 两域统一 BillingHeaders（Python 侧 = business_headers，G19-B 已落）；
+  - 两域统一 BillingHeaders（Go growthJSON travel.go:59 / billingJSON report.go:39
+    同族；Python 侧 = upstream_headers.billing_headers，Bug #4 修复——曾误映射
+    business_headers（CommonHeaders 系无 Authorization）致真实出站 401）；
   - /billing/meter/* 的 global 首选无 /v2、404 回落 /v2（Go billingMeterJSON:1485-1500）。
 错误分类复用 upstream.classify（纯函数），错误正常态判定见 upstream_errors.py。
 零三方依赖、不写四本账、不碰单写者协议文件、不新增 config 开关、import 单向。
@@ -87,7 +89,9 @@ class UpstreamTasks:
         self._billing_cn = billing_base_cn.rstrip("/")
         self._chat_global = (chat_base_global or _GLOBAL_BASE_DEFAULT).rstrip("/")
         self._billing_global = (billing_base_global or _GLOBAL_BASE_DEFAULT).rstrip("/")
-        self._headers_fn = headers_fn or upstream_headers.business_headers
+        # 两域统一 BillingHeaders（Go growthJSON/billingJSON 同族）；headers_fn 可注入
+        # 仅为测试替身，缺省必须是 billing_headers（business_headers 无 Authorization）。
+        self._headers_fn = headers_fn or upstream_headers.billing_headers
         self._now = now_fn or (lambda: datetime.now(_CST))
         self._token_file = token_file
 

@@ -20,11 +20,14 @@ Python 网关（8900）只有 schedule 配置没有执行体，签到/保活断�
 写入边界（硬约束）：
   - 不动生产 8900 网关进程、不写 config.json、不写 data/ 下在用状态文件
     （data/state.json 仅只读取「禁用」标记用于跳过，Go CheckinAll 同语义）；
-  - 允许写的只有三处：
+  - 允许写的只有四处：
       1) auths/*.json      —— keepalive 刷新后的 token 落盘（Go SaveAtomic 同语义；
                              不落盘则刷新轮换后旧 token 失效风险，续期等于白做）
       2) scripts/wb2a_compensation/logs/   —— 运行日志
       3) scripts/wb2a_compensation/state/  —— 「当日已打过写」幂等闸（只记尝试，防重复盲写）
+      4) data/checkin.json + data/usage_checkin.jsonl —— 签到流水（与生产调度器共用
+         同一写者 scheduler/checkin_history.py；面板签到流水页的数据源，补上顶班期
+         「脚本只写自己 logs 不回写」的断档）
 
 依赖：Python 3.8+ 标准库，无第三方包。凭据现读 auths/ 与 doubao2api/accounts.json，
 源码与日志不含任何 token / cookie 明文。
@@ -38,11 +41,25 @@ import datetime as _dt
 import hashlib
 import json
 import os
+import re
 import sys
 import tempfile
 import urllib.error
 import urllib.parse
 import urllib.request
+
+# 共享写者（scheduler/checkin_history.py，标准库模块）：签到流水双写者。
+# 脚本以顶层脚本方式运行，需把 scheduler 目录注入 sys.path 后按顶层名导入。
+_HERE = os.path.dirname(os.path.abspath(__file__))
+_REPO = os.path.dirname(os.path.dirname(_HERE))  # .../unified-api-v2
+_SCHED_DIR = os.path.join(_REPO, "python_migration", "unified_api", "scheduler")
+if _SCHED_DIR not in sys.path:
+    sys.path.insert(0, _SCHED_DIR)
+try:
+    from checkin_history import CheckinHistoryStore, append_checkin_log  # type: ignore
+except ImportError:  # pragma: no cover - 缺写者时不阻断签到动作本身
+    CheckinHistoryStore = None  # type: ignore
+    append_checkin_log = None  # type: ignore
 
 # ---------------------------------------------------------------------------
 # 常量（对齐 Go 冷备 internal/upstream、internal/dbserver/checkin_campaign.go）
@@ -121,6 +138,11 @@ class Config:
         self.state_file = os.environ.get("WB2A_COMP_STATE_FILE") or os.path.join(repo, "data", "state.json")
         self.log_dir = os.environ.get("WB2A_COMP_LOG_DIR") or os.path.join(here, "logs")
         self.state_dir = os.environ.get("WB2A_COMP_STATE_DIR") or os.path.join(here, "state")
+        # 签到流水双写者落点（与生产调度器共用 scheduler/checkin_history.py）。
+        self.checkin_ledger = os.environ.get("WB2A_COMP_CHECKIN_LEDGER") or os.path.join(
+            repo, "data", "checkin.json")
+        self.doubao_ledger = os.environ.get("WB2A_COMP_DOUBAO_LEDGER") or os.path.join(
+            repo, "data", "usage_checkin.jsonl")
 
         self.chat_base = os.environ.get("WB2A_COMP_CHAT_BASE") or CN_CHAT_BASE
         self.billing_base = os.environ.get("WB2A_COMP_BILLING_BASE") or CN_BILLING_BASE
@@ -466,7 +488,7 @@ def meter_path(base_path: str, realm: str):
     return [base_path]
 
 
-def workbuddy_checkin_one(cfg: Config, log: Logger, acct: dict) -> str:
+def workbuddy_checkin_one(cfg: Config, log: Logger, acct: dict) -> dict:
     tag = acct["uid"][:8] or acct["name"]
     realm = acct.get("realm") or "cn"
 
@@ -475,7 +497,7 @@ def workbuddy_checkin_one(cfg: Config, log: Logger, acct: dict) -> str:
         r, d = do_refresh(cfg, log, acct)
         if r == "fail" and acct["expires_at"] - int(_now().timestamp()) < 0:
             log.log("ERROR", "checkin", tag, "fail", "refresh: " + d)
-            return "fail"
+            return {"outcome": "fail", "detail": "refresh: " + d, "credits": None}
         log.log("INFO", "checkin", tag, "pre-refresh-" + r, d)
 
     result = "fail"
@@ -510,41 +532,81 @@ def workbuddy_checkin_one(cfg: Config, log: Logger, acct: dict) -> str:
                                      "PackageEndTimeRangeEnd": (_now() + _dt.timedelta(days=365 * 101))
                                      .strftime("%Y-%m-%d %H:%M:%S")}).encode("utf-8"), METER_TIMEOUT)
     res_note = "resource-read-failed"
+    credits = None
     if st is not None:
         env = parse_envelope(body)
         try:
             accts = ((env or {}).get("data") or {}).get("Response", {}).get("Data", {}).get("Accounts") or []
             remain = sum(int(a.get("CapacityRemain") or 0) for a in accts)
+            credits = remain
             res_note = "credits_remain=%d (raw sum, read-only)" % remain
         except (AttributeError, TypeError, ValueError):
             res_note = "resource-parse-failed"
 
     log.log("INFO" if result != "fail" else "ERROR", "checkin", tag, result,
             (detail + "; " if detail else "") + res_note)
-    return result
+    return {"outcome": result, "detail": detail, "credits": credits}
 
 
 def run_checkin_workbuddy(cfg: Config, log: Logger, gate: DayGate, args) -> int:
     accounts = load_workbuddy_accounts(cfg)
     disabled = load_disabled_uids(cfg)
+    started = _now()
+    results = []
     fails = 0
     for acct in accounts:
         tag = acct["uid"][:8] or acct["name"]
         if acct["uid"] in disabled:
             log.log("INFO", "checkin", tag, "skipped", "disabled in state.json")
+            results.append(_wb_result_entry(acct, "skipped", "disabled in state.json", None))
             continue
         if args.dry_run:
             log.log("INFO", "checkin", tag, "dry-run", "no write")
             continue
         if cfg.strict_failstop and gate.attempted("workbuddy", tag):
             log.log("INFO", "checkin", tag, "skipped", "strict fail-stop: already attempted today")
+            results.append(_wb_result_entry(acct, "skipped", "strict fail-stop: already attempted today", None))
             continue
-        result = workbuddy_checkin_one(cfg, log, acct)
-        if cfg.strict_failstop and result in ("ok", "already", "fail"):
-            gate.mark("workbuddy", tag, result)
-        if result == "fail":
+        r = workbuddy_checkin_one(cfg, log, acct)
+        outcome = r["outcome"]
+        results.append(_wb_result_entry(acct, outcome, r["detail"], r["credits"]))
+        if cfg.strict_failstop and outcome in ("ok", "already", "fail"):
+            gate.mark("workbuddy", tag, outcome)
+        if outcome == "fail":
             fails += 1
+
+    # 流水回写（共享写者 scheduler/checkin_history.py）：workbuddy 批 → CheckinRecord。
+    if results and CheckinHistoryStore is not None:
+        report = {
+            "total": len(results),
+            "ok": sum(1 for r in results if r["status"] == "ok"),
+            "already": sum(1 for r in results if r["status"] == "already"),
+            "fail": sum(1 for r in results if r["status"] == "fail"),
+            "skipped": sum(1 for r in results if r["status"] == "skipped"),
+            "results": results,
+        }
+        try:
+            store = CheckinHistoryStore(cfg.checkin_ledger)
+            store.load()
+            store.append(report, started, _now())
+        except Exception as e:  # 流水回写失败不阻断签到动作本身（顶班保动作优先）
+            log.log("WARN", "checkin", "-", "ledger-write-failed", str(e))
     return 1 if fails else 0
+
+
+def _wb_result_entry(acct: dict, status: str, detail: str, credits) -> dict:
+    """Go CheckinResult 同构（uid/nickname/realm/status/credits?/detail?）。"""
+    entry = {
+        "uid": acct.get("uid") or "",
+        "nickname": acct.get("nickname") or acct.get("name") or "",
+        "realm": acct.get("realm") or "cn",
+        "status": status,
+    }
+    if credits is not None:
+        entry["credits"] = credits
+    if detail:
+        entry["detail"] = detail
+    return entry
 
 
 # ---------------------------------------------------------------------------
@@ -631,6 +693,41 @@ def doubao_sidecar_checkin(cfg: Config, name: str, cookie: str, device_id: str):
     return "ok", "days=%s reward=%s" % (data.get("continuous_days"), data.get("reward_amount"))
 
 
+def _doubao_ledger_row(cfg: Config, name: str, outcome: str, detail: str,
+                       reward=None, days=None) -> None:
+    """豆包逐号 → usage_checkin.jsonl（dbserver checkinResult 同构）。
+
+    status 映射 Go 侧枚举：ok/already/no_campaign/error；其余（skipped/fail/
+    confirming/confirmed）按语义落 error 或 no_campaign。message 原样沿用日志文案。
+    """
+    if append_checkin_log is None:
+        return
+    if outcome in ("ok", "already", "no_campaign"):
+        status = outcome
+    elif outcome == "confirming":
+        status = "error"  # 写已发但未确认——记 error 供面板警示，不伪 ok
+    elif outcome == "confirmed":
+        status = "ok"
+    else:
+        status = "error"  # fail / skipped / 其它
+    if reward is None:
+        m = re.search(r"reward=(\S+)", detail)
+        reward = m.group(1) if m else None
+    if days is None:
+        m = re.search(r"days=(\d+)", detail)
+        days = int(m.group(1)) if m else None
+    row = {"name": name, "status": status, "message": detail, "ts": int(_now().timestamp())}
+    if reward not in (None, ""):
+        row["reward"] = str(reward)
+    if days not in (None, 0):
+        row["days"] = int(days)
+    try:
+        append_checkin_log(cfg.doubao_ledger, row)
+    except Exception as e:  # 流水回写失败不阻断签到动作本身
+        log_warn = "WARN ledger-write-failed: %s" % e
+        print(log_warn, file=sys.stderr, flush=True)
+
+
 def run_checkin_doubao(cfg: Config, log: Logger, gate: DayGate, args) -> int:
     try:
         with open(cfg.doubao_accounts, "r", encoding="utf-8") as f:
@@ -644,18 +741,23 @@ def run_checkin_doubao(cfg: Config, log: Logger, gate: DayGate, args) -> int:
         cookie = item.get("cookie") or ""
         if not cookie:
             log.log("INFO", "checkin", name, "skipped", "no cookie")
+            _doubao_ledger_row(cfg, name, "skipped", "no cookie")
             continue
 
         # 红线第 1 步：先只读查 checked_in_today（详情读失败 → 不写，绝不盲签）
         st, err = doubao_detail(cfg, cookie)
         if st is None:
             log.log("WARN", "checkin", name, "skipped", "detail read failed, skip write (no blind checkin): " + err)
+            _doubao_ledger_row(cfg, name, "skipped", "detail read failed, skip write (no blind checkin): " + err)
             continue
         if not st["has_sign"]:
             log.log("INFO", "checkin", name, "no_campaign", "no daily_signin task in detail")
+            _doubao_ledger_row(cfg, name, "no_campaign", "no daily_signin task in detail")
             continue
         if st["checked_in"]:
             log.log("INFO", "checkin", name, "already", "checked_in_today=true (read guard)")
+            _doubao_ledger_row(cfg, name, "already", "checked_in_today=true (read guard)",
+                               days=st.get("continuous"))
             continue
         if args.dry_run:
             log.log("INFO", "checkin", name, "dry-run", "unchecked, would write once (no write)")
@@ -667,11 +769,15 @@ def run_checkin_doubao(cfg: Config, log: Logger, gate: DayGate, args) -> int:
             log.log("INFO", "checkin", name, "skipped",
                     "write already attempted today at %s outcome=%s (fail-stop, no blind retry)"
                     % (prev.get("at"), prev.get("outcome")))
+            _doubao_ledger_row(cfg, name, "skipped",
+                               "write already attempted today at %s outcome=%s (fail-stop, no blind retry)"
+                               % (prev.get("at"), prev.get("outcome")))
             continue
 
         # Go 同款前置：cookie 缺 msToken 时拒写（缺签名上下文，写了必 710010702）
         if not doubao_cookie_map(cookie).get("msToken"):
             log.log("WARN", "checkin", name, "skipped", "cookie missing msToken, refuse write")
+            _doubao_ledger_row(cfg, name, "skipped", "cookie missing msToken, refuse write")
             continue
 
         outcome, detail = doubao_sidecar_checkin(cfg, name, cookie, item.get("device_id") or "")
@@ -679,6 +785,7 @@ def run_checkin_doubao(cfg: Config, log: Logger, gate: DayGate, args) -> int:
         log.log("ERROR" if outcome == "fail" else "INFO", "checkin", name, outcome, detail)
 
         if outcome == "fail":
+            _doubao_ledger_row(cfg, name, "fail", detail)
             fails += 1
             continue
 
@@ -686,10 +793,14 @@ def run_checkin_doubao(cfg: Config, log: Logger, gate: DayGate, args) -> int:
         st2, err2 = doubao_detail(cfg, cookie)
         if st2 is None:
             log.log("WARN", "checkin", name, "confirming", "write submitted, read-back failed: " + err2)
+            _doubao_ledger_row(cfg, name, "confirming", "write submitted, read-back failed: " + err2)
         elif st2["checked_in"]:
             log.log("INFO", "checkin", name, "confirmed", "checked_in_today=true after write")
+            _doubao_ledger_row(cfg, name, "confirmed", "checked_in_today=true after write",
+                               days=st2.get("continuous"))
         else:
             log.log("WARN", "checkin", name, "confirming", "write submitted, detail not yet checked_in")
+            _doubao_ledger_row(cfg, name, "confirming", "write submitted, detail not yet checked_in")
     return 1 if fails else 0
 
 

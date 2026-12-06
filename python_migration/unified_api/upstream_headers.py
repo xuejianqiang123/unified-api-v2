@@ -36,7 +36,7 @@ __all__ = [
     "ORIGIN_REFERER_CN", "ORIGIN_REFERER_GLOBAL",
     "derive_account_stable_id", "common_headers", "refresh_headers",
     "origin_referer_for", "accept_language_for", "user_agent_for",
-    "device_token_for", "business_headers",
+    "device_token_for", "business_headers", "billing_headers",
 ]
 
 # G19-B：X-Device-Token 文件兜底的 5 分钟缓存（Go device_token.go:20-66 逐字镜像）。
@@ -86,6 +86,47 @@ def business_headers(a: auth.Auth, *, client_version: str = "", cli_version: str
     """
     headers = common_headers(a, client_version=client_version, cli_version=cli_version,
                              global_enabled=global_enabled)
+    token = device_token_for(a, client_token=client_token, token_file=token_file,
+                             now_fn=now_fn)
+    if token:
+        headers["X-Device-Token"] = token
+    return headers
+
+
+def billing_headers(a: auth.Auth, *, client_version: str = "", cli_version: str = "",
+                    global_enabled: bool = True, client_token: str = "",
+                    token_file: str = "", now_fn=None) -> dict[str, str]:
+    """Go BillingHeaders（headers.go:406-432）逐字：billing/growth 两域统一头族。
+
+    与 CommonHeaders 系（business_headers）的**本质差异**（保真项，勿顺手统一）：
+    - ``Authorization: Bearer`` + access_token 首位（billingJSON/growthJSON 全部携带；
+      缺失上游按「登录态已失效」401 拒绝——Bug #4 实证）；
+    - UA 单段 billingUA ``WorkBuddy/<clientVersion>``（无平台段/CLI 段，官方
+      banner/check-in 白名单形态；Go billingUA 在 client_name="SaaS" 时不设 UA，
+      Python 侧无 client_name 归属概念，同 wb2a_compensate.billing_headers 口径）；
+    - 无 Origin/Referer/X-Requested-With/X-Machine-ID/X-Machine/X-Session-ID
+      （billing 域不走 CommonHeaders，headers.go:412 注释明示单独注入 Accept-Language）；
+    - X-User-Id / X-Enterprise-Id + X-Tenant-Id / X-Domain 按 Go :418-428 非空才注；
+    - 设备 token 与 business 同源三档（Go injectDeviceToken billing 域同样注入）。
+    cli_version 形参只为签名兼容 headers_fn 注入口，billingUA 不含 CLI 段（Go 同）。
+    """
+    cv = (client_version or DEFAULT_CLIENT_VERSION).strip() or DEFAULT_CLIENT_VERSION
+    headers = {
+        "Authorization": "Bearer " + auth.access_token_value(a),
+        "Accept": "application/json",
+        "Content-Type": "application/json",
+        "X-CodeBuddy-Request": "1",
+        "Accept-Language": accept_language_for(a, global_enabled),
+        "User-Agent": f"WorkBuddy/{cv}",
+    }
+    if a.uid:  # Go :418-420
+        headers["X-User-Id"] = a.uid
+    if a.enterprise_id:  # Go :421-425（双头同值）
+        headers["X-Enterprise-Id"] = a.enterprise_id
+        headers["X-Tenant-Id"] = a.enterprise_id
+    d = auth.domain_value(a)  # Go :426-428
+    if d:
+        headers["X-Domain"] = d
     token = device_token_for(a, client_token=client_token, token_file=token_file,
                              now_fn=now_fn)
     if token:

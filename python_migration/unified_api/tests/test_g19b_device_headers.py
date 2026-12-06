@@ -77,6 +77,32 @@ def test_device_token_file_fallback_and_cache(tmp_path):
     assert "X-Device-Token" not in uh.business_headers(_acc(uid="u1"), **kw)
 
 
+def test_billing_headers_go_field_fidelity_and_boundaries():
+    # Go BillingHeaders（headers.go:406-432）逐字：Authorization Bearer 首位 +
+    # Accept + Content-Type + X-CodeBuddy-Request + Accept-Language + 单段 billingUA
+    # + X-User-Id + X-Enterprise-Id/X-Tenant-Id + X-Domain + 设备 token；
+    # **不走 CommonHeaders**：无 Origin/Referer/X-Requested-With/X-Machine-ID/X-Session-ID。
+    h = uh.billing_headers(_acc(uid="u1", realm="global", access_token="tok",
+                                enterprise_id="ent-1", domain="www.workbuddy.ai"),
+                           global_enabled=True)
+    assert h["Authorization"] == "Bearer tok"
+    assert h["Accept"] == "application/json" and h["Content-Type"] == "application/json"
+    assert h["X-CodeBuddy-Request"] == "1"
+    assert h["Accept-Language"] == "en-US"
+    assert h["User-Agent"] == "WorkBuddy/5.5.4"  # billingUA 单段（无 CLI 段、无平台段）
+    assert h["X-User-Id"] == "u1"
+    assert h["X-Enterprise-Id"] == "ent-1" and h["X-Tenant-Id"] == "ent-1"
+    assert h["X-Domain"] == "www.workbuddy.ai"
+    assert "Origin" not in h and "X-Requested-With" not in h
+    assert "X-Machine-ID" not in h and "X-Session-ID" not in h
+    # 设备 token 三档与 business 同源（Go injectDeviceToken billing 域同样注入）。
+    per = uh.billing_headers(_acc(uid="u1", device_token="acct"), client_token="c")
+    assert per["X-Device-Token"] == "acct"
+    # uid 空不注 X-User-Id（Go :418）；enterprise 空不注双头（Go :421-425）。
+    anon = uh.billing_headers(_acc(uid=""))
+    assert "X-User-Id" not in anon and "X-Enterprise-Id" not in anon
+
+
 def test_refresh_headers_never_carries_device_token():
     h = uh.refresh_headers(_acc(uid="u1", device_token="acct", refresh_token="rt"))
     assert "X-Device-Token" not in h

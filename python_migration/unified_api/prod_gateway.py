@@ -110,7 +110,10 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
                    account_pool: Any = None,
                    account_source: Any = None,
                    daily_budget: Any = None,
-                   codearts_cool: Any = None) -> FastAPI:
+                   codearts_cool: Any = None,
+                   task_ledger: Any = None,
+                   checkin_schedule: Any = None,
+                   doubao_log_path: str | None = None) -> FastAPI:
     """构造生产 FastAPI app。依赖全部注入，便于 FakeTransport 测试。
 
     activity_log：请求流水写者（面板 M3 前置）。生产模式由 prod_server 注入；
@@ -130,6 +133,12 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
     codearts_cool：1-06 codearts 冷却闸（CodeArtsCooldown，进程态）。默认现场构造
     并注入默认 dispatcher（跨请求保持 429 冷却窗口）；注入 dispatcher 时由注入方
     自行接线；测试可注入受控 now 的实例。
+    task_ledger：D8 任务运行台账（taskledger.Store）。注入 → /status 写 task_ledger
+    键块；None → 不写键（Go nil 同）。
+    checkin_schedule：签到排程视图（wiring.CheckinScheduleView）。注入 → /checkin
+    的 workbuddy.next 接真值；None → null（omitempty 语义）。
+    doubao_log_path：豆包逐号流水 usage_checkin.jsonl 路径（D2）。注入 → /checkin
+    的 doubao_log.records 真读；None → 空列表。
     """
     app = FastAPI(title="unified-api prod S4-3", docs_url=None, redoc_url=None)
     # 账号池接线批地基 PR1：账号源挂 app.state 供 step③ dispatch 穿线与运维观测；
@@ -422,7 +431,8 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
             **status_view.build_go_status(
                 cfg, account_pool=account_pool, relay_pool=pool,
                 trae_wired=bool(isinstance(trae_cfg, dict) and trae_cfg.get("enabled")),
-                daily=daily),  # L8：/status daily_budget 真值（恒零占位接真）
+                daily=daily,  # L8：/status daily_budget 真值（恒零占位接真）
+                task_ledger=task_ledger),  # D8：任务运行台账（None 不写键）
             "ok": True,
             "mode": "prod",
             "config": cfg.to_log(),
@@ -589,33 +599,41 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
     from python_migration.unified_api import panel_credits
     _quota_transport = _QuotaTransport(timeout_seconds=25.0)
     _doubao_quota_client = doubao_quota.DoubaoQuotaClient(_quota_transport)
-    # Loomy(3s)/CodeArts(4s) 现查上游：与 Go panel_loomy.go:92 / panel_codearts.go:48 同口径，
+    # Loomy(2s)/CodeArts(2s) 现查上游：与 Go panel_loomy.go:92 / panel_codearts.go:48 同口径，
     # 独立短超时 transport，慢/失败带 error 不拖整页。WorkBuddy 读 pool.list_status() 的
     # credits（Go panel.go:164-167 的 Pool.List()），无需网络。
-    _loomy_credit_transport = _QuotaTransport(timeout_seconds=3.0)
-    _codearts_credit_transport = _QuotaTransport(timeout_seconds=4.0)
+    # 超时 2s = 冷启动下限（原 Loomy 3s/CodeArts 4s 串行堆积到 9s/4s）。
+    _loomy_credit_transport = _QuotaTransport(timeout_seconds=2.0)
+    _codearts_credit_transport = _QuotaTransport(timeout_seconds=2.0)
 
     def _extra_quota() -> dict[str, list[dict[str, Any]]]:
         import json as _json
         from python_migration.unified_api import vault
         out: dict[str, list[dict[str, Any]]] = {}
-        # ---- Loomy：loomy/accounts.json → points-summary ----
+        # ---- Loomy：loomy/accounts.json → points-summary（逐账号并行，非串行堆积）----
         try:
             _lm = _json.loads((Path(panel.base) / "loomy" / "accounts.json").read_bytes())
             _lm_accs = _lm.get("accounts") if isinstance(_lm, dict) else None
         except Exception:
             _lm_accs = None
+        _lm_accs = [a for a in (_lm_accs or []) if isinstance(a, dict)]
         _lm_rows: list[dict[str, Any]] = []
-        for a in (_lm_accs or []):
-            if not isinstance(a, dict):
-                continue
-            name = str(a.get("name") or "")
-            pts = panel_credits.fetch_loomy_points(_loomy_credit_transport, str(a.get("cookie") or ""))
-            row: dict[str, Any] = {"name": name, "remaining": pts.get("permanent"),
-                                   "total": pts.get("daily")}
-            if pts.get("err"):
-                row["error"] = pts["err"]
-            _lm_rows.append(row)
+        if _lm_accs:
+            from concurrent.futures import ThreadPoolExecutor
+
+            def _fetch_one(a):
+                name = str(a.get("name") or "")
+                pts = panel_credits.fetch_loomy_points(
+                    _loomy_credit_transport, str(a.get("cookie") or ""))
+                row: dict[str, Any] = {"name": name, "remaining": pts.get("permanent"),
+                                       "total": pts.get("daily")}
+                if pts.get("err"):
+                    row["error"] = pts["err"]
+                return row
+
+            # 并行查全部账号：总耗时 ≈ 单个最慢（2s 超时），非 N×2s 累加。
+            with ThreadPoolExecutor(max_workers=min(8, len(_lm_accs))) as ex:
+                _lm_rows = list(ex.map(_fetch_one, _lm_accs))
         out["loomy"] = _lm_rows
         # ---- CodeArts：vault 凭据 → statistics/plugin → Summarize ----
         try:
@@ -682,7 +700,9 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
     # 旧面板批6 签到类（红线裁定）：C5 只读真做 / A9 trae 转发 / B12+C6 诚实 503 不盲写。
     app.include_router(checkin_api.build_checkin_router(
         base=Path(panel.base), trae_admin=_trae_forwarder, trae_enabled=_trae_on,
-        codearts_checkin_fn=None))  # 生产不注入签到 fn：禁盲写消耗签到资格
+        codearts_checkin_fn=None,  # 生产不注入签到 fn：禁盲写消耗签到资格
+        schedule=checkin_schedule,  # D2：workbuddy.next 接排程真值（None → null）
+        doubao_log_path=doubao_log_path))  # D2：豆包逐号流水真读（None → 空）
 
     # M2 relay 管理端点组（契约 §1.4/§3）：路由组 + 审计接线。写路径唯一——
     # HTTP → 本路由组 → 进程内 Pool 方法 → _save_locked（单写者 A 方案，

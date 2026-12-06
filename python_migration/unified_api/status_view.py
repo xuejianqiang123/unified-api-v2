@@ -179,11 +179,14 @@ def provider_status(cfg: prod_config.ProdConfig, *, account_pool: Any = None,
 
 def build_go_status(cfg: prod_config.ProdConfig, *, account_pool: Any = None,
                     relay_pool: Any = None, trae_wired: bool = False,
-                    daily: Any = None) -> dict[str, Any]:
+                    daily: Any = None,
+                    task_ledger: Any = None) -> dict[str, Any]:
     """Go /status 键块（handler_status.go:35-91）。account_pool=None → 空池诚实零值。
 
     daily（L8 budget.DailyBudget|None）：注入 → daily_budget 取 snapshot 真值
     （Go handler_status.go:74-79 同位）；None → 恒零值如实。
+    task_ledger（taskledger.Store|None）：注入 → task_ledger 键块写 runs/retry
+    （Go taskLedgerStatus 同形）；None → 不写键（Go nil 同）。
     """
     rows = account_pool.list_status() if account_pool is not None else []
     c_all = account_pool.counts("") if account_pool is not None else {}
@@ -212,8 +215,14 @@ def build_go_status(cfg: prod_config.ProdConfig, *, account_pool: Any = None,
         "redis_mode": "noop",  # 未接线（空→"noop"，Go handler_status.go:41-44 同）
         "cost_explore": {"events_total": events, "per_model": per_model},
         "daily_budget": daily_block,
-        # task_ledger 未接线：**不写键**（Go taskLedgerStatus()==nil 同，老形状不变）。
     }
+    if task_ledger is not None:
+        runs = task_ledger.Runs()
+        retry = task_ledger.RetryStates()
+        body["task_ledger"] = {
+            "runs": {k: v.as_dict() for k, v in runs.items()},
+            "retry": {k: v.as_dict() for k, v in retry.items()},
+        }
     ps = provider_status(cfg, account_pool=account_pool, relay_pool=relay_pool,
                          trae_wired=trae_wired)
     if ps:

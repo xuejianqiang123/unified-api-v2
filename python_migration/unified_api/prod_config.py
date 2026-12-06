@@ -27,8 +27,8 @@
 
 config.json 七段死键分段处置（G4，禁整段盲删——键面全部保留，逐段标注状态）：
 - metrics     **活配置**（本模块消费 enabled → /metrics 条件注册，L5 环4）；
-- schedule    **已知关闭**：六类排程键留面，调度器未移植——A' 调度器（任务 #3 Spec）
-  落地后接线；接线前键存在但不生效，Go 侧为真消费（cmd/server + cmd/activity）；
+- schedule    **已接线**（P6 生产装配）：六类排程键 → scheduler/wiring.py build_scheduler
+  消费（spec 与 config.json schedule 真值一致），生产 8900 后台线程挂 Scheduler.run()；
 - budget      **活配置**（任务 #7 L8 整链接线）：daily_credit_limit → budget.py
   当日积分预算闸（/status daily_budget 真值同源）；
 - admin       **部分消费**（enabled/audit_* 已接 L4 急救端点）；audit_file 路径按契约

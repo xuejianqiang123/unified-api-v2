@@ -1,5 +1,15 @@
 # WB2A 调度补偿（包 A 过渡顶班）
 
+> **已退役（2026-12-06）**：三个计划任务 WB2A-Checkin-0900 / WB2A-Checkin-2100 /
+> WB2A-Keepalive-2200 已注销（`unregister_tasks.ps1`，PowerShell cmdlet 形态，
+> `Get-ScheduledTask` 核对三任务消失）。接棒者：Python 调度器 `python_migration/
+> unified_api/scheduler/`（六类排程在 8900 prod_server 进程内按 `config.json`
+> schedule 真跑；一次性触发走 `scripts/sched_run.py <kind>`）。退役依据：cutover
+> 四轮真实验证通过（`docs/plans/调度器接线与签到流水回写-实现计划-20261205.md`
+> 步骤 6，2026-12-06），流水回写两文件与面板实时恢复。脚本与 logs/state 保留
+> 留证，不再被任何计划任务调用；`wb2a_compensate.py` 的豆包 DayGate 状态文件
+> 与调度器共用（红线链语义不变）。
+
 Go 调度器（六类定时任务）随 Go 全面退役（2026-11-29）消失，Python 网关只有
 `config.json` 的 `schedule` 配置、没有执行体（缺口台账 L1，P0）。本目录是 A'
 （Python 移植）落地前的**最小补偿顶班**：外部 Windows 计划任务 + 一个自包含脚本，

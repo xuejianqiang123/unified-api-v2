@@ -212,6 +212,40 @@ def test_travel_status_depart_claim_call_order():
     assert tr.calls[2]["url"].endswith("/activity/growth/buddy/travel/claim")
 
 
+# ---- 头族保真（Bug #4）：BillingHeaders = Authorization Bearer + 单段 billingUA ----
+
+def test_billing_call_carries_bearer_and_billing_ua():
+    # Go billingJSON（report.go:39）→ BillingHeaders（headers.go:406）：Authorization
+    # Bearer 首位、UA 单段 billingUA、X-User-Id；**不走 CommonHeaders**（无
+    # X-Machine-ID/X-Requested-With）。Bug #4 曾误用 business_headers（无 Authorization）
+    # → 真实出站 401「登录态已失效」。
+    tasks, tr = _tasks([_ok()])
+    tasks.daily_checkin(_acct(uid="u1"))
+    h = tr.calls[0]["headers"]
+    assert h.get("Authorization") == "Bearer t", f"🔴 billing 出站缺 Authorization: {sorted(h)}"
+    assert h.get("X-User-Id") == "u1"
+    assert h.get("User-Agent") == "WorkBuddy/5.5.4"  # billingUA 单段，无 CLI 段
+    assert "X-Machine-ID" not in h and "X-Requested-With" not in h
+
+
+def test_growth_call_also_carries_bearer_authorization():
+    # Go growthJSON（travel.go:59）同走 BillingHeaders：growth 域同样带 Bearer（两域统一）。
+    tasks, tr = _tasks([_ok({"streak": {"days": 1}})])
+    tasks.growth_streak(_acct(uid="u1"))
+    assert tr.calls[0]["headers"].get("Authorization") == "Bearer t"
+
+
+def test_billing_headers_enterprise_domain_and_global_language():
+    a = auth.Auth(uid="u1", realm="global", access_token="t",
+                  enterprise_id="ent-1", domain="www.workbuddy.ai")
+    tasks, tr = _tasks([_ok()])
+    tasks.daily_checkin(a)
+    h = tr.calls[0]["headers"]
+    assert h["X-Enterprise-Id"] == "ent-1" and h["X-Tenant-Id"] == "ent-1"
+    assert h["X-Domain"] == "www.workbuddy.ai"
+    assert h["Accept-Language"] == "en-US"
+
+
 # ---- 错误分类 / 信封 ----
 
 def test_business_code_nonzero_raises_task_error():
