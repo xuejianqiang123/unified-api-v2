@@ -108,15 +108,20 @@ def build_runtime_router(state: PanelState, *, counter: InFlightCounter,
         # G23⑤ 启动快照：读内存视图（POST/启动时值），改档必须重启才生效
         #（Go providerOrderView 同款，消除「活文件」假象）；补齐只在本出口。
         order, source = provider_order.view_order(order_view, aliases, order_path)
+        # 同步 I/O 放线程，不阻塞事件循环（last5m_summary 逐行解析 activity.jsonl、
+        # snapshot 读盘）。
+        import anyio
+        last5m = await anyio.to_thread.run_sync(lambda: last5m_summary(activity_path))
+        snap = await anyio.to_thread.run_sync(usage.snapshot) if usage is not None else None
         data: dict[str, Any] = {
             "in_flight": shape_in_flight(counter.snapshot()),
-            "last5m": last5m_summary(activity_path),
+            "last5m": last5m,
             "selection_mode": selection_mode_of(pool_cfg),
             "provider_order": {"order": order, "source": source},
         }
-        if usage is not None:
+        if snap is not None:
             # L5 读面（Go panel.go:139）：snapshot 顺手落盘（读时才写，IO 不进请求路径）。
-            data["usage"] = usage.snapshot()
+            data["usage"] = snap
         return ok(data)
 
     @router.post("/api/panel/provider-order")

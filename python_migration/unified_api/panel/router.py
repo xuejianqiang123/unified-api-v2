@@ -103,7 +103,10 @@ def build_panel_router(state: PanelState) -> APIRouter:
         # 五池只读聚合：任何单池失败已在 views 内逐池兜底（exists:false），
         # 此处再兜一层未归一化异常——出现即登记（打日志），不允许吞（契约 §1.2）。
         try:
-            data = views.aggregate(state.base)
+            # 同步 I/O 放线程，不阻塞事件循环（aggregate 读 5 池 JSON + codearts 解密
+            # + workbuddy 目录扫描，是刷新页面「好几秒才出结果」的主因）。
+            import anyio
+            data = await anyio.to_thread.run_sync(lambda: views.aggregate(state.base))
             # dispatch_wired 接线真值（契约修订 v1.7.2，只增不改）：单一事实源 =
             # prod_dispatch.DISPATCH_WIRED（禁止此处硬编码副本）；既有字段形状不动。
             data["dispatch_wired"] = dict(prod_dispatch.DISPATCH_WIRED)

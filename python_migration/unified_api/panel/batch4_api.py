@@ -88,13 +88,19 @@ def build_batch4_router(*, base: Path, cfg: Any, counter: Any = None,
     @router.get("/api/panel/overview")
     async def overview(req: Request) -> JSONResponse:
         # 复用 runtime 只读快照（in_flight/last5m/selection_mode/provider_order/usage）
+        # 同步 I/O 放线程，不阻塞事件循环（否则刷新并发打 /accounts+/quota+/logs 会
+        # 卡住整个进程，含 /v1/chat/completions —— 用户实测「刷新页面 API 短暂不可用」）。
+        import anyio
+        last5m = await anyio.to_thread.run_sync(
+            lambda: runtime_api.last5m_summary(data_dir / "activity.jsonl"))
+        snap = await anyio.to_thread.run_sync(usage.snapshot) if usage is not None else None
         data: dict[str, Any] = {
             "in_flight": runtime_api.shape_in_flight(counter.snapshot()) if counter is not None else {},
-            "last5m": runtime_api.last5m_summary(data_dir / "activity.jsonl"),
+            "last5m": last5m,
             "selection_mode": runtime_api.selection_mode_of(pool_cfg),
         }
-        if usage is not None:
-            data["usage"] = usage.snapshot()
+        if snap is not None:
+            data["usage"] = snap
         return ok(data)
 
     @router.get("/api/panel/logs")

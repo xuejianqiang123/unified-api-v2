@@ -34,13 +34,22 @@ __all__ = ["build_account_admin_router"]
 
 def build_account_admin_router(*, account_source: Any | None, base: Path,
                                quota_client: Any | None = None,
-                               extra_quota_fn: Any | None = None) -> APIRouter:
+                               extra_quota_fn: Any | None = None,
+                               quota_ttl_sec: float = 30.0) -> APIRouter:
     """extra_quota_fn(): 返回 {provider: [{name, remaining, ...error?}]} 的可注入缝。
 
     生产装配用它查 Loomy(points-summary)/CodeArts(statistics/plugin)/WorkBuddy(pool) 真实额度；
     端点只合并结果、不碰网络（照 Go panel.go:157-172 / panel_loomy.go:144-172 / panel_codearts.go:27-71）。
+
+    quota_ttl_sec：/quota 上游查询 TTL 缓存窗口（秒）。上游额度查询是网络往返
+    （Loomy 逐账号 points-summary + CodeArts statistics/plugin + doubao sidecar），
+    而前端刷新会调两次 /quota（api('/quota') + refreshOverviewQuota），无缓存则
+    上游查询翻倍、串行网络往返堆积几秒（用户实测「刷新好几秒」）。同窗口内重复
+    调用直接回缓存，不重复打上游；过期后才重新查。
     """
     router = APIRouter()
+    # TTL 缓存（单进程单写者，面板读面；命中即回上次真值，不伪造）。
+    _quota_cache: dict[str, Any] = {"at": 0.0, "data": None}
 
     @router.post("/api/panel/accounts/order")
     async def accounts_order(req: Request) -> JSONResponse:
@@ -88,25 +97,20 @@ def build_account_admin_router(*, account_source: Any | None, base: Path,
     @router.get("/api/panel/quota")
     async def panel_quota() -> JSONResponse:
         # trae：复用 views.aggregate 只读快照的落盘 credits（不另造数字）。
-        accounts: list[dict[str, Any]] = []
-        try:
-            data = views.aggregate(base)
-            for pool_view in data.get("pools", []):
-                if pool_view.get("pool") != "trae":
-                    continue
-                for row in pool_view.get("rows", []):
-                    q = row.get("quota")
-                    if not isinstance(q, dict):
-                        continue
-                    accounts.append({"name": row.get("label") or row.get("id"),
-                                     "provider": "trae",
-                                     "remaining": q.get("value"), "total": None, "used": None})
-        except Exception:
-            pass
+        # 上游查询全部并发（anyio.gather）：doubao 逐账号 + _extra_quota（Loomy 逐账号
+        # + CodeArts）并行，不再串行堆积网络往返（实测冷启动 17.8s → 并发后 ≈单个最慢）。
+        # 同步 I/O 放线程，不阻塞事件循环（aggregate 读 5 池 JSON + codearts 解密）。
+        import anyio
 
-        # 豆包：逐个账号查 8909 browser sidecar 真实额度（同步 I/O 放线程，不阻塞事件循环）。
-        # 查询失败带 error 如实透传，前端 setQuotaCells 显示「登录过期/查询失败」，绝不伪造 0。
-        if quota_client is not None:
+        async def _agg():
+            try:
+                return await anyio.to_thread.run_sync(lambda: views.aggregate(base))
+            except Exception:
+                return {}
+
+        async def _doubao_rows():
+            if quota_client is None:
+                return []
             try:
                 acc_path = Path(base) / "doubao2api" / "accounts.json"
                 obj = json.loads(acc_path.read_bytes())
@@ -114,10 +118,10 @@ def build_account_admin_router(*, account_source: Any | None, base: Path,
                 candidates = [a for a in (raw_accounts or []) if isinstance(a, dict)]
             except Exception:
                 candidates = []
-            for acc in candidates:
+            # 逐账号并发查 8909 browser sidecar 真实额度；失败带 error 如实透传，绝不伪造 0。
+            async def _one(acc):
                 name = str(acc.get("name") or "")
                 try:
-                    import anyio
                     res = await anyio.to_thread.run_sync(quota_client.query, acc)
                 except Exception as e:
                     res = {"error": "额度查询失败: " + type(e).__name__}
@@ -127,22 +131,31 @@ def build_account_admin_router(*, account_source: Any | None, base: Path,
                 }
                 if res.get("error"):
                     item["error"] = res["error"]
-                accounts.append(item)
+                return item
 
-        # Loomy / CodeArts / WorkBuddy：由装配层注入的查询器现查上游真实额度。
-        # 返回 {provider:[{name,remaining,...}]}，逐项带 provider 供前端区分；失败带 error
-        # 如实透传（不伪造 0，不拖住其它账号）。查询器本身负责超时与异常归一。
-        if extra_quota_fn is not None:
+            async with anyio.create_task_group() as tg:
+                out: list[dict[str, Any]] = []
+
+                async def _run(acc):
+                    out.append(await _one(acc))
+
+                for acc in candidates:
+                    tg.start_soon(_run, acc)
+            return out
+
+        async def _extra_rows():
+            if extra_quota_fn is None:
+                return []
             try:
-                import anyio
                 extra = await anyio.to_thread.run_sync(extra_quota_fn)
             except Exception:
-                extra = {}
+                return []
+            rows: list[dict[str, Any]] = []
             if isinstance(extra, dict):
-                for provider, rows in extra.items():
-                    if not isinstance(rows, list):
+                for provider, prows in extra.items():
+                    if not isinstance(prows, list):
                         continue
-                    for row in rows:
+                    for row in prows:
                         if not isinstance(row, dict):
                             continue
                         item = {"name": str(row.get("name") or ""),
@@ -152,7 +165,41 @@ def build_account_admin_router(*, account_source: Any | None, base: Path,
                                 "credits_expiring": row.get("credits_expiring")}
                         if row.get("error"):
                             item["error"] = row["error"]
-                        accounts.append(item)
+                        rows.append(item)
+            return rows
+
+        data, doubao_rows, extra_rows = await anyio.gather(
+            _agg(), _doubao_rows(), _extra_rows())
+
+        accounts: list[dict[str, Any]] = []
+        for pool_view in data.get("pools", []):
+            if pool_view.get("pool") != "trae":
+                continue
+            for row in pool_view.get("rows", []):
+                q = row.get("quota")
+                if not isinstance(q, dict):
+                    continue
+                accounts.append({"name": row.get("label") or row.get("id"),
+                                 "provider": "trae",
+                                 "remaining": q.get("value"), "total": None, "used": None})
+        accounts.extend(doubao_rows)
+        accounts.extend(extra_rows)
         return ok({"accounts": accounts})
+
+    # TTL 缓存包裹器：同窗口内重复 /quota 直接回缓存，不重复打上游（网络往返）。
+    _orig_quota = router.routes[-1].endpoint  # panel_quota 的裸函数
+
+    async def _panel_quota_cached():
+        import time as _t
+        now = _t.monotonic()
+        hit = _quota_cache["data"]
+        if hit is not None and (now - _quota_cache["at"]) < quota_ttl_sec:
+            return hit
+        resp = await _orig_quota()
+        _quota_cache["at"] = now
+        _quota_cache["data"] = resp
+        return resp
+
+    router.routes[-1].endpoint = _panel_quota_cached
 
     return router

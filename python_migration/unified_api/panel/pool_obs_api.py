@@ -64,12 +64,17 @@ def build_pool_obs_router(*, account_source: Any | None, base: Path,
 
     @router.get("/api/panel/activity")
     async def panel_activity() -> JSONResponse:
-        return ok(runtime_api.last5m_summary(activity_path))
+        # 同步 I/O 放线程，不阻塞事件循环（last5m_summary 逐行解析 activity.jsonl）。
+        import anyio
+        return ok(await anyio.to_thread.run_sync(
+            lambda: runtime_api.last5m_summary(activity_path)))
 
     @router.get("/api/panel/usage")
     async def panel_usage() -> JSONResponse:
         if usage is None:
             return ok({"accounts": [], "note": "用量账本未接线"})
-        return ok(usage.snapshot())
+        # 同步 I/O 放线程，不阻塞事件循环（snapshot 读盘）。
+        import anyio
+        return ok(await anyio.to_thread.run_sync(usage.snapshot))
 
     return router
