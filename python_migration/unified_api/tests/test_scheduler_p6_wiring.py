@@ -423,6 +423,11 @@ def test_codearts_double_record_and_guard(tmp_path):
     sch.run_manual("checkin")
     recs = store.snapshot()
     assert len(recs) == 2  # 先单记录（extras 内）后批记录（on_checkin_done）
+    # 时间戳口径回归（2026-12-06 Z-quirk 修复）：批记录与 extras 单记录同用 sch.now
+    # （_CST 带时区）；批记录不得再走 naive→UTC 贴 Z——面板按本地渲染即 +8h 错位。
+    for _r in recs:
+        assert _r["started_at"].endswith("+08:00"), _r["started_at"]
+        assert _r["finished_at"].endswith("+08:00"), _r["finished_at"]
     single, batch = recs
     assert (single["total"], single["ok"], single["skipped"]) == (1, 1, 0)
     row = single["results"][0]
@@ -719,3 +724,26 @@ def test_prod_server_scheduler_mount_smoke(monkeypatch):
     # with 退出 → shutdown 钩子 stop() + join 干净
     assert sch.stop_event.is_set(), "停机必须 sch.stop()"
     assert started.get("joined") is True, "停机必须 join 调度线程"
+
+
+# ---- 18. 豆包 extra 三 fn 齐备门（2026-12-07 禁用豆包签到配套）----
+
+def test_doubao_extra_gated_on_all_three_fns(tmp_path):
+    """缺 doubao_checkin_fn（checkin_enabled=false 时 production_overrides 不注入）
+    → 豆包 extra 整个不装：零签到写、零 usage 流水、零日详情轮询。
+    三 fn 齐备才装——与 production_overrides 豆包门配对（test_prod_server 同名判据）。
+
+    🔴 失效注入：wiring 去掉 `doubao_checkin_fn is not None` 判断 → 缺 fn 也装 extra → 红。
+    """
+    up = FakeUpstream()
+    kw = dict(upstream=up, transport=None, repo_root=str(tmp_path),
+              checkin_history_path=str(tmp_path / "data" / "checkin.json"),
+              doubao_accounts_fn=lambda: [{"name": "d1", "cookie": "ck",
+                                           "has_mstoken": True}],
+              doubao_detail_fn=lambda c: ({"has_sign": False}, ""))
+    sch = wiring.build_scheduler({}, pool=FakePool(()), auths_by_uid={}, **kw)
+    assert sch.runners["checkin"]._extras == [], "缺 checkin_fn 不得装豆包 extra"
+    sch2 = wiring.build_scheduler(
+        {}, pool=FakePool(()), auths_by_uid={},
+        **{**kw, "doubao_checkin_fn": lambda c: ("ok", "done")})
+    assert len(sch2.runners["checkin"]._extras) == 1, "三 fn 齐备必须装豆包 extra"

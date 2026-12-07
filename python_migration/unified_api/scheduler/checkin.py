@@ -116,7 +116,9 @@ class CheckinRunner:
         self._extras = list(extras or [])
         self._on_done = on_checkin_done
         self._log = log or (lambda msg: None)
-        self._clock = clock or datetime.now
+        # Go time.Now() 语义：带本地时区。naive 落盘会被 format_rfc3339 按 UTC 贴 Z，
+        # 面板按本地渲染即 +8h 错位（2026-12-06「17:00 未来时间」根因）。
+        self._clock = clock or (lambda: datetime.now().astimezone())
         # is_global：Go a.IsGlobal() 经 auth.Realm() 统一判定（逃生门语义）。
         self._is_global = is_global_fn or (lambda a: bool(getattr(a, "is_global", False)))
         self._session_dead_kind = session_dead_kind

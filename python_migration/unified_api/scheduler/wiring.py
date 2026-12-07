@@ -511,10 +511,13 @@ def build_scheduler(config_raw: dict | None, *,
     sch = core.Scheduler(spec, ledger=ledger, handlers={},
                          clock=clock, sleep=sleep)
     # runners
+    # 批记录 started/finished 与 extras 单记录同用 sch.now（_CST 带时区）：
+    # naive datetime 会被 format_rfc3339 按 UTC 贴 Z，面板按本地渲染即 +8h 错位
+    # （2026-12-06「17:00 未来时间」根因——同一 run 批记录 Z、单记录 +08:00 两套口径）。
     checkin_runner = CheckinRunner(
         pool=adapter, upstream=upstream, refresh=refresh_fn,
         extras=[], on_checkin_done=None, log=do_log,
-        clock=clock or datetime.now, is_global_fn=is_global_fn)
+        clock=clock or sch.now, is_global_fn=is_global_fn)
     travel_runner = travel_mod.TravelRunner(upstream, sch)
     activity_runner = ActivityRunner(upstream, sch,
                                      report_count=spec.activity_report_count)

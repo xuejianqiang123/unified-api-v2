@@ -24,7 +24,7 @@ def _client(tmp_path: Path, *, trae_admin=None, trae_enabled=True, fn=None):
 
 def test_c5_readonly_from_checkin_json(tmp_path):
     rec = {"started_at": "2026-12-03T01:00:00Z", "finished_at": "2026-12-03T01:01:00Z",
-           "total": 3, "ok": 2, "already": 1, "fail": 0,
+           "total": 4, "ok": 2, "already": 1, "fail": 0, "skipped": 1,
            "results": [{"uid": "u1", "status": "ok"}]}
     c = _client(tmp_path)  # _client 先建 data/ 再写 checkin.json
     (tmp_path / "data" / "checkin.json").write_text(

@@ -2068,6 +2068,19 @@ function checkinHasWorkBuddy(results){
     return !String((x&&x.uid)||'').startsWith('codearts:');
   });
 }
+// isExtraRow 判定批记录 results 行是否为额外 provider（CodeArts/豆包）而非 workbuddy 自家。
+// 行形态（data/checkin.json 实证 + p6 测试锁）：批记录行无 provider 键、靠 uid 前缀
+// （codearts:/doubao:）区分；单记录行带 provider 标记。两种口径都认，历史数据兼容。
+function isExtraRow(x){
+  const uid=String((x&&x.uid)||'');
+  const pv=(x&&x.provider)||'';
+  return (!!pv&&pv!=='workbuddy')||uid==='codearts'||uid.startsWith('codearts:')||
+         uid==='doubao'||uid.startsWith('doubao:');
+}
+// wbOwnResults 只留 workbuddy 自家结果行：批行四计数必须按它聚合，
+// 否则记录级 r.ok/r.fail（全批合计）会把 CodeArts/豆包结果混进 WB 计数
+// （2026-12-07 用户标注「workbuddy签到信息错误」根因）。
+function wbOwnResults(results){return (results||[]).filter(x=>!isExtraRow(x));}
 
 // 任务页：签到状态 + 签到历史 + WorkBuddy 专属任务。
 // 原「豆包专属任务」整块只有签到一个动作，与签到块重复，已合并为同一组按钮。
@@ -2075,7 +2088,8 @@ async function loadTasks(){
   try{
     const [c,tr]=await Promise.all([
       api('/checkin'),
-      // Trae 只提供当前签到状态（上游不落历史），取不到不影响另两家展示。
+      // Trae 侧车透出 checkin_updated_at（今日签到时点）与权益台账（历史按日记），
+      // 取不到不影响另两家展示。
       api('/trae/accounts').catch(()=>({})),
     ]);
     // 签到流水真源＝GET /checkin 的 c.workbuddy.checkins（checkin_api 从 data/checkin.json 读 records）。
@@ -2102,22 +2116,37 @@ async function loadTasks(){
       const st=r.started_at?new Date(r.started_at):null,en=r.finished_at?new Date(r.finished_at):null;
       const okAt=st&&!isNaN(st);
       const dur=(st&&en&&!isNaN(st)&&!isNaN(en))?fmtDur(en-st):'—';
-      // 纯 codearts 批次不冒充 WB 批次；下方仍会为其中的 codearts 结果单独出一行。
-      if(checkinHasWorkBuddy(r.results)){
+      const rs=r.results||[];
+      const own=wbOwnResults(rs);
+      // 有 results 时必须真有 WB 自家结果才出 WB 批行：纯 CodeArts 单记录、extras-only
+      // 批次（如 WB 空池只跑豆包/CodeArts）不冒充「全部账号」。旧数据无 results 回退记录级计数。
+      if(rs.length?own.length>0:true){
+        const cnt=rs.length
+          ?{ok:own.filter(x=>x.status==='ok').length,
+            already:own.filter(x=>x.status==='already').length,
+            fail:own.filter(x=>x.status==='fail').length,
+            skipped:own.filter(x=>x.status==='skipped').length}
+          :{ok:r.ok??0,already:r.already??0,fail:r.fail??0,skipped:r.skipped??0};
         rows.push({at:okAt?st.getTime():0,provider:'workbuddy',target:'全部账号',
-          result:'<span class="small">成功 '+esc(r.ok??0)+' · 已签 '+esc(r.already??0)+
-                 ' · 失败 '+esc(r.fail??0)+' · 跳过 '+esc(r.skipped??0)+'</span>',
+          result:'<span class="small">成功 '+esc(cnt.ok)+' · 已签 '+esc(cnt.already)+
+                 ' · 失败 '+esc(cnt.fail)+' · 跳过 '+esc(cnt.skipped)+'</span>',
           detail:'—',dur:dur});
       }
       // 额外 provider（CodeArts）与 workbuddy 共用同一份落盘，但用户要看自己那一行，
       // 否则「签到成功」只能从聚合计数里猜。
-      ((r.results)||[]).forEach(x=>{
+      // 去重：claim 双写（_make_codearts_extra 单记录 + 批记录 outcome 各一条），
+      // 单记录行带 provider:'codearts' 标记（批记录行无 provider——p6 锁），跳过单记录行
+      // 防双行；旧式纯 codearts 单记录（无 provider 标记、单行全 codearts）同样跳过。
+      const loneCA=rs.length===1&&!checkinHasWorkBuddy(rs);
+      rs.forEach(x=>{
         const uid=String(x.uid||'');
         if(!(uid==='codearts'||uid.startsWith('codearts:')))return;
+        if(x.provider==='codearts'||loneCA)return;
         rows.push({at:okAt?st.getTime():0,provider:'codearts',
           target:x.nickname||uid.slice('codearts:'.length),
           result:ckBadge(x.status),
-          detail:x.detail||(x.credits!=null?('剩余 '+x.credits+' 积分'):'—'),
+          // credits 是本次领取额（claim benefitAmount），不是余额——标签写「领取」。
+          detail:x.detail||(x.credits!=null?('领取 '+x.credits+' 积分'):'—'),
           dur:'—'});
       });
     });
@@ -2127,15 +2156,30 @@ async function loadTasks(){
       rows.push({at:Number(r.ts||0)*1000,provider:'doubao',target:r.name||'—',
         result:ckBadge(r.status),detail:ckDetail(r),dur:'—'});
     });
-    // Trae 上游不保留签到历史，只能给「当前状态」：at=0 使其排在表尾，
-    // 时间列由渲染层显示为「当前状态」而不是伪造一个时间。
+    // Trae 行：侧车 /api/accounts 透出 checkin_updated_at（Unix 秒，自动签到真实时点）
+    // → 今日已签带真实时点入流水排序；未签到回退 at=0「当前状态」。
+    // 历史行按 checkin.account_credits.entitlement_packs 的 checkin_YYYYMMDD 权益台账
+    // （上游只记日期不记时点，时间列显示日期、明细如实标注，不伪造时点）。
+    const _td=new Date();
+    const todayKey=''+_td.getFullYear()+String(_td.getMonth()+1).padStart(2,'0')+
+                   String(_td.getDate()).padStart(2,'0');
     traeAccs.forEach(a=>{
       const cr=a.account_credits||{};
       const credits=(cr.remaining!=null)?Math.round(Number(cr.remaining)*10)/10
                                         :(a.credits!=null?a.credits:null);
-      rows.push({at:0,provider:'trae',target:a.label||a.id||'—',
+      const cu=Number(a.checkin_updated_at||0);
+      rows.push({at:(a.checked_in&&cu>0)?cu*1000:0,provider:'trae',target:a.label||a.id||'—',
         result:a.checked_in?badge('今日已签','ok'):badge('今日未签','warn'),
         detail:credits!=null?('剩余 '+credits+' 积分'):'—',dur:'—'});
+      (cr.entitlement_packs||[]).forEach(p=>{
+        const m=/^checkin_(\d{4})(\d{2})(\d{2})_/.exec(String((p&&p.entitlement_id)||''));
+        if(!m)return;
+        const key=m[1]+m[2]+m[3];
+        if(key>=todayKey)return; // 当日由上方 checkin_updated_at 行代表
+        rows.push({at:new Date(Number(m[1]),Number(m[2])-1,Number(m[3])).getTime(),
+          disp:m[2]+'-'+m[3],provider:'trae',target:a.label||a.id||'—',
+          result:ckBadge('ok'),detail:'每日签到权益已入账（台账仅记日期）',dur:'—'});
+      });
     });
     rows.sort((a,b)=>b.at-a.at);
     const top=rows.slice(0,30);
@@ -2143,7 +2187,7 @@ async function loadTasks(){
       '<tr><th style="width:150px">时间</th><th style="width:110px">Provider</th><th>账号 / 批次</th>'+
       '<th style="width:240px">结果</th><th>明细</th><th class="tbl-num" style="width:80px">耗时</th></tr>'+
       (top.length?top.map(r=>'<tr>'+
-        '<td class="small muted">'+esc(r.at?fmtTime(new Date(r.at).toISOString()):'当前状态')+'</td>'+
+        '<td class="small muted">'+esc(r.disp||(r.at?fmtTime(new Date(r.at).toISOString()):'当前状态'))+'</td>'+
         '<td>'+tag(r.provider)+'</td>'+
         '<td class="mono">'+esc(r.target)+'</td>'+
         '<td>'+r.result+'</td>'+

@@ -111,9 +111,11 @@ def build_checkin_router(*, base: Path,
             records = [r for r in raw if isinstance(r, dict)] if isinstance(raw, list) else []
         except Exception:
             records = []
+        # skipped 必须透传：前端结果列按 r.skipped??0 渲染「跳过 N」，漏传即恒假 0。
         checkins = [{"started_at": r.get("started_at"), "finished_at": r.get("finished_at"),
                      "total": r.get("total"), "ok": r.get("ok"),
                      "already": r.get("already"), "fail": r.get("fail"),
+                     "skipped": r.get("skipped", 0),
                      "results": r.get("results", [])}
                     for r in records]
         # workbuddy.next：接 CheckinScheduleView 真值（D2）；零值→None（omitempty 语义）

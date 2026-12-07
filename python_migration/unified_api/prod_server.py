@@ -274,7 +274,8 @@ def _load_wb2a(root: Path) -> Any:
 def production_overrides(root: str | Path, transport: Any) -> dict[str, Any]:
     """真实生产装配面：返回 dict 直接展开进 wiring.build_scheduler 的 **overrides。
 
-    含 transport/upstream（P2 真实调用面）、豆包三 fn + 落账路径（D5 红线闭包）、
+    含 transport/upstream（P2 真实调用面）、豆包 fn + 落账路径（D5 红线闭包；签到写 fn
+    受 providers.doubao.checkin_enabled 门控，显式 false 不注入→零签到尝试）、
     CodeArts 两 fn（D4，providers.codearts.enabled 门，Go cfg.Providers 同语义）、
     global_enabled（L7，仅显式 false 关）。D6 单一收口：本文件挂载与
     scripts/sched_run.py 真跑共用——cutover 证据即 8900 排程路径证据。构造零副作用；
@@ -299,6 +300,8 @@ def production_overrides(root: str | Path, transport: Any) -> dict[str, Any]:
     }
 
     # ---- 豆包（D5）：红线守卫链在 doubao_checkin，HTTP 面在 wb2a ----
+    providers = config_raw.get("providers") if isinstance(config_raw.get("providers"), dict) else {}
+    db_cfg = providers.get("doubao") if isinstance(providers.get("doubao"), dict) else {}
     wb = _load_wb2a(root)
     dcfg = wb.Config()
 
@@ -331,13 +334,17 @@ def production_overrides(root: str | Path, transport: Any) -> dict[str, Any]:
     out.update({
         "doubao_accounts_fn": _accounts,
         "doubao_detail_fn": lambda cookie: wb.doubao_detail(dcfg, cookie),
-        "doubao_checkin_fn": _checkin,
         "doubao_ledger_path": dcfg.doubao_ledger,
         "doubao_state_dir": dcfg.state_dir,
     })
+    # 豆包签到写门（2026-12-07 用户明令「禁用豆包签到」，710010702 未根治红线零尝试）：
+    # providers.doubao.checkin_enabled 显式 false → 不注入 checkin_fn → build_scheduler
+    # 三 fn 齐备门（wiring.py）不装豆包 extra → 零签到写/零日详情轮询，与面板
+    # 「豆包未启用自动签到」文案一致。缺省 true 保持既有装配语义；config.json 已显式置 false。
+    if db_cfg.get("checkin_enabled", True):
+        out["doubao_checkin_fn"] = _checkin
 
     # ---- CodeArts（D4）：enabled 门 + STS 接管续期（takeover 配置驱动）----
-    providers = config_raw.get("providers") if isinstance(config_raw.get("providers"), dict) else {}
     ca_cfg = providers.get("codearts")
     if isinstance(ca_cfg, dict) and ca_cfg.get("enabled"):
         from python_migration.unified_api import codearts_ide_import, codearts_refresh

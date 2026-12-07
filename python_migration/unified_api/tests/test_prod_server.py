@@ -82,3 +82,56 @@ def test_bind_conflict_second_instance_self_exits(monkeypatch):
             pass
     finally:
         holder.close()
+
+
+# ---- 豆包签到写门（2026-12-07 用户明令「禁用豆包签到」）----
+
+class _FakeWbConfig:
+    doubao_accounts = "doubao2api/accounts.json"
+    doubao_ledger = "data/usage_checkin.jsonl"
+    state_dir = "data/doubao-state"
+
+
+class _FakeWb:
+    """wb2a 模块 stub：production_overrides 只在调用面引用这些符号（惰性，零真实 IO）。"""
+    Config = _FakeWbConfig
+
+    @staticmethod
+    def doubao_cookie_map(cookie):
+        return {}
+
+    @staticmethod
+    def doubao_detail(cfg, cookie):
+        return (None, "stub")
+
+    @staticmethod
+    def doubao_sidecar_checkin(cfg, name, cookie, device_id):
+        return ("ok", "stub")
+
+
+def test_production_overrides_doubao_checkin_gate(tmp_path, monkeypatch):
+    """providers.doubao.checkin_enabled 显式 false → 不注入 doubao_checkin_fn →
+    build_scheduler 三 fn 齐备门（wiring.py）不装豆包 extra → 零签到写尝试
+    （710010702 未根治红线），与面板「豆包未启用自动签到」文案一致。
+    缺省 true / 显式 true 保持既有装配语义。只读面（accounts/detail/ledger/state）恒接线。
+
+    🔴 失效注入：production_overrides 去掉 checkin_enabled 门 → false 也注入 → 红。
+    """
+    monkeypatch.setattr(prod_server, "_load_wb2a", lambda root: _FakeWb)
+
+    def _run(db_cfg):
+        (tmp_path / "config.json").write_text(
+            json.dumps({"providers": {"doubao": db_cfg}}), encoding="utf-8")
+        return prod_server.production_overrides(str(tmp_path), object())
+
+    out_off = _run({"enabled": True, "checkin_enabled": False})
+    assert "doubao_checkin_fn" not in out_off, "checkin_enabled=false 必须零签到接线"
+    out_def = _run({"enabled": True})
+    assert "doubao_checkin_fn" in out_def, "缺省 true 保持既有装配语义"
+    out_on = _run({"enabled": True, "checkin_enabled": True})
+    assert "doubao_checkin_fn" in out_on
+
+    for out in (out_off, out_def, out_on):
+        for key in ("doubao_accounts_fn", "doubao_detail_fn",
+                    "doubao_ledger_path", "doubao_state_dir"):
+            assert key in out, f"只读面恒接线: {key}"
