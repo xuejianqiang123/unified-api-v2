@@ -86,7 +86,7 @@ def test_issue_evicts_oldest_beyond_max_sessions():
 
 def test_validate_sliding_renews_idle_window():
     now = FakeNow()
-    store = _store(now)
+    store = _store(now, idle_s=7200)  # 显式旧口径锁滑动机制（默认已改长期，产品决策）
     token, _ = store.issue()
     now.t += 7000  # < 空闲 2h
     assert store.validate(token) is not None
@@ -96,7 +96,7 @@ def test_validate_sliding_renews_idle_window():
 
 def test_validate_idle_expiry_after_2h():
     now = FakeNow()
-    store = _store(now)
+    store = _store(now, idle_s=7200)  # 显式旧口径锁过期机制
     token, _ = store.issue()
     now.t += 7200.5
     assert store.validate(token) is None
@@ -105,7 +105,8 @@ def test_validate_idle_expiry_after_2h():
 
 def test_validate_absolute_expiry_after_24h_even_if_active():
     now = FakeNow()
-    store = _store(now, idle_s=100000)  # 隔离空闲窗，专测绝对 24h
+    # 显式旧口径（idle 100000 隔离空闲窗，absolute 86400）专测绝对过期机制
+    store = _store(now, idle_s=100000, absolute_s=86400)
     token, rec = store.issue()
     now.t += 86400 - 1
     assert store.validate(token) is not None  # 24h 内活跃仍有效
@@ -122,7 +123,7 @@ def test_validate_unknown_or_empty_token():
 
 def test_effective_expires_at_is_min_of_absolute_and_idle():
     now = FakeNow()
-    store = _store(now)
+    store = _store(now, idle_s=7200, absolute_s=86400)  # 显式旧口径锁 min 机制
     _, rec = store.issue()
     assert store.effective_expires_at(rec) == now.t + 7200  # 空闲窗 2h 先于绝对 24h
     rec["last_seen_at"] = now.t + 80000

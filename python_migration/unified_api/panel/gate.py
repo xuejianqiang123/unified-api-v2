@@ -77,11 +77,15 @@ def build_panel_state(cfg: Any, *, audit: Any = None, base: str | Path | None = 
     auth = PanelAuth.parse(panel.get("auth"))
     if not auth.enabled and enabled:
         reason = auth.reason
+    # 会话持久化（2026-12-07 长期会话）：落 <root>/data/panel_sessions.json，
+    # 服务重启不掉登录。测试传 base=tmp_path 天然隔离；显式 store= 时尊重注入不落盘。
+    root = Path(base) if base is not None else _REPO_ROOT
+    persist = str(root / "data" / "panel_sessions.json")
     return PanelState(
-        auth=auth, store=store or SessionStore(now=now or time.time),
+        auth=auth, store=store or SessionStore(now=now or time.time, persist_path=persist),
         enabled=enabled, disabled_reason=reason,
         allowed_hosts=allowed_hosts or allowed_hosts_from_listen(getattr(cfg, "listen", "")),
-        audit=audit, base=Path(base) if base is not None else _REPO_ROOT,
+        audit=audit, base=root,
         shell_path=Path(shell_path) if shell_path is not None else _SHELL_DEFAULT,
     )
 

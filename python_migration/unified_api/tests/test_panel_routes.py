@@ -101,7 +101,10 @@ def _make_app(tmp_path: Path, *, panel: dict | None = None, clock: FakeNow | Non
                                      clock=FakeClock(), state={"endpoints": []}))
     state = build_panel_state(
         cfg, audit=audit, base=tmp_path, shell_path=shell, now=clock,
-        store=SessionStore(now=clock) if clock is not None else None)
+        # 显式旧口径 TTL 锁过期机制（test_idle_expiry_rejects_session 依赖；
+        # 默认值已改长期有效——产品决策，机制锁与默认值解耦）。
+        store=SessionStore(now=clock, idle_s=7200.0, absolute_s=86400.0)
+        if clock is not None else None)
     app = build_prod_app(cfg, client, ReadOnlyOsFS(base=None), panel_state=state)
     return TestClient(app, base_url="http://127.0.0.1:8900")
 

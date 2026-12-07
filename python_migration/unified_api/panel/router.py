@@ -28,8 +28,9 @@ __all__ = ["build_panel_router"]
 
 _log = logging.getLogger(__name__)
 
-# Cookie 会话（契约 表二）：浏览器侧 Max-Age 只是清理，以服务端内存过期为准。
-_COOKIE_MAX_AGE = 86400
+# Cookie 会话（契约 表二）：长期有效（10 年量级，本地部署免频繁重登，2026-12-07），
+# 以服务端会话表（可落盘持久）为准；浏览器侧 Max-Age 只是清理兜底。
+_COOKIE_MAX_AGE = 10 * 365 * 24 * 3600
 
 # G5 构建版本 stamp（对齐 Go panel.go panelBuildStamp 同款「渲染期替换占位」机制）：
 # index.html 右上角 pill {{PANEL_BUILD}} 由 shell() 渲染替换为本值，运维据此判断

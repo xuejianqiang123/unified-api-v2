@@ -5,8 +5,10 @@
 
 定案落点（表二）：
 - 凭据 = config.panel.auth「用户名:密码」按**第一个冒号**切分；缺失/空密码/格式错 → disabled（fail-closed）；
-- 会话 = 随机 token + 内存表，服务端只存 sha256(token) 前 16 位 hex（审计用前 8 位），明文只进 cookie；
-- 过期 = 绝对 24h + 空闲 2h 滑动续期（validate 命中即滑动）；上限 5 条，超限踢最旧；
+- 会话 = 随机 token + 会话表，服务端只存 sha256(token) 前 16 位 hex（审计用前 8 位），明文只进 cookie；
+- 过期 = 长期有效（绝对/闲置窗均为 10 年量级；本地部署免频繁重登，2026-12-07 用户明令改「永久」），
+  仅 revoke/登出或超上限踢最旧才失效；可选 persist_path 落盘（只存 fp16 不存明文）→ 服务重启不掉登录；
+- 上限 20 条，超限踢最旧；
 - 比较 = hmac.compare_digest + 固定约 100ms 延迟（成功/失败同样延迟，不泄漏时序）；
 - 防暴力破解（rate_limit 落地）= per-IP + 全局双维度：连续 5 次失败锁 60s，再犯指数翻倍封顶 15min，成功即清零。
 """
@@ -14,17 +16,20 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
+import os
 import secrets
 import time
+from pathlib import Path
 from typing import Any, Callable
 
 __all__ = ["COOKIE_NAME", "PanelAuth", "SessionStore", "token_fp"]
 
 COOKIE_NAME = "wb2api_panel"
 
-ABSOLUTE_TTL_S = 24 * 3600.0     # 绝对 24h
-IDLE_TTL_S = 2 * 3600.0          # 空闲 2h 滑动续期
-MAX_SESSIONS = 5                 # 上限 5 条，超限踢最旧
+ABSOLUTE_TTL_S = 10 * 365 * 24 * 3600.0  # 长期有效（10 年量级；本地部署「永久」口径）
+IDLE_TTL_S = 10 * 365 * 24 * 3600.0      # 闲置窗同长期（不再 2h 踩线重登）
+MAX_SESSIONS = 20                        # 上限 20 条，超限踢最旧
 LOCK_THRESHOLD = 5               # 连续 5 次失败
 LOCK_BASE_S = 60.0               # 首次锁 60s
 LOCK_MAX_S = 15 * 60.0           # 封顶 15min
@@ -67,12 +72,18 @@ class PanelAuth:
 
 
 class SessionStore:
-    """内存会话表 + 防暴力破解计数。线程安全由调用方（路由单线程事件循环）保证不竞态写。"""
+    """会话表 + 防暴力破解计数。线程安全由调用方（路由单线程事件循环）保证不竞态写。
+
+    persist_path=None（缺省）保持纯逻辑不碰磁盘（单测口径）；注入路径时 issue/revoke
+    落盘、构造时回载——服务重启不掉登录（本地部署长期会话，2026-12-07）。
+    落盘只存 fp16 与记录元数据，**明文 token 绝不落盘**；写失败静默降级内存语义不阻断登录。
+    """
 
     def __init__(self, *, now: Callable[[], float],
                  absolute_s: float = ABSOLUTE_TTL_S, idle_s: float = IDLE_TTL_S,
                  max_sessions: int = MAX_SESSIONS, lock_threshold: int = LOCK_THRESHOLD,
-                 lock_base_s: float = LOCK_BASE_S, lock_max_s: float = LOCK_MAX_S) -> None:
+                 lock_base_s: float = LOCK_BASE_S, lock_max_s: float = LOCK_MAX_S,
+                 persist_path: str | None = None) -> None:
         self._now = now
         self._absolute_s = float(absolute_s)
         self._idle_s = float(idle_s)
@@ -80,8 +91,34 @@ class SessionStore:
         self._lock_threshold = int(lock_threshold)
         self._lock_base_s = float(lock_base_s)
         self._lock_max_s = float(lock_max_s)
+        self._persist_path = str(persist_path) if persist_path else None
         self._sessions: dict[str, dict[str, Any]] = {}  # fp16 -> 记录（表二字段）
         self._locks: dict[str, dict[str, float]] = {}   # scope(ip|global) -> 计数
+        if self._persist_path:
+            self._load()
+
+    # ---- 持久化（可选；只存 fp16，明文 token 不落盘）----
+    def _load(self) -> None:
+        try:
+            raw = json.loads(Path(self._persist_path).read_text(encoding="utf-8"))
+            for fp, rec in (raw.get("sessions") or {}).items():
+                if isinstance(rec, dict) and rec.get("token_fp"):
+                    self._sessions[str(fp)[:16]] = rec
+        except Exception:  # noqa: BLE001  缺文件/坏文件 → 空表起步，不炸启动
+            pass
+
+    def _persist(self) -> None:
+        if not self._persist_path:
+            return
+        try:
+            p = Path(self._persist_path)
+            p.parent.mkdir(parents=True, exist_ok=True)
+            tmp = p.with_name(p.name + ".tmp")
+            tmp.write_text(json.dumps({"sessions": self._sessions}, ensure_ascii=False),
+                           encoding="utf-8")
+            os.replace(tmp, p)  # 原子换
+        except Exception:  # noqa: BLE001  落盘失败降级内存语义，绝不阻断登录
+            pass
 
     # ---- 会话 ----
     def issue(self, remote: str = "") -> tuple[str, dict[str, Any]]:
@@ -95,6 +132,7 @@ class SessionStore:
         while len(self._sessions) > self._max_sessions:
             oldest = min(self._sessions, key=lambda k: self._sessions[k]["created_at"])
             del self._sessions[oldest]
+        self._persist()
         return token, dict(rec)
 
     def validate(self, token: str) -> dict[str, Any] | None:
@@ -108,6 +146,7 @@ class SessionStore:
         now = self._now()
         if now >= rec["expires_at"] or (now - rec["last_seen_at"]) >= self._idle_s:
             del self._sessions[fp]
+            self._persist()
             return None
         rec["last_seen_at"] = now
         return dict(rec)
@@ -120,7 +159,10 @@ class SessionStore:
         """删除会话（登出必须真失效）。返回是否确有会话被删。"""
         if not token:
             return False
-        return self._sessions.pop(token_fp(token)[:16], None) is not None
+        gone = self._sessions.pop(token_fp(token)[:16], None) is not None
+        if gone:
+            self._persist()
+        return gone
 
     def count(self) -> int:
         return len(self._sessions)

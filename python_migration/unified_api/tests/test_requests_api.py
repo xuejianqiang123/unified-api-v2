@@ -49,7 +49,9 @@ def _make_app(tmp_path, *, clock=None) -> TestClient:
                                      clock=FakeClock(), state={"endpoints": []}))
     state = build_panel_state(
         cfg, base=tmp_path, now=clock,
-        store=SessionStore(now=clock) if clock is not None else None)
+        # 显式旧口径 TTL（与 test_panel_routes 同款：机制锁与长期默认值解耦）
+        store=SessionStore(now=clock, idle_s=7200.0, absolute_s=86400.0)
+        if clock is not None else None)
     app = build_prod_app(cfg, client, ReadOnlyOsFS(base=None), panel_state=state)
     return TestClient(app, base_url="http://127.0.0.1:8900")
 
