@@ -67,6 +67,48 @@ main{flex:1;min-width:0;padding:22px 26px 40px}
 .card-sub b{font-weight:600;color:#a8b6c8}
 /* 明细覆盖说明独立成行：与三行明细挤同一行会被卡片宽度裁掉（2026-12-05 截图实证）。 */
 .card-note{margin-top:3px;font-size:11px;color:var(--dim);opacity:.62;line-height:1.4}
+    /* 覆盖度披露（2026-12-09）：与普通说明区分开——它是「数值为何对不上」的解释，
+       不是附注。提高不透明度并给左侧标记，避免被当成可忽略的小字。 */
+    .card-note.mb-warn{opacity:.9;padding-left:7px;border-left:2px solid rgba(210,153,34,.55)}
+    .card-note.mb-warn b{color:var(--fg);font-weight:600}
+/* 月度统计卡（2026-12-08 新增）：本月 Token 合计 + 较上月同期环比 + 近 30 日每日用量走势。
+   为什么跨整行（grid-column:1/-1）：上方三张用量卡已占满 auto-fit 的 300px 档，
+   再塞第四张同宽卡会掉列；而走势图需要完整横向空间才可读，故独占一行、左右两栏。
+   左右分栏用 flex-wrap：窄屏时走势图自然换到主数值下方，不靠断点硬切。 */
+.card-month{grid-column:1/-1;display:flex;gap:16px;align-items:flex-start;flex-wrap:wrap}
+/* 左侧主数值区：图标与文字必须**横向并排**（与上方三张 usageCard 同构）。
+   首版写成块级堆叠，图标会独占一行、主数值掉到下方，与相邻三卡视觉错位（1440 截图实证）。 */
+.mb-main{flex:0 0 auto;min-width:200px;display:flex;gap:11px;align-items:flex-start}
+.mb-main .v{font-size:25px;line-height:1.25;letter-spacing:.2px;font-weight:600}
+.mb-delta{margin-top:6px;font-size:11.5px;color:var(--dim);line-height:1.5}
+.mb-delta b{font-weight:600;color:#a8b6c8}
+.mb-delta .up{color:#ff9e64}
+.mb-delta .down{color:#5edcb4}
+.mb-chart{flex:1 1 300px;min-width:0}
+.mb-bars{display:flex;align-items:flex-end;gap:2px;height:58px}
+.mb-bar{flex:1 1 0;min-width:0;background:rgba(124,147,255,.5);border-radius:2px 2px 0 0;
+  transition:background .15s}
+.mb-bar:hover{background:#7c93ff}
+.mb-bar.today{background:var(--accent)}
+/* 零值柱：用比 --line 更亮的中性色。首版取 --line(#1f2833) 与卡片底(#141a23) 对比过低，
+   1440 实测几乎不可见，整片走势被读成「图表没渲染」（实际是「这些天确实无用量」）。
+   保留 2px 底座 + 提亮，使「有槽位、无用量」可辨，且不与真实柱抢视觉。 */
+.mb-bar.zero{background:rgba(139,148,158,.22)}
+.mb-axis{display:flex;justify-content:space-between;font-size:10.5px;color:var(--dim);
+  opacity:.7;margin-top:5px}
+.mb-empty{padding:10px 0;color:var(--dim);font-size:12px;line-height:1.6}
+/* 加载骨架（仅首屏占位，数据到达即被真实卡片替换）：横向流光，避免卡片区先空一片再突然撑高。 */
+.skel{background:linear-gradient(90deg,#1a222d 25%,#222c39 50%,#1a222d 75%);
+  background-size:200% 100%;animation:skel 1.2s ease-in-out infinite;border-radius:6px}
+@keyframes skel{0%{background-position:200% 0}100%{background-position:-200% 0}}
+@media(prefers-reduced-motion:reduce){.skel{animation:none}}
+@media(max-width:820px){
+  .mb-bars{height:44px}
+  .mb-main{min-width:0;flex:1 1 100%}
+  .mb-chart{flex:1 1 100%}
+}
+/* 骨架占位也要横排（否则首屏骨架与数据到达后的真实卡片结构不一致，会跳一下）。 */
+#ov-cards .card-month .mb-main>.skel:first-child{flex:none}
 .panel{background:var(--card);border:1px solid var(--line);border-radius:12px;margin-bottom:16px;overflow:hidden}
 .panel-h{padding:13px 16px;border-bottom:1px solid var(--line);display:flex;align-items:center;
   justify-content:space-between;gap:10px;font-size:13px;font-weight:600}
@@ -156,7 +198,10 @@ tr.drag-row{cursor:grab}
 tr.drag-row.dragging{opacity:.4;cursor:grabbing}
 tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
 .drag-handle{color:var(--dim);font-size:14px;user-select:none;margin-right:6px}
-.pill.prio{background:rgba(88,166,255,.12);color:var(--blue);border-color:rgba(88,166,255,.3);font-variant-numeric:tabular-nums}
+.pill.prio{background:rgba(88,166,255,.12);color:var(--blue);border-color:rgba(88,166,255,.3);font-variant-numeric:tabular-nums;
+      /* 构建戳是长文案，窄屏必须截断而非撑破顶栏（2026-12-09 实测 375 宽被硬切、无省略号，
+         看起来像渲染坏了）。max-width + ellipsis 让它在窄屏优雅收缩，完整值留在 title 里。 */
+      max-width:min(46vw,420px);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;vertical-align:middle}
 /* 实时使用：指标条 + 请求表 */
 .chips{display:flex;flex-wrap:wrap;gap:10px;padding:13px 16px;border-bottom:1px solid var(--line)}
 .chip{background:#0d131a;border:1px solid var(--line);border-radius:9px;padding:6px 11px;font-size:12px;color:var(--dim)}
@@ -197,7 +242,11 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
 .login-card button:disabled{opacity:.6;cursor:not-allowed}
 .login-err{color:var(--bad);font-size:12px;min-height:18px;margin-bottom:8px}
 .login-foot{margin-top:18px;text-align:center;color:var(--dim);font-size:11px}
-@media(max-width:820px){aside{display:none}main{padding:16px}}
+@media(max-width:820px){aside{display:none}main{padding:16px}
+      /* 窄屏顶栏：构建戳文案长，必须能收缩+换行，不能撑破 viewport（2026-12-09 实测溢出）。 */
+      .topbar{flex-wrap:wrap;gap:8px}
+      .topbar .row{flex-wrap:wrap;gap:8px;min-width:0}
+      .pill.prio{max-width:100%}}
 </style>
 </head>
 <body>
@@ -228,7 +277,27 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
     </div>
 
     <section data-v="overview">
-      <div class="grid cards" id="ov-cards"></div>
+      <!-- 首屏骨架：数据未到前占位（.skel 流光），loadOverview 拿到数据后整块 innerHTML 覆盖。
+           四张卡的占位与真实卡片同高同列，避免「先空一片 → 突然撑高」的跳动。 -->
+      <div class="grid cards" id="ov-cards">
+        <div class="card"><div class="skel" style="height:12px;width:52%"></div>
+          <div class="skel" style="height:26px;width:70%;margin-top:12px"></div></div>
+        <div class="card"><div class="skel" style="height:12px;width:52%"></div>
+          <div class="skel" style="height:26px;width:70%;margin-top:12px"></div></div>
+        <div class="card"><div class="skel" style="height:12px;width:52%"></div>
+          <div class="skel" style="height:26px;width:70%;margin-top:12px"></div></div>
+        <div class="card card-month">
+          <div class="mb-main">
+            <div class="skel" style="width:34px;height:34px;border-radius:9px;flex:none"></div>
+            <div class="card-main">
+              <div class="skel" style="height:12px;width:96px"></div>
+              <div class="skel" style="height:26px;width:120px;margin-top:8px"></div>
+              <div class="skel" style="height:10px;width:170px;margin-top:10px"></div>
+            </div>
+          </div>
+          <div class="mb-chart"><div class="skel" style="height:58px"></div></div>
+        </div>
+      </div>
       <div class="panel">
         <div class="panel-h">
           <span>Provider 与路由</span>
@@ -798,6 +867,109 @@ async function loadOverview(){
         '<div class="card card-usage"><div class="card-ico">'+icon+'</div>'+
         '<div class="card-main"><div class="k">'+esc(label)+'</div>'+
         '<div class="v">'+mainHtml+'</div>'+subHtml+'</div></div>';
+      // 月度统计卡（2026-12-08）：数据源 = /runtime 的 usage_month（usage_stats.month_view 派生，
+      // 与今日/累计卡同源账本，不从日志反推）。缺键 = 账本未接线 → 显「用量账本未接线」空态，
+      // 不印假 0；账本在但按日桶为空 → 显「暂无按日数据」+ 起点说明。
+      // 走势条形高度按「本序列最大值」归一（相对刻度，不跨月比较绝对值），零值留 2px 底座以示「该日有槽位无用量」。
+      const monthCard=mm=>{
+        const ICON_CAL='<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18"/></svg>';
+        const head='<div class="card-ico">'+ICON_CAL+'</div>';
+        if(!mm){
+          return '<div class="card card-usage card-month"><div class="mb-main">'+head+
+            '<div class="card-main"><div class="k">本月 Token</div>'+
+            '<div class="v">—</div>'+
+            '<div class="mb-empty">用量账本未接线，月度统计不可用（不显示推算值）</div></div>'+
+            '</div></div>';
+        }
+        const total=Number(mm.tokens)||0;
+        const pct=(mm.pct===null||mm.pct===undefined)?null:Number(mm.pct);
+        const prev=Number(mm.prev_tokens_same_period)||0;
+        // 环比：pct=null（上月同期无数据）显「—」，不编造 0%；涨红跌绿（国内口径）。
+        const delta=pct===null
+          ?'<div class="mb-delta">较上月同期 <b>—</b>（'+esc(mm.prev_month||'上月')+' 同期无记录，不计算环比）</div>'
+          :'<div class="mb-delta">较上月同期 <b class="'+(pct>0?'up':(pct<0?'down':''))+'">'+
+            (pct>0?'+':'')+pct.toFixed(1)+'%</b> · 上月同期 '+esc(compact(prev))+'</div>';
+        const days=Array.isArray(mm.days)?mm.days:[];
+        // 无按日数据时不渲染 30 个零值底座——那会被读成「每天都跑过但用量为零」，
+        // 与「账本还没开始记按日」是两件事，故走独立空态。
+        if(!mm.has_data){
+          return '<div class="card card-usage card-month">'+
+            '<div class="mb-main">'+head+
+            '<div class="card-main"><div class="k">本月 Token（'+esc(mm.month||'')+'）</div>'+
+            '<div class="v">—</div>'+
+            '<div class="mb-empty">暂无按日数据：账本已接线，但尚未记录任何带 token 的请求</div>'+
+            '</div></div></div>';
+        }
+        const max=days.reduce((a,d)=>Math.max(a,Number(d.tokens)||0),0);
+        const bars=days.map((d,i)=>{
+          const t=Number(d.tokens)||0;
+          const h=max>0?Math.max(t>0?4:2,Math.round(t/max*58)):2;
+          const cls='mb-bar'+(i===days.length-1?' today':'')+(t>0?'':' zero');
+          // 单日 hover 提示（2026-12-09 用户要求「提示也应是输入/输出/缓存/总数」）：
+          // 月度卡主体已有三分量，单日柱若只给总数，同一份数据在两种粒度上不一致。
+          // 但按日三分量也是「有明细才有」——某日只走老路径时三项会是 0，
+          // 此时**不能**印「输入 0 输出 0 缓存 0」（那是编造，同卡片主体原则），
+          // 改为显式标注「无明细」。判据：title 含三项 + 总数；无明细日不得印假零。
+          const dp=Number(d.prompt)||0, dc=Number(d.completion)||0, dca=Number(d.cache)||0;
+          const dayHasDetail=(dp+dc+dca)>0;
+          const tip=d.d+' · 总 '+compact(t)
+            +(dayHasDetail
+               ?' · 输入 '+compact(dp)+' · 输出 '+compact(dc)+' · 缓存 '+compact(dca)
+               :(t>0?' · 无明细（该日请求只记总量）':' · 无用量'));
+          return '<div class="'+cls+'" style="height:'+h+'px" title="'+esc(tip)+'"></div>';
+        }).join('');
+        const axis=days.length
+          ?'<div class="mb-axis"><span>'+esc(days[0].d.slice(5))+'</span>'+
+            '<span>近 '+days.length+' 日</span>'+
+            '<span>'+esc(days[days.length-1].d.slice(5))+'</span></div>'
+          :'';
+        const since=mm.since
+          ?'<div class="card-note">'+esc(mm.since)+' 起记录按日用量；更早的历史只计入累计总量、无按日明细</div>'
+          :'';
+        // 三分量（2026-12-09 用户要求「月度统计按输入/输出/缓存拆分，不能只记总数」）：
+        // 与上方今日/累计卡同款 .card-sub 三段（组内 nowrap、组间靠左边框分隔）。
+        // 无明细（has_detail=false，旧档或全走无明细路径）→ 不渲染三行，只留 detail 说明，
+        // 避免把「没有拆分」画成「三项都是 0」——那是两件事。
+        const mP=Number(mm.prompt_tokens)||0;
+        const mC=Number(mm.completion_tokens)||0;
+        const mCa=Number(mm.cache_tokens)||0;
+        // 明细覆盖量（2026-12-09 补）：`detail_tokens` = 本月三分量之和，即**真正被拆分**
+        // 的 token 数（请求级口径，不是「有明细那些日的合计」）。
+        // 现场事故：本月合计 296.6M，而输入 2.2K/输出 2.2K/缓存 416.4K 之和仅 420.9K——
+        // 因为 12-08 全天与 12-09 部分请求走不带明细的老路径。两个量级并列而不说覆盖
+        // 关系，读起来就是「拆分算错了」（与上一轮「今日 218.1M > 本月 169.5M」同型）。
+        // 故：覆盖不全时必须显式披露「拆开了多少 / 多少没拆 / 为什么」。
+        const mDT=Number(mm.detail_tokens)||0;
+        const uncovered=Math.max(0,total-mDT);
+        const partialCoverage=mm.has_detail&&total>0&&mDT<total;
+        const coverageNote=partialCoverage
+          ?'<div class="card-note mb-warn">三项合计 <b>'+esc(compact(mDT))+'</b> 为已拆分部分'+
+            '（占本月 '+esc((mDT/total*100).toFixed(1))+'%）；剩余 <b>'+esc(compact(uncovered))+
+            '</b> 未覆盖明细——明细启用前的请求与部分老路径请求只记总量，无法反推输入/输出/缓存拆分</div>'
+          :'';
+        const detailRow=mm.has_detail
+          ?'<div class="card-sub">'+
+             '<span class="item">输入 <b>'+esc(compact(mP))+'</b></span>'+
+             '<span class="item">输出 <b>'+esc(compact(mC))+'</b></span>'+
+             '<span class="item">缓存 <b>'+esc(compact(mCa))+'</b></span>'+
+           '</div>'
+          :'';
+        // 覆盖不全时已由 coverageNote 说明「明细自何时起、差多少」，不再叠加 detailNote
+        // （两条都在讲同一件事，叠加会把卡片挤成一堵文字墙）。
+        const detailNote=mm.has_detail
+          ?(partialCoverage
+             ?''
+             :(mm.detail_since
+                ?'<div class="card-note">输入/输出/缓存明细自 '+esc(mm.detail_since)+' 起累计</div>'
+                :''))
+          :'<div class="card-note">本账本尚无输入/输出/缓存明细（历史用量只记总量，无法反推拆分）</div>';
+        // 走到这里 has_data 必为 true（空态已提前 return），故直接出正文，不留死分支。
+        const body='<div class="card-main"><div class="k">本月 Token（'+esc(mm.month||'')+'）</div>'+
+          '<div class="v">'+esc(compact(total))+'</div>'+detailRow+delta+since+coverageNote+detailNote+'</div>';
+        return '<div class="card card-usage card-month">'+
+          '<div class="mb-main">'+head+body+'</div>'+
+          '<div class="mb-chart"><div class="mb-bars">'+bars+'</div>'+axis+'</div></div>';
+      };
       const todayP=led?Number(led.today_prompt_tokens)||0:0;
       const todayC=led?Number(led.today_completion_tokens)||0:0;
       const todayCa=led?Number(led.today_cache_tokens)||0:0;
@@ -811,6 +983,7 @@ async function loadOverview(){
           sub(todayP,todayC,todayCa,0)),
         usageCard(ICON_COINS,'累计 Token',esc(compact(u.total_tokens)),
           sub(totalP,totalC,totalCa,Number(u.total_tokens)||0)),
+        monthCard(rvm?rvm.usage_month:null),
       ].join('')+
         '<div class="small muted" style="grid-column:1/-1">统计口径：今日=北京日界 00:00；数据源优先用量账本（data/usage.json，重启不清零），账本不可用时回退现存日志行累计（日志截断/归档即失真），非终身累计——单调累计真值见用量账本'+
         (hasDetail?'；输入/输出/缓存明细'+(sinceDay?'自 '+esc(sinceDay)+' 起':'')+'累计，早于该起点的历史用量只记总量、无明细可拆':'')+'</div>';

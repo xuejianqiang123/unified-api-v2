@@ -113,6 +113,7 @@ def build_runtime_router(state: PanelState, *, counter: InFlightCounter,
         import anyio
         last5m = await anyio.to_thread.run_sync(lambda: last5m_summary(activity_path))
         snap = await anyio.to_thread.run_sync(usage.snapshot) if usage is not None else None
+        month = await anyio.to_thread.run_sync(usage.month_view) if usage is not None else None
         data: dict[str, Any] = {
             "in_flight": shape_in_flight(counter.snapshot()),
             "last5m": last5m,
@@ -122,6 +123,12 @@ def build_runtime_router(state: PanelState, *, counter: InFlightCounter,
         if snap is not None:
             # L5 读面（Go panel.go:139）：snapshot 顺手落盘（读时才写，IO 不进请求路径）。
             data["usage"] = snap
+        if month is not None:
+            # 月度视图（2026-12-08「本月 Token」卡片）：与 usage 同源派生（usage_stats.month_view），
+            # 只增不改——既有 usage 的 13 个必需键完整、语义未变；注意 snapshot() 返回整个 _data，
+            # 故 usage 里也会多出账本新增的 daily 键（加键不删键，老前端按名取键不受影响）。
+            # 账本未接线（usage=None）时整键省略，不造零值假账本（同 usage 的降级口径）。
+            data["usage_month"] = month
         return ok(data)
 
     @router.post("/api/panel/provider-order")

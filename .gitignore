@@ -104,6 +104,11 @@ gateway.*.log
 /.design/panel-harness/qa-edge-profile/
 /.design/panel-harness/qa-edge-profile-b/
 /.design/panel-harness/profile/
+# 2026-12-08 月度卡片实测新增的两个 profile（同上口径：含缓存/凭据，单个 60MB+，绝不入库）
+/.design/panel-harness/qa-edge-live/
+/.design/panel-harness/qa-edge-live2/
+# 2026-12-08 修复「本月<今日」缺陷时新建的验证 profile
+/.design/panel-harness/qa-edge-fix/
 
 # ===== 网关运行时日志（2026-12-05 整改）=====
 # prod-launch.cmd 改为启动与日志解耦：python 输出先落临时文件、跑完再 type

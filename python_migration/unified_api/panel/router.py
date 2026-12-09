@@ -36,7 +36,7 @@ _COOKIE_MAX_AGE = 10 * 365 * 24 * 3600
 # index.html 右上角 pill {{PANEL_BUILD}} 由 shell() 渲染替换为本值，运维据此判断
 # 加载到的是否最新页面。值=当前面板构建真值（Python 面板 Phase4 里程碑），不照抄
 # Go r51 时代的 stamp——那是 Go 构建的版本事实，抄过来就是假宣称。
-PANEL_BUILD_STAMP = "面板 Phase4 · 2026-12-03 · H5回放(六池/行内操作/接入页/签到流水)"
+PANEL_BUILD_STAMP = "面板 Phase4 · 2026-12-09 · 月度 Token 三分量拆分"
 
 
 def build_panel_router(state: PanelState) -> APIRouter:

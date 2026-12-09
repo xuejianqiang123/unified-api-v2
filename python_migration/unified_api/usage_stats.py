@@ -24,15 +24,79 @@ from __future__ import annotations
 
 import json
 import threading
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-__all__ = ["UsageStats"]
+__all__ = ["DAILY_KEEP_DAYS", "UsageStats"]
 
 
 def _now_local() -> datetime:
     return datetime.now().astimezone()
+
+
+# 按日桶保留窗口（2026-12-08 新增「月度统计」卡片）：跨月环比只需覆盖「上月整月」，
+# 90 天 = 本月最多 31 天 + 上月 31 天 + 余量，足够且不会让 usage.json 无限膨胀。
+# 裁剪只在写路径发生（不额外加读盘开销），被裁掉的只是统计辅助数据，
+# 单调累计字段（total_*）不受影响——累计真值永不因裁剪丢失。
+DAILY_KEEP_DAYS = 90
+
+
+def _day_key(dt: datetime) -> str:
+    """本地日界日期键（YYYY-MM-DD）：与 _roll_locked 的跨天口径同源，不另立时区。"""
+    return dt.strftime("%Y-%m-%d")
+
+
+def _clean_daily(raw: Any) -> dict[str, int]:
+    """按日桶清洗：键必须是合法 YYYY-MM-DD，值必须是非负 int（bool 不算）。
+
+    坏值丢弃而非从零重建——脏一条不该连带丢掉同档其它天的真值；但**绝不**用
+    总量去反推补齐缺失日期（那是编造，与本模块既有「不编造，宁可数字偏小」同款）。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, int] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str):
+            continue
+        try:
+            datetime.strptime(k, "%Y-%m-%d")
+        except ValueError:
+            continue
+        if not isinstance(v, int) or isinstance(v, bool) or v < 0:
+            continue
+        out[k] = v
+    return out
+
+
+def _clean_daily_detail(raw: Any) -> dict[str, dict[str, int]]:
+    """按日三分量清洗：键合法日期、值须是 {prompt,completion,cache} 三项非负 int。
+
+    与 `_clean_daily` 同款纪律：坏项逐条丢弃，绝不反推补齐。缺分量的日期整条丢弃
+    （只有 total 没有拆分时，三分量无从得知——此时 UI 显 0 并靠 detail_since 标注，
+    不能凭空拆）。
+    """
+    if not isinstance(raw, dict):
+        return {}
+    out: dict[str, dict[str, int]] = {}
+    for k, v in raw.items():
+        if not isinstance(k, str):
+            continue
+        try:
+            datetime.strptime(k, "%Y-%m-%d")
+        except ValueError:
+            continue
+        if not isinstance(v, dict):
+            continue
+        row: dict[str, int] = {}
+        for comp in ("prompt", "completion", "cache"):
+            x = v.get(comp)
+            if not isinstance(x, int) or isinstance(x, bool) or x < 0:
+                row[comp] = 0  # 单个分量坏值归零，不牵连其它两个
+            else:
+                row[comp] = x
+        out[k] = row
+    return out
 
 
 def _rfc3339(dt: datetime) -> str:
@@ -66,6 +130,18 @@ class UsageStats:
             "today_prompt_tokens": 0, "today_completion_tokens": 0, "today_cache_tokens": 0,
             "total_prompt_tokens": 0, "total_completion_tokens": 0, "total_cache_tokens": 0,
             "detail_since": "",
+            # 按日 token 桶（2026-12-08 增补，面板「本月 Token」卡片数据源）：
+            # 为什么必须新开一份——activity.jsonl 的 tokens 对 trae/relay/codearts/loomy
+            # 恒为 -1（Go recordDispatchAttempt 保真项），按日 token 无法从日志派生；
+            # 而 today/total 单调累计又不保留历史分布。故账本自己逐日累加。
+            # 保留 DAILY_KEEP_DAYS 天；与 total_* 单调字段互不影响（裁剪不动累计）。
+            "daily": {},
+            # 按日三分量（2026-12-09 增补，用户要求「月度统计按输入/输出/缓存拆分」）：
+            # 只记 total 无法回答「这个月花了多少输入、多少输出、命中多少缓存」。
+            # 结构 {"YYYY-MM-DD": {"prompt":int,"completion":int,"cache":int}}，
+            # 与 daily 同生命周期（同步裁剪、同步清洗）；三项之和 == daily[同日]。
+            # 无明细观测（走 add_tokens 老路径）时不写此键——不编造拆分。
+            "daily_detail": {},
         }
         if self._path is not None:
             try:
@@ -77,13 +153,55 @@ class UsageStats:
                             self._data[k] = obj[k]
             except (OSError, ValueError):
                 pass  # 缺失/坏档 = 从零起（Go ReadFile err 忽略同款）
+        # 按日桶单独清洗：上面那层只保证「类型是 dict」，键/值合法性另判。
+        self._data["daily"] = _clean_daily(self._data["daily"])
+        self._data["daily_detail"] = _clean_daily_detail(self._data["daily_detail"])
+        # 三分量必须只覆盖 daily 里存在的日期（daily 被裁剪后残留的三分量无意义）。
+        self._data["daily_detail"] = {
+            k: v for k, v in self._data["daily_detail"].items() if k in self._data["daily"]
+        }
         if not self._data["since"]:
             self._data["since"] = _rfc3339(_now_local())
+        self._heal_today_bucket()
+
+    def _heal_today_bucket(self) -> None:
+        """读档时把「今天」的按日桶对齐到 `today_tokens`（只增不减，自愈一次即落盘）。
+
+        为什么必须做：`today_tokens` 与 `daily` 是两套独立累加，一旦进程在「已累计
+        today_tokens、按日桶还没写」的窗口内重启（最典型的就是按日桶上线当天重启），
+        `daily[today]` 就永久小于 `today_tokens`，形成「同一份账本两个数」——读面
+        `usage.daily` 显 170M 而 `usage_month` 显 219M，属内部不自洽。
+        `_roll_locked` 的跨天补账只能治「跨天前」，治不了「当天内重启」；
+        故在构造时补一次，取 max 保证幂等、绝不倒扣，且只在确有差额时置 dirty。
+
+        `today_tokens` 是同一日更完整的同口径观测值（不是按比例推算），
+        故对齐它不违反「不编造」纪律。
+        """
+        today = _day_key(_now_local())
+        if self._data["day"] != today:
+            return  # 非今日账本：今日位已过期，交给 _roll_locked 处理
+        cur = int(self._data["today_tokens"])
+        have = int(self._data["daily"].get(today, 0))
+        if cur > have:
+            self._data["daily"][today] = cur
+            self._dirty = True
 
     def _roll_locked(self) -> None:
-        """跨天把「今日」归零，累计不清（Go rollLocked :70-77）。"""
+        """跨天把「今日」归零，累计不清（Go rollLocked :70-77）。
+
+        跨天时**补记前一天的按日桶**（2026-12-08 修）：`today_tokens` 在旧代码时代就已
+        存在，而按日桶是后来才加的；若不在此补账，任何「当天上线/重启后跨天」的用量
+        都会永久漏进不了按日桶（现场事故：今日 218.1M > 本月 169.5M）。
+        补账取 `max(现有桶, today_tokens)`——today_tokens 是同一日更完整的观测值，
+        不是推算，故不违反「不编造」；取 max 保证只增不减（幂等，重复滚动不会倒扣）。
+        """
         today = _now_local().strftime("%Y-%m-%d")
         if self._data["day"] != today:
+            prev_day = self._data["day"]
+            prev_today_tokens = int(self._data["today_tokens"])
+            if prev_day and prev_today_tokens > 0:
+                daily = self._data["daily"]
+                daily[prev_day] = max(int(daily.get(prev_day, 0)), prev_today_tokens)
             self._data["day"] = today
             self._data["today_req"] = 0
             self._data["today_tokens"] = 0
@@ -91,6 +209,35 @@ class UsageStats:
             self._data["today_prompt_tokens"] = 0
             self._data["today_completion_tokens"] = 0
             self._data["today_cache_tokens"] = 0
+
+    def _bump_daily_locked(self, tokens: int, *, prompt: int = 0, completion: int = 0,
+                           cache: int = 0, has_detail: bool = False) -> None:
+        """按日桶累加 + 保留窗口裁剪（调用方已持锁、已过正数哨兵）。
+
+        裁剪策略：先按日期键排序，超过 DAILY_KEEP_DAYS 时删最旧的键。用「键数」
+        而不是「与今天的天数差」判定——账本可能被人工跳过若干天，键数口径不会
+        因为一段空档就把窗口整体前移，也不会因机器时钟回拨而误删今天。
+
+        `has_detail=True` 时同步累加按日三分量（prompt/completion/cache）；
+        `False`（老 `add_tokens` 路径，无明细观测）只累加 total，**不造**三分量——
+        与 today_*/total_* 六键同款「缺失≠0」纪律。三分量随 daily 一起裁剪，
+        避免出现「daily 已裁掉某天、daily_detail 还留着」的孤儿键。
+        """
+        day = _day_key(_now_local())
+        daily = self._data["daily"]
+        daily[day] = int(daily.get(day, 0)) + int(tokens)
+        if has_detail:
+            dd = self._data["daily_detail"]
+            row = dd.get(day) or {"prompt": 0, "completion": 0, "cache": 0}
+            row["prompt"] = int(row.get("prompt", 0)) + max(0, int(prompt))
+            row["completion"] = int(row.get("completion", 0)) + max(0, int(completion))
+            row["cache"] = int(row.get("cache", 0)) + max(0, int(cache))
+            dd[day] = row
+        if len(daily) > DAILY_KEEP_DAYS:
+            dropped = sorted(daily)[:-DAILY_KEEP_DAYS]
+            for k in dropped:
+                del daily[k]
+                self._data["daily_detail"].pop(k, None)
 
     def add_req(self) -> None:
         """记一次请求（**全路径**：chat 统一入口计一次，Go addReq :45-53）。"""
@@ -111,6 +258,7 @@ class UsageStats:
             self._roll_locked()
             self._data["today_tokens"] += int(tokens)
             self._data["total_tokens"] += int(tokens)
+            self._bump_daily_locked(int(tokens))
             self._dirty = True
 
     def add_tokens_detail(self, *, total: int, prompt: int, completion: int,
@@ -143,14 +291,131 @@ class UsageStats:
             if not self._data["detail_since"]:
                 # 起点 = 首次明细记账时刻；已有则保持（不随后续请求漂移）。
                 self._data["detail_since"] = _rfc3339(_now_local())
+            self._bump_daily_locked(total, prompt=max(0, int(prompt)),
+                                    completion=max(0, int(completion)),
+                                    cache=max(0, int(cache)), has_detail=True)
             self._dirty = True
 
     def snapshot(self) -> dict[str, Any]:
-        """返回副本，并顺手落盘（读时才写，IO 不进请求路径，Go Snapshot :79-81）。"""
+        """返回副本，并顺手落盘（读时才写，IO 不进请求路径，Go Snapshot :79-81）。
+
+        daily 与 daily_detail 都是**可变嵌套 dict**：必须深拷贝，否则调用方（面板读面/
+        测试）改返回值就会穿透污染进程内账本。其余字段全是不可变标量，浅拷贝即够。
+        """
         with self._lock:
             if self._dirty:
                 self._flush_locked()
-            return dict(self._data)
+            out = dict(self._data)
+            out["daily"] = dict(self._data["daily"])
+            out["daily_detail"] = {k: dict(v)
+                                   for k, v in self._data["daily_detail"].items()}
+            return out
+
+    def month_view(self, *, now: datetime | None = None) -> dict[str, Any]:
+        """月度统计视图（面板「本月 Token」卡片数据源，纯派生零副作用）。
+
+        口径三条（每条都是「不误导」的必要条件）：
+        1. `tokens` = 本月 1 日至今的按日桶合计；**不从 total 差减**，也不按天摊派。
+        2. 环比基数 = **上月同期**（上月 1 日 .. 上月同一天）而不是上月整月——当月未
+           过完时与整月比会恒显「大幅下降」，是误导。整月值另存 `prev_tokens_full`
+           仅供说明行区分，不参与 pct。
+        3. 上月同期为 0（或按日桶根本没覆盖到上月）→ `pct=None`，前端显「—」，
+           绝不编造 0% 或 inf。
+
+        `days` = 近 30 天（含今天）每日序列，缺日补 0（补 0 是「该日无记录」的
+        如实表达，不是编造——与「把总量按比例拆到每天」性质不同）。
+        `since` = 按日桶最早键，供 UI 标注「按日记录起点」，防起点前空白被读成零用量。
+
+        **今天这一格的下界钳制（2026-12-08 修）**：今天属于本月，故「本月合计 ≥ 今日」
+        是恒真的硬不变量。但按日桶是后加的——当天重启上线时，`daily[today]` 只记了
+        重启后那段，而 `today_tokens` 从当天 00:00 就在累计，于是本月 < 今日（现场
+        事故：218.1M vs 169.5M）。故对今天取 `max(daily[today], today_tokens)`：
+        today_tokens 是同一日更完整的同口径观测值，不是推算，不违反「不编造」。
+        历史日期不钳（today_tokens 只覆盖今天）。
+        """
+        now = now or _now_local()
+        today = now.date()
+        month_start = today.replace(day=1)
+        prev_month_end = month_start - timedelta(days=1)
+        prev_month_start = prev_month_end.replace(day=1)
+        # 上月同期末日 = 上月里与今天「同一天」，超出上月长度则收到月末（如 3/31 → 2/28）。
+        # 注意不能直接 date.replace(month=…)：3/31 换到 2 月会抛 ValueError（day out of range），
+        # 必须先按上月实际天数钳住 day 再构造。
+        import calendar
+        last_day = calendar.monthrange(prev_month_start.year, prev_month_start.month)[1]
+        prev_same_end = prev_month_start.replace(day=min(today.day, last_day))
+        today_key = _day_key(datetime.combine(today, datetime.min.time()))
+        cur = prev_same = prev_full = 0
+        # 三分量累加器（2026-12-09）：本月与上月同期各一套，口径与总量完全同源同窗口。
+        cur_p = cur_c = cur_ca = 0
+        prev_p = prev_c = prev_ca = 0
+        with self._lock:
+            daily = dict(self._data["daily"])  # 副本：读面不加锁遍历可变嵌套 dict 不安全
+            dd = {k: dict(v) for k, v in self._data["daily_detail"].items()}
+            # 今天这一格取「按日桶」与「今日累计」的较大值（下界钳制，见 docstring）。
+            # 只影响今天：跨天滚动前 today_tokens 就是今天全量，滚动时也会补进 daily。
+            if self._data["day"] == today_key:
+                today_tokens = int(self._data["today_tokens"])
+                if today_tokens > int(daily.get(today_key, 0)):
+                    daily[today_key] = today_tokens
+        for k, v in daily.items():
+            d = datetime.strptime(k, "%Y-%m-%d").date()
+            row = dd.get(k) or {}
+            rp = int(row.get("prompt", 0))
+            rc = int(row.get("completion", 0))
+            rca = int(row.get("cache", 0))
+            if d >= month_start:
+                cur += v
+                cur_p += rp
+                cur_c += rc
+                cur_ca += rca
+            elif prev_month_start <= d <= prev_month_end:
+                prev_full += v
+                if d <= prev_same_end:
+                    prev_same += v
+                    prev_p += rp
+                    prev_c += rc
+                    prev_ca += rca
+        days = []
+        for i in range(29, -1, -1):
+            d = today - timedelta(days=i)
+            dk = d.isoformat()
+            row = dd.get(dk) or {}
+            days.append({"d": _day_key(datetime.combine(d, datetime.min.time())),
+                         "tokens": int(daily.get(dk, 0)),
+                         "prompt": int(row.get("prompt", 0)),
+                         "completion": int(row.get("completion", 0)),
+                         "cache": int(row.get("cache", 0))})
+        pct = round((cur - prev_same) / prev_same * 100, 1) if prev_same > 0 else None
+        # 明细起点：本月窗口内有任一天带三分量才算「有明细」，否则 UI 不标起点、不显拆分。
+        detail_days = [k for k in daily if k in dd]
+        return {
+            "month": today.strftime("%Y-%m"),
+            "prev_month": prev_month_start.strftime("%Y-%m"),
+            "tokens": cur,
+            "prompt_tokens": cur_p,
+            "completion_tokens": cur_c,
+            "cache_tokens": cur_ca,
+            "prev_tokens_same_period": prev_same,
+            "prev_tokens_full": prev_full,
+            "prev_prompt_tokens": prev_p,
+            "prev_completion_tokens": prev_c,
+            "prev_cache_tokens": prev_ca,
+            # 明细覆盖量（2026-12-09 补，**请求级口径**）：真正被拆分进三分量的 token 数
+            # = 本月三分量之和。**不是**「有明细那些日的 daily 合计」——同一天里可能既有
+            # 走 add_tokens_detail 的请求、也有走 add_tokens 老路径的请求，用日合计会把
+            # 未拆分的部分也算成「已覆盖」。现场：12-09 当日 9.86M，而三分量之和仅 420K，
+            # 差额是同日的无明细请求。故覆盖量必须取三分量之和，前端据
+            # detail_tokens < tokens 判「覆盖不全」并披露差额。
+            "detail_tokens": cur_p + cur_c + cur_ca,
+            "prev_detail_tokens": prev_p + prev_c + prev_ca,
+            "pct": pct,
+            "days": days,
+            "since": min(daily) if daily else "",
+            "detail_since": min(detail_days) if detail_days else "",
+            "has_detail": bool(detail_days),
+            "has_data": bool(daily),
+        }
 
     def _flush_locked(self) -> None:
         """脏数据落盘（Go flushLocked :89-105）：失败只记日志、dirty 保留待重试。"""

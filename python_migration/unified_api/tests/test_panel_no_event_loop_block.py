@@ -23,6 +23,9 @@ _HEAVY = {
     "views.aggregate": r"views\.aggregate\s*\(",
     "last5m_summary": r"last5m_summary\s*\(",
     "usage.snapshot": r"usage\.snapshot\s*\(",
+    # 2026-12-08 月度卡片：month_view 遍历按日桶 + 加锁取副本，虽非磁盘 I/O 但同样是
+    # 处理器内的同步计算；两个端点都已 to_thread，本条把纪律锁进判据防后续直调回退。
+    "usage.month_view": r"usage\.month_view\s*\(",
 }
 # 线程包裹模式（命中其一即视为已放线程）
 _THREADED = r"(to_thread|run_in_executor|run_sync)"
@@ -56,20 +59,50 @@ def _async_handlers(src: str) -> list[tuple[str, int, str]]:
     return out
 
 
+def _stmt_start(body: str, pos: int) -> int:
+    """返回 pos 处调用所属「语句」的起始下标（用于判断整条语句是否被 to_thread 包裹）。
+
+    为什么要按语句而不是按「前 200 字符」判定：2026-12-08 加 usage.month_view 判据时
+    发现，原实现的 200 字符上下文窗口会跨行命中**上一行** `usage.snapshot` 的
+    `to_thread.run_sync(`，导致变异（把 month_view 改回同步直调）后判据仍绿 = 假绿
+    （P010/P011 同型）。改为从调用位置向前回溯到语句头：遇到括号深度为 0 的换行即停，
+    但若上一行以 `(` / `,` / `+` / `\\` 结尾则视为续行继续回溯。
+    """
+    depth = 0
+    i = pos - 1
+    while i >= 0:
+        ch = body[i]
+        if ch in ")]}":
+            depth += 1
+        elif ch in "([{":
+            if depth > 0:
+                depth -= 1
+            # depth == 0：这是包裹本调用的开括号，保持 0 继续往前找语句头
+        elif ch == "\n" and depth == 0:
+            prev_start = body.rfind("\n", 0, i) + 1
+            prev = body[prev_start:i].rstrip()
+            if prev.endswith(("(", ",", "+", "\\")):
+                i -= 1
+                continue  # 续行：本行只是上一条语句的延续
+            return i + 1
+        i -= 1
+    return 0
+
+
 def _calls_on_event_loop(body: str) -> list[str]:
     """返回处理器体内「未被线程包裹」的重 I/O 调用名列表。"""
     hits = []
     for label, pat in _HEAVY.items():
         for m in re.finditer(pat, body):
-            # 该调用所在行
             line_start = body.rfind("\n", 0, m.start()) + 1
             line_end = body.find("\n", m.end())
             line = body[line_start:line_end if line_end != -1 else len(body)]
             if re.search(_THREADED, line):
                 continue  # 同行已放线程
-            # 多行包裹：to_thread.run_sync(\n  heavy(...) —— 看前 3 行
-            ctx = body[max(0, line_start - 200):line_start]
-            if re.search(_THREADED, ctx):
+            # 多行包裹：to_thread.run_sync(\n  heavy(...) —— 只看本语句前缀，
+            # 绝不跨到上一条语句（否则上一条的 to_thread 会把本条也误判成已包裹）。
+            stmt = body[_stmt_start(body, m.start()):m.start()]
+            if re.search(_THREADED, stmt):
                 continue
             hits.append(label)
     return hits

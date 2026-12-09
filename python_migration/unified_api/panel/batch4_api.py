@@ -94,6 +94,7 @@ def build_batch4_router(*, base: Path, cfg: Any, counter: Any = None,
         last5m = await anyio.to_thread.run_sync(
             lambda: runtime_api.last5m_summary(data_dir / "activity.jsonl"))
         snap = await anyio.to_thread.run_sync(usage.snapshot) if usage is not None else None
+        month = await anyio.to_thread.run_sync(usage.month_view) if usage is not None else None
         data: dict[str, Any] = {
             "in_flight": runtime_api.shape_in_flight(counter.snapshot()) if counter is not None else {},
             "last5m": last5m,
@@ -101,6 +102,8 @@ def build_batch4_router(*, base: Path, cfg: Any, counter: Any = None,
         }
         if snap is not None:
             data["usage"] = snap
+        if month is not None:
+            data["usage_month"] = month  # 与 /runtime 同源同形（月度卡片，2026-12-08）
         return ok(data)
 
     @router.get("/api/panel/logs")
