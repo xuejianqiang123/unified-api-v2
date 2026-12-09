@@ -480,6 +480,7 @@ def build_scheduler(config_raw: dict | None, *,
                     doubao_accounts_fn: Callable[[], list] | None = None,
                     codearts_cred_fn: Callable[[], dict] | None = None,
                     codearts_checkin_fn: Callable[[], Any] | None = None,
+                    expiring_soon_seconds: int = 0,
                     ) -> core.Scheduler:
     """装配六类排程调度器（构造零副作用：不启线程、不打上游）。"""
     do_log = log or (lambda m: _LOG.warning(m))
@@ -517,7 +518,8 @@ def build_scheduler(config_raw: dict | None, *,
     checkin_runner = CheckinRunner(
         pool=adapter, upstream=upstream, refresh=refresh_fn,
         extras=[], on_checkin_done=None, log=do_log,
-        clock=clock or sch.now, is_global_fn=is_global_fn)
+        clock=clock or sch.now, is_global_fn=is_global_fn,
+        expiring_soon_seconds=expiring_soon_seconds)
     travel_runner = travel_mod.TravelRunner(upstream, sch)
     activity_runner = ActivityRunner(upstream, sch,
                                      report_count=spec.activity_report_count)

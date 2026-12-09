@@ -50,7 +50,8 @@ from typing import Any
 
 from python_migration.unified_api import aliasnorm
 
-__all__ = ["ProdConfig", "load_prod_config", "model_ids", "relay_selection_mode"]
+__all__ = ["ProdConfig", "load_prod_config", "model_ids", "relay_selection_mode",
+           "pool_expiring_soon_seconds"]
 
 
 @dataclass(frozen=True)
@@ -186,7 +187,8 @@ def model_ids(cfg: ProdConfig) -> list[str]:
                   if isinstance(k, str) and k and isinstance(v, dict))
 
 
-def _duration_seconds(value: Any, field_name: str, default: str) -> int:
+def _duration_seconds(value: Any, field_name: str, default: str,
+                      prefix: str = "session_sticky") -> int:
     """Go duration 串解析（"30m"/"5m"/"45s"/"1h"）；缺省回落 Go 默认。
 
     只接受非负整数 + 单后缀 s/m/h；非法值大声拒启动（不在运行期静默当默认）。
@@ -199,9 +201,9 @@ def _duration_seconds(value: Any, field_name: str, default: str) -> int:
     elif text.endswith("h"):
         mult, body = 3600, text[:-1]
     else:
-        raise ValueError(f"session_sticky.{field_name}: 需为时长串（如 30m/5m/45s）")
+        raise ValueError(f"{prefix}.{field_name}: 需为时长串（如 30m/5m/45s）")
     if not body.isdigit():
-        raise ValueError(f"session_sticky.{field_name}: 需为非负整数 + 单位（如 30m）")
+        raise ValueError(f"{prefix}.{field_name}: 需为非负整数 + 单位（如 30m）")
     return int(body) * mult
 
 
@@ -215,6 +217,17 @@ def sticky_gc_seconds(cfg: ProdConfig) -> int:
     """session_sticky.gc_interval（缺省 "5m" = Go DefaultConfig:366）。"""
     sticky = cfg.session_sticky if isinstance(cfg.session_sticky, dict) else {}
     return _duration_seconds(sticky.get("gc_interval"), "gc_interval", "5m")
+
+
+def pool_expiring_soon_seconds(raw: dict[str, Any] | ProdConfig) -> int:
+    """pool.expiring_soon（缺省 168h，Go cmd/server/config.go:618-622 同款）。
+
+    调度器签到查余额时用它把到期积分拆到 expiring 桶；负值按 0（禁用窗口）。
+    """
+    pool = (raw.pool if isinstance(raw, ProdConfig) else raw.get("pool"))
+    pool = pool if isinstance(pool, dict) else {}
+    return _duration_seconds(pool.get("expiring_soon"), "expiring_soon", "168h",
+                             prefix="pool")
 
 
 def global_enabled(cfg: ProdConfig) -> bool:

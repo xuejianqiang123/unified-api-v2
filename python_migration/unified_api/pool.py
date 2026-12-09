@@ -788,7 +788,8 @@ class Pool:
                               "last_seen": _go_time(mc["last_seen"]), "samples": mc["samples"]})
         row = {
             "uid": e.uid, "realm": e.realm, "groups": list(e.groups), "nickname": e.nickname,
-            "priority": e.priority, "credits": e.credits, "cooling": cooling, "cool_kind": kind,
+            "priority": e.priority, "credits": e.credits,
+            "credits_expiring": e.credits_expiring, "cooling": cooling, "cool_kind": kind,
             "cool_remaining_sec": remain, "reason": reason, "soft_streak": e.soft_streak,
             "rate_limited_models": limited, "model_costs": costs,
             "disabled": e.disabled, "disabled_reason": e.reason if e.disabled else "",

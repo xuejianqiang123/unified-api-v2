@@ -17,6 +17,7 @@ method="POST"/"GET" 是 Go 端点调用序字面量，非路由注册。幂等�
 from __future__ import annotations
 
 import json
+import time
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
@@ -26,9 +27,17 @@ from .. import relay, upstream, upstream_headers
 from .. import session_ids
 from . import upstream_errors
 
-__all__ = ["TaskError", "UpstreamTasks", "report_event_payload"]
+__all__ = [
+    "summarize_user_resource", "TaskError", "UpstreamTasks", "report_event_payload"]
 
 _CST = timezone(timedelta(hours=8), "UTC+8")
+
+# Go packageEndLayout（client.go:1548）：上游 CycleEndTime 是 UTC+8 墙钟。
+_PACKAGE_END_LAYOUT = "%Y-%m-%d %H:%M:%S"
+# 余额查询的 soft_rate 有界重试：只覆盖读面，不碰签到写、不消耗签到资格。
+# 生产 21:00 批次 resource 429 为瞬时限流；只读探测间隔 1.2s 两账号均 200。
+_RESOURCE_SOFT_RATE_RETRIES = 1
+_RESOURCE_SOFT_RATE_DELAY_S = 2.0
 _CHAT_BASE_CN = "https://copilot.tencent.com"
 _BILLING_BASE_CN = "https://www.codebuddy.cn"
 _GLOBAL_BASE_DEFAULT = "https://www.workbuddy.ai"
@@ -71,6 +80,78 @@ def report_event_payload(conversation_id: str, request_id: str, uid: str,
         "userId": uid,
     })
     return json.dumps([ev], separators=(",", ":"), sort_keys=True).encode("utf-8")
+
+
+def _sleep_seconds(seconds: float) -> None:
+    time.sleep(seconds)
+
+
+def _as_int(value: Any) -> int:
+    """Go json.Unmarshal 到 int64 的宽容口径：bool 不当数字，字符串按 float 再截。"""
+    if isinstance(value, bool):
+        return 0
+    if isinstance(value, (int, float)):
+        return int(value)
+    if isinstance(value, str):
+        try:
+            return int(float(value.strip()))
+        except (ValueError, TypeError):
+            return 0
+    return 0
+
+
+def _package_remain_used(p: dict[str, Any]) -> int:
+    """Go packageRemainUsed（client.go:1666-1692）逐字同形；只回 remain。"""
+    cycle_size = _as_int(p.get("CycleCapacitySize"))
+    if cycle_size > 0:
+        remain = _as_int(p.get("CycleCapacityRemain"))
+        remain = max(0, min(remain, cycle_size))
+        used = cycle_size - remain
+        cycle_used = _as_int(p.get("CycleCapacityUsed"))
+        if cycle_used > used:
+            used = cycle_used
+            if cycle_size >= used:
+                remain = cycle_size - used
+        return remain
+    return max(0, _as_int(p.get("CapacityRemain")))
+
+
+def summarize_user_resource(data: Any, *, now: datetime | None = None,
+                            soon_seconds: int | float = 0) -> dict[str, int]:
+    """把 get-user-resource 原始信封聚合为 CheckinRunner 契约 {remain,expiring,stable}。
+
+    Go UserResourceDetailed（client.go:1534-1589）同形：CycleCapacitySize>0 走周期桶，
+    否则回落 CapacityRemain；soon>0 且 CycleEndTime 可解析并落在窗口内 → Expiring。
+    解析失败/缺字段保守归 Stable（Go 原注释）；不伪造 0，不吞错误。
+    """
+    if not isinstance(data, dict):
+        return {"remain": 0, "expiring": 0, "stable": 0}
+    response = data.get("Response")
+    inner = response.get("Data") if isinstance(response, dict) else None
+    accounts = inner.get("Accounts") if isinstance(inner, dict) else None
+    if not isinstance(accounts, list):
+        return {"remain": 0, "expiring": 0, "stable": 0}
+    now = now or datetime.now(_CST)
+    if now.tzinfo is None:
+        now = now.replace(tzinfo=_CST)
+    cutoff = now + timedelta(seconds=float(soon_seconds)) if soon_seconds > 0 else None
+    remain_total = expiring = stable = 0
+    for p in accounts:
+        if not isinstance(p, dict):
+            continue
+        remain = _package_remain_used(p)
+        remain_total += remain
+        end_raw = str(p.get("CycleEndTime") or "").strip()
+        if cutoff is not None and remain > 0 and end_raw:
+            try:
+                end = datetime.strptime(end_raw, _PACKAGE_END_LAYOUT).replace(tzinfo=_CST)
+                if end <= cutoff:
+                    expiring += remain
+                    continue
+            except ValueError:
+                pass  # Go：解析失败保守归 Stable
+        stable += remain
+    return {"remain": remain_total, "expiring": expiring, "stable": stable}
 
 
 class UpstreamTasks:
@@ -167,8 +248,8 @@ class UpstreamTasks:
                    json.loads(report_event_payload(conversation_id, request_id,
                                                    getattr(a, "uid", ""), now_ms)))
 
-    def get_user_resource(self, a: Any) -> dict[str, Any]:
-        """Go getUserResourceBody（client.go:1592-1617）：POST + 404 回落。
+    def _get_user_resource_body(self, a: Any) -> dict[str, Any]:
+        """Go getUserResourceBody（client.go:1592-1617）：POST + 404 回落，返回原始信封。
         安全说明：body 的 pageSize/pageNumber 是上游入参（Go :1595 逐字），非本模块列表接口、无 cursor 语义。"""
         now = self._now()
         body = {
@@ -181,6 +262,30 @@ class UpstreamTasks:
                           self._meter_paths("/v2/billing/meter/get-user-resource",
                                             "/billing/meter/get-user-resource", a))
         return data if isinstance(data, dict) else {}
+
+    def get_user_resource(self, a: Any) -> dict[str, Any]:
+        """兼容旧替身的原始信封口径；生产签到链走 get_user_resource_detailed。"""
+        return self._get_user_resource_body(a)
+
+    def get_user_resource_detailed(self, a: Any, *, soon_seconds: int | float = 0,
+                                   sleep_fn: Callable[[float], None] | None = None
+                                   ) -> dict[str, int]:
+        """Go UserResourceDetailed：聚合 remain/expiring；soft_rate 有界重试仅读面。
+
+        读失败仍抛 TaskError（由 CheckinRunner 按 Go 语义判 fail），绝不返回伪造 0。
+        """
+        attempt = 0
+        while True:
+            try:
+                raw = self._get_user_resource_body(a)
+                return summarize_user_resource(raw, now=self._now(),
+                                               soon_seconds=soon_seconds)
+            except TaskError as exc:
+                if (exc.kind != upstream.ErrKind.SOFT_RATE
+                        or attempt >= _RESOURCE_SOFT_RATE_RETRIES):
+                    raise
+                attempt += 1
+                (sleep_fn or _sleep_seconds)(_RESOURCE_SOFT_RATE_DELAY_S)
 
     def daily_checkin(self, a: Any) -> None:
         """Go DailyCheckin（client.go:1695）：POST billing/meter/daily-checkin + 404 回落。"""

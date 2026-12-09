@@ -297,6 +297,8 @@ def production_overrides(root: str | Path, transport: Any) -> dict[str, Any]:
         "global_enabled": global_enabled,
         "upstream": upstream_tasks.UpstreamTasks(transport,
                                                 global_enabled=global_enabled),
+        # Go cfg.ExpiringSoonDur（cmd/server/main.go:404）：签到查余额时拆临期桶。
+        "expiring_soon_seconds": prod_config.pool_expiring_soon_seconds(config_raw),
     }
 
     # ---- 豆包（D5）：红线守卫链在 doubao_checkin，HTTP 面在 wb2a ----

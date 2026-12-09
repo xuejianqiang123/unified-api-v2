@@ -92,7 +92,8 @@ class CheckinRunner:
       pool.list_status()                → [ {"uid","nickname","disabled"} ... ]
       pool.auth_by_uid(uid)             → Auth | None（需有 refresh_token / expires_at / is_global）
       upstream.daily_checkin(a)         → None | raise TaskError
-      upstream.get_user_resource(a)     → {"remain": int, "expiring": int} | raise TaskError
+      upstream.get_user_resource_detailed(a, soon_seconds=…) 优先（Go UserResourceDetailed）
+      upstream.get_user_resource(a)     → 旧替身兼容：{"remain": int, "expiring": int} | raise
       upstream.checkin_activity_status(a) → dict（warn_checkin_activity 用）
       refresh(a)                        → None | raise（失败分支判 token 是否真过期）
       pool.note_session_dead(uid)       → bool（连续 N 次达阈值返回 True）
@@ -109,7 +110,8 @@ class CheckinRunner:
                  log: Callable[[str], None] | None = None,
                  clock: Callable[[], datetime] | None = None,
                  is_global_fn: Callable[[Any], bool] | None = None,
-                 session_dead_kind: str = "session_dead") -> None:
+                 session_dead_kind: str = "session_dead",
+                 expiring_soon_seconds: int = 0) -> None:
         self._pool = pool
         self._upstream = upstream
         self._refresh = refresh
@@ -122,6 +124,7 @@ class CheckinRunner:
         # is_global：Go a.IsGlobal() 经 auth.Realm() 统一判定（逃生门语义）。
         self._is_global = is_global_fn or (lambda a: bool(getattr(a, "is_global", False)))
         self._session_dead_kind = session_dead_kind
+        self._expiring_soon_seconds = int(expiring_soon_seconds)
         self._lock = threading.Lock()
 
     # -- 主链 --
@@ -189,7 +192,11 @@ class CheckinRunner:
 
             # 余额：签到返回错误（含已签）也继续查——余额恢复即可解冻账号。
             try:
-                res = self._upstream.get_user_resource(a) or {}
+                detailed = getattr(self._upstream, "get_user_resource_detailed", None)
+                if callable(detailed):
+                    res = detailed(a, soon_seconds=self._expiring_soon_seconds) or {}
+                else:
+                    res = self._upstream.get_user_resource(a) or {}
                 remain = int(res.get("remain", 0) or 0)
                 expiring = int(res.get("expiring", 0) or 0)
             except Exception as e:  # noqa: BLE001
