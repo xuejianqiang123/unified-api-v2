@@ -304,4 +304,7 @@ def dispatch_codearts(client: Any, cred: dict[str, Any] | None, body: bytes, acc
     hdrs = {k: list(v) for k, v in getattr(resp, "headers", {}).items()}
     cls = failclass.OK if 200 <= status < 300 and raw.strip() else (
         failclass.EMPTY if 200 <= status < 300 else failclass.classify_failure(status, raw))
-    return DispatchOutcome(status, hdrs, raw, provider, alias_name, cls)
+    # 流水账号列（2026-12-09 修复）：凭据 name 是账号归属标识（非密钥），
+    # 与 loomy/doubao 的 account= 口径一致；绝不写 AK/SK/STS。
+    acc_name = str((cred or {}).get("name") or "") if isinstance(cred, dict) else ""
+    return DispatchOutcome(status, hdrs, raw, provider, alias_name, cls, account=acc_name)

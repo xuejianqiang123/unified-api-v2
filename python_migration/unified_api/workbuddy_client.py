@@ -118,4 +118,13 @@ def dispatch_workbuddy(client: Any, account: Any, body: bytes, accept: str,
     hdrs = {k: list(v) for k, v in getattr(resp, "headers", {}).items()}
     cls = failclass.OK if 200 <= status < 300 and payload.strip() else (
         failclass.EMPTY if 200 <= status < 300 else failclass.classify_failure(status, payload))
-    return DispatchOutcome(status, hdrs, payload, provider, alias_name, cls)
+    # 流水账号列（2026-12-09 修复）：沿用面板 _workbuddy_rows 的 logfmt.label 口径，
+    # 只取 uid/nickname（非密钥）；accessToken 绝不进流水。
+    acc_name = ""
+    if isinstance(account, dict):
+        acc_name = auth.logfmt.label(str(account.get("uid") or ""),
+                                     str(account.get("nickname") or ""))
+    else:
+        acc_name = auth.logfmt.label(str(getattr(account, "uid", "") or ""),
+                                     str(getattr(account, "nickname", "") or ""))
+    return DispatchOutcome(status, hdrs, payload, provider, alias_name, cls, account=acc_name)
