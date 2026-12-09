@@ -466,6 +466,20 @@ class ProviderDispatcher:
             if outcome is None:  # 未接线 provider：等价 Go Chat==nil，不记为失败尝试
                 attempts.append({"provider": p, "wired": False})
                 continue
+            # 2026-12-09 积分耗尽不切换：上游把业务失败包在 2xx SSE 的 error 帧里
+            #（实测 trae 4008 quota），裸 2xx+body 非空会误判 OK → 提前 return。
+            # 统一复检（六家共走此口）：2xx 且 data: 帧内嵌 error 对象 → 改写
+            # cls 为真实失败分类、status 归一 502（绝不回 200 假成功），并同步
+            # attempts 末项口径（superseded 流水据此落行）。正常 200 / 非 SSE
+            # 零跳变；不重试的 BAD_REQUEST/REFUSED 由下方 retryable 闸自然停。
+            if outcome.ok and 200 <= outcome.status < 300:
+                embedded = failclass.classify_2xx_error(outcome.body)
+                if embedded != failclass.OK:
+                    outcome.cls = embedded
+                    outcome.status = 502
+                    if attempts and attempts[-1].get("provider") == p:
+                        attempts[-1]["status"] = 502
+                        attempts[-1]["cls"] = embedded
             outcome.attempts = list(attempts) + [{"provider": p, "wired": True,
                                                    "status": outcome.status, "cls": outcome.cls}]
             attempts = outcome.attempts

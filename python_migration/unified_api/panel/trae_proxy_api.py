@@ -56,12 +56,37 @@ def _response(status: int, raw: bytes) -> JSONResponse:
 
 
 def build_trae_proxy_router(*, trae_admin: TraeAdmin | None,
-                            trae_enabled: bool = True) -> APIRouter:
+                            trae_enabled: bool = True,
+                            local_import: Any = None,
+                            accounts_add: Any = None) -> APIRouter:
+    """trae 转发壳 + 可选本机能力注入（2026-12-09 照 Go panel_trae.go 恢复）。
+
+    local_import / accounts_add 是注入缝 `() -> (status,body)` 与
+    `(payload) -> (status,body)`：
+    - import-local：本机只读解密 storage.json → POST 8000 /api/web-auth（Go 同款）；
+    - accounts/add：用户手动粘贴 JWT → POST 8000 /api/web-auth。
+    未注入时 path="" 仍诚实 503 endpoint_unavailable（不造假成功）。
+    注入函数由生产装配提供，本模块不碰凭据、不碰签到写。
+    """
     router = APIRouter()
 
     def make_handler(key: str):
         _, method, path = _ROUTES[key]
         async def handler(req: Request) -> JSONResponse:
+            # 本机能力注入优先（import-local / accounts-add）——即使 trae_admin 缺席也走本地
+            # 逻辑（注入函数自己负责调 8000）；未注入则沿用原有 trae_enabled/缺端点判据。
+            if key == "import-local" and local_import is not None:
+                status, raw = local_import()
+                return _response(status, raw)
+            if key == "accounts/add" and accounts_add is not None:
+                try:
+                    _body = await req.json()
+                except Exception:
+                    _body = {}
+                payload_local = json.dumps(_body if isinstance(_body, dict) else {},
+                                           ensure_ascii=False).encode("utf-8")
+                status, raw = accounts_add(payload_local)
+                return _response(status, raw)
             if not trae_enabled or trae_admin is None:
                 return err(503, "provider_unavailable", "trae provider 未启用：检查 providers.trae.enabled")
             if not path:

@@ -64,12 +64,15 @@ def test_injected_admin_signatures(tmp_path: Path):
     status, body = di.make_doubao_admin(accounts_path=acc, profile_dir=str(prof),
                                         cookie_reader=_READER)()
     assert status == 200 and json.loads(body)["imported"]
-    # ext 签名：import-profile 接，其他路径诚实 503
+    # ext 签名：import-profile / import-client 都接本机只读 profile（见 test_doubao_ext_restore）；
+    # 2026-12-09 用户授权恢复 import-client，故从 503 列表移出——需求变更，非放宽判据。
     ext = di.make_doubao_profile_admin(accounts_path=acc, profile_dir=str(prof),
                                        cookie_reader=_READER)
     st2, b2 = ext("POST", "/admin/accounts/import-profile", b"")
     assert st2 == 200 and json.loads(b2)["ok"] is True
-    for path in ("/admin/login", "/admin/accounts/import-client", "/admin/accounts/remove"):
+    stc, bc = ext("POST", "/admin/accounts/import-client", b"")
+    assert stc == 200 and json.loads(bc)["ok"] is True
+    for path in ("/admin/login", "/admin/accounts/remove"):
         stx, bx = ext("POST", path, b"")
         assert stx == 503 and json.loads(bx)["error"]["code"] == "provider_unavailable"
 

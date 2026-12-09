@@ -16,7 +16,8 @@ from typing import Any
 __all__ = [
     "FailClass", "OK", "TRANSIENT", "AUTH", "QUOTA", "RATE_LIMIT",
     "MODEL_UNAVAILABLE", "UNSUPPORTED_INPUT", "BAD_REQUEST", "REFUSED", "EMPTY",
-    "retryable", "classify_failure", "open_ai_error_fields",
+    "retryable", "classify_failure", "classify_sse_error", "classify_2xx_error",
+    "open_ai_error_fields",
 ]
 
 OK = "ok"
@@ -141,3 +142,150 @@ def classify_failure(status: int, body: bytes) -> str:
         return TRANSIENT
     # 400/422 分辨不出：保守可切。其余兜底同样可切。
     return TRANSIENT
+
+
+# 2xx SSE 内嵌业务错误（2026-12-09 积分耗尽不切换根因）：上游把失败包在
+# ``data: {"error":{...}}`` 帧里、HTTP 外壳仍 200。裸 2xx 归 EMPTY 的语义不动，
+# 这里只多一条「帧内 error 对象」识别口，供 dispatch 复检调用。
+_QUOTA_TEXT = (
+    "quota", "exceeded", "credit", "insufficient", "balance", "额度", "积分", "余额",
+)
+_AUTH_TEXT = (
+    "unauthorized", "unauthorised", "invalid api key", "credential", "token expired",
+    "forbidden", "authentication", "未授权", "鉴权", "登录",
+)
+_RATE_TEXT = (
+    "rate limit", "too many requests", "concurrency", "throttl", "限流", "频繁",
+)
+_MODEL_TEXT = (
+    "model", "模型", "not found", "not enabled", "no benefit", "不在您的可用范围",
+    "不可用", "不在可用范围",
+)
+# 成功码 envelope：code 为这些值时不算失败（loomy/国内平台常见 0/"0"/"200"/"ok"）。
+_SUCCESS_CODES = frozenset({"0", "200", "ok", "success", "true", "00000"})
+
+
+def _class_from_embedded_text(text: str) -> str:
+    """内嵌 error 的文本兜底分类（code 命中 _CODE_MAP 时优先 code）。"""
+    t = text.lower()
+    cls, ok = _class_from_error_text(t)
+    if ok:
+        return cls
+    if any(k in t for k in _MODEL_TEXT):
+        return MODEL_UNAVAILABLE
+    if any(k in t for k in _QUOTA_TEXT):
+        return QUOTA
+    if any(k in t for k in _AUTH_TEXT):
+        return AUTH
+    if any(k in t for k in _RATE_TEXT):
+        return RATE_LIMIT
+    # error 对象存在但语义不明：保守可切（与 classify_failure 兜底一致）。
+    return TRANSIENT
+
+
+def classify_sse_error(body: bytes) -> str:
+    """扫描 2xx 响应体的 ``data:`` 帧，返回内嵌业务错误的分类；无错误帧返回 OK。
+
+    只认「data: 行的顶层 JSON 对象含 error 字段且 error 为 dict」这一种形态：
+    - ``[DONE]``、非 data: 行、解析失败帧一律跳过；
+    - error 藏在 choices[].delta.content 内的文本不算（防正常回复误切）；
+    - code 命中 _CODE_MAP 直接用码分类，否则走文本兜底。
+
+    纯函数、零 I/O。本函数**不**改变 classify_failure 对裸 2xx→EMPTY 的既有语义，
+    两者职责分离：前者查「帧内藏的错」，后者查「HTTP 外壳的错」。
+    """
+    if not body:
+        return OK
+    for raw in body.splitlines():
+        line = raw.strip()
+        if isinstance(line, bytes):
+            if not line.startswith(b"data:"):
+                continue
+            payload = line[5:].strip()
+        else:
+            if not line.startswith("data:"):
+                continue
+            payload = line[5:].strip().encode("utf-8")
+        if not payload or payload == b"[DONE]":
+            continue
+        try:
+            obj: Any = json.loads(payload)
+        except (ValueError, UnicodeDecodeError):
+            continue
+        if not isinstance(obj, dict):
+            continue
+        err = obj.get("error")
+        if not isinstance(err, dict):
+            continue
+        raw_code = err.get("code")
+        code = raw_code.strip() if isinstance(raw_code, str) else ""
+        if code in _CODE_MAP:
+            return _CODE_MAP[code]
+        msg = err.get("message")
+        typ = err.get("type")
+        text = " ".join(x for x in (typ, msg) if isinstance(x, str)).strip()
+        if not code and not text:
+            continue  # error:{} 空对象：不构成失败信号，防误切
+        return _class_from_embedded_text(text)
+    return OK
+
+
+def classify_2xx_error(body: bytes) -> str:
+    """2xx 响应体内嵌业务错误的统一分类口（SSE 帧 + 裸 JSON envelope）。
+
+    两层扫描，命中即返回、都不命中返回 OK：
+    1. SSE ``data:`` 帧内 error 对象 → 转 ``classify_sse_error``（既有语义不动）；
+    2. 裸 JSON envelope：整段 body 解析为 dict，以下任一构成失败信号——
+       - ``error`` 为 dict（非空，code/文本分类）；
+       - ``success`` 显式 false；
+       - ``code`` 非成功码（不在 _SUCCESS_CODES）且伴随 desc/message/msg/error_msg 文本。
+
+    防误切（关键）：正常 chat 响应带非空 ``choices`` 一律 OK；``data:{}``、
+    仅 ``trace_id``、成功码 envelope（0/"0"/"200"/"ok"）一律 OK。
+    code 字段单独出现无错误文本不算（很多平台 code 是业务流水号，非错误码）。
+
+    纯函数、零 I/O。dispatch 复检统一走本口，覆盖 trae SSE 与 loomy 裸 JSON 两形态。
+    """
+    sse_cls = classify_sse_error(body)
+    if sse_cls != OK:
+        return sse_cls
+    if not body:
+        return OK
+    try:
+        obj: Any = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return OK
+    if not isinstance(obj, dict):
+        return OK
+    # 正常 chat 响应：非空 choices → 成功，绝不误切。
+    choices = obj.get("choices")
+    if isinstance(choices, list) and choices:
+        return OK
+    # error 对象（非 data: 帧的裸 JSON 形态）。
+    err = obj.get("error")
+    if isinstance(err, dict):
+        raw_code = err.get("code")
+        code = raw_code.strip() if isinstance(raw_code, str) else ""
+        if code in _CODE_MAP:
+            return _CODE_MAP[code]
+        msg = err.get("message")
+        typ = err.get("type")
+        text = " ".join(x for x in (typ, msg) if isinstance(x, str)).strip()
+        if code and code.lower() not in _SUCCESS_CODES:
+            return _class_from_embedded_text(text or code)
+        if text:
+            return _class_from_embedded_text(text)
+    # success 显式 false。
+    if obj.get("success") is False:
+        text = " ".join(str(obj.get(k, "")) for k in ("desc", "message", "msg", "error_msg"))
+        return _class_from_embedded_text(text.strip() or str(obj.get("code", "")))
+    # code 非成功码 + 错误文本（loomy 100003 形态）。
+    raw_code = obj.get("code")
+    code = str(raw_code).strip() if isinstance(raw_code, (str, int, float)) else ""
+    if code and code.lower() not in _SUCCESS_CODES:
+        desc = " ".join(str(obj.get(k, "")) for k in ("desc", "message", "msg", "error_msg"))
+        if desc.strip():
+            if code in _CODE_MAP:
+                return _CODE_MAP[code]
+            return _class_from_embedded_text(desc.strip())
+    return OK

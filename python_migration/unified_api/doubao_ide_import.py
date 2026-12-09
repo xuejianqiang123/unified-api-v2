@@ -136,19 +136,73 @@ def make_doubao_profile_admin(
 ) -> Callable[[str, str, bytes], tuple[int, bytes]]:
     """产出符合 doubao_admin_ext.DoubaoAdmin 签名 `(method,path,payload)->(status,body)`。
 
-    只接 import-profile（本机只读 profile）；其余路径（import-client/login/cookie/remove）
-    保持诚实 503 provider_unavailable——无 provider、不重导 Cookie、不逆向签名。
+    接线撮要（2026-12-09 用户授权照 Go 恢复）：
+    - import-profile / import-client：都走只读本机 profile（同一条只读链，不重导 Cookie）；
+    - accounts/cookie：name+cookie+note 按 uid_tt 去重 upsert（单写者 + .trash 备份）；
+    - login / remove：无 provider、无对应能力 → 诚实 503，不伪造成功。
+
+    红线：只读 profile、不重导 Cookie、不逆向签名、不碰签到写。
     """
+    def _import_local() -> tuple[int, bytes]:
+        result = import_from_local_profile(accounts_path=accounts_path, profile_dir=profile_dir,
+                                           cookie_reader=cookie_reader)
+        if "error" in result:
+            return 400, json.dumps(result["error"], ensure_ascii=False).encode()
+        return 200, json.dumps(
+            {"ok": True, "has_mstoken": True,
+             "imported": result["imported"], "skipped": result["skipped"]},
+            ensure_ascii=False).encode()
+
+    def _paste_cookie(payload: bytes) -> tuple[int, bytes]:
+        # Go panel_accounts.go:293 panelDBCookie：name/cookie/note 必填校验 + 落盘 upsert。
+        # Python doubao provider 每次从 accounts.json 读最新账号（无独立进程内态），
+        # 故只需单写者落盘即进程内即时生效，无需 Go 的 /admin/cookie 二次调用。
+        try:
+            obj = json.loads(payload)
+        except (ValueError, UnicodeDecodeError):
+            obj = {}
+        if not isinstance(obj, dict):
+            obj = {}
+        name = str(obj.get("name") or "").strip()
+        cookie = str(obj.get("cookie") or "").strip()
+        note = str(obj.get("note") or "").strip()
+        if not name or not cookie:
+            return 400, json.dumps({"error": {"code": "bad_request",
+                                              "message": "name 与 cookie 不能为空"}},
+                                   ensure_ascii=False).encode()
+        path = Path(accounts_path)
+        uid = _uid_from_cookie(cookie)
+        with _file_lock:
+            accounts = _read_accounts(path)
+            matched = False
+            for acc in accounts:
+                old = str(acc.get("cookie") or "")
+                if uid and f"uid_tt={uid}" in old:
+                    acc["cookie"] = cookie
+                    if note:
+                        acc["note"] = note
+                    matched = True
+                    break
+            if not matched:
+                acc = {"name": name, "cookie": cookie}
+                if note:
+                    acc["note"] = note
+                accounts.append(acc)
+            try:
+                _write_accounts(path, accounts)
+            except Exception as exc:
+                return 502, json.dumps({"error": {"code": "cookie_persist_failed",
+                                                  "message": f"写入 accounts.json 失败: {type(exc).__name__}"}},
+                                       ensure_ascii=False).encode()
+        return 200, json.dumps({"ok": True, "name": name, "persisted": True},
+                               ensure_ascii=False).encode()
+
     def call(method: str, path: str, payload: bytes) -> tuple[int, bytes]:
-        if path.rstrip("/").endswith("/import-profile"):
-            result = import_from_local_profile(accounts_path=accounts_path, profile_dir=profile_dir,
-                                               cookie_reader=cookie_reader)
-            if "error" in result:
-                return 400, json.dumps(result["error"], ensure_ascii=False).encode()
-            return 200, json.dumps(
-                {"ok": True, "has_mstoken": True,
-                 "imported": result["imported"], "skipped": result["skipped"]},
-                ensure_ascii=False).encode()
+        p = path.rstrip("/")
+        if p.endswith("/import-profile") or p.endswith("/import-client"):
+            return _import_local()
+        if p.endswith("/accounts/cookie"):
+            return _paste_cookie(payload)
         return 503, json.dumps({"error": {"code": "provider_unavailable",
                                           "message": "doubao provider 未启用（该操作未接线）"}},
                                ensure_ascii=False).encode()

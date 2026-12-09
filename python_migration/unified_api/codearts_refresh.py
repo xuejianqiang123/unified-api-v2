@@ -182,12 +182,22 @@ class RefreshManager:
                 and "invaliddpopheader" not in text:
             raise RefreshTerminal("codearts: refresh_token 已失效，需重新登录")
         new = obj.get("credentials") or {}
-        sts = new.get("security_token") if isinstance(new, dict) else None
-        if not sts:
-            raise RefreshError(f"codearts: 续期失败: {obj.get('error_msg', '')}")
+        if not isinstance(new, dict):
+            new = {}
+        sts = new.get("security_token")
+        ak = new.get("access_key_id")
+        sk = new.get("secret_access_key")
+        # 2026-12-09 401 签名失败修复：AK/SK/STS 三者任一缺失即视为续期失败（保旧档 +
+        # 退避），绝不写回"新 token + 旧 AK/SK"拼接凭据——那正是 verify ak sk signature
+        # fail 的根因。不打印密钥明文，只记字段是否存在。
+        if not (ak and sk and sts):
+            raise RefreshError(
+                f"codearts: 续期响应 AK/SK/STS 不齐 (ak={bool(ak)} sk={bool(sk)} sts={bool(sts)}): "
+                f"{obj.get('error_msg', '')}")
         merged = dict(cred)
-        merged.update({"access_key_id": new.get("access_key_id", cred.get("access_key_id", "")),
-                       "secret_access_key": new.get("secret_access_key", cred.get("secret_access_key", "")),
+        # 无条件覆盖为新值（对齐 Go takeover.go:104-106），不再回落旧 AK/SK。
+        merged.update({"access_key_id": ak,
+                       "secret_access_key": sk,
                        "security_token": sts,
                        "expires_at": new.get("expiration") or cred.get("expires_at", ""),
                        "refresh_token": obj.get("refresh_token") or cred.get("refresh_token", "")})

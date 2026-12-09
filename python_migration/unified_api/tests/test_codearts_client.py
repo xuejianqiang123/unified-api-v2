@@ -78,3 +78,29 @@ def test_client_chat_headers_have_sign_and_no_session_id():
 def test_dispatch_codearts_unwired_without_client():
     assert cc.dispatch_codearts(None, _CRED, b"{}", "", "codearts", "a") is None
     assert cc.dispatch_codearts(object(), None, b"{}", "", "codearts", "a") is None
+
+
+# --- 2026-12-09 401 真根因：content-type 出站须与签名 canonical 一致 ---
+def test_sign_request_returns_content_type_for_transport():
+    """sign_request 的返回头必须含 content-type=application/json（与 canonical 一致）。
+
+    Go sign.go:89 把 content-type 放进返回 headers，doInternal 全量 Set 到请求；
+    Python 旧实现只在内部 headers 字典算 canonical，未回传 → urllib 据 data=bytes
+    自动补 form-urlencoded → 服务端验签不符 → APIG.0301 verify ak sk signature fail。
+    """
+    body = b'{"model":"m","messages":[]}'
+    out = cc.sign_request("AK", "SK", "ST", "POST",
+                          "https://snap-access.cn-north-4.myhuaweicloud.com/api/v2/chat/completions",
+                          body, {"agent-type": cc.AGENT_TYPE}, now_fn=lambda: _FIXED)
+    assert out.get("content-type") == "application/json"
+
+
+def test_client_chat_outbound_content_type_matches_signature():
+    """client.chat 出站头必须有 application/json，否则 urllib 补 form-urlencoded 致验签失败。"""
+    tr = relay.FakeTransport([relay.Response(200, b'{"ok":1}')])
+    client = cc.CodeArtsClient(tr, now_fn=lambda: _FIXED)
+    client.chat(_CRED, b'{"model":"m"}', "text/event-stream", model="m")
+    hdrs = {k.lower(): v for k, v in tr.calls[0]["headers"].items()}
+    assert hdrs.get("content-type") == "application/json"
+    # SignedHeaders 声明了 content-type，出站就必须真的带上它
+    assert "content-type" in hdrs["authorization"].split("SignedHeaders=")[1].split(",")[0]

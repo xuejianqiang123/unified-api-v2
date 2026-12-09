@@ -361,32 +361,31 @@ tr.drag-row.drag-over td{border-top:2px solid var(--accent)}
           <span class="dd" id="dd-db">
             <button class="ghost" onclick="toggleDD('dd-db')">豆包 ▾</button>
             <div class="dd-menu">
-              <a style="opacity:.45;cursor:not-allowed" title="后端无此端点（404），未接线" onclick="na('从豆包客户端导入')">从豆包客户端导入（未实现）</a>
-              <a style="opacity:.45;cursor:not-allowed" title="后端无此端点（404），未接线" onclick="na('豆包 Web 登录')">Web 登录（未实现）</a>
-              <a style="opacity:.45;cursor:not-allowed" title="后端无此端点（404），未接线" onclick="na('豆包本机导入')">从本机导入（未实现）</a>
-              <a style="opacity:.45;cursor:not-allowed" title="后端无 /accounts/db/cookie 端点（404），未接线" onclick="na('豆包粘贴 Cookie')">粘贴 Cookie（未实现）</a>
-              <a title="需 doubao2api provider；当前未接线，点击得明确 503" onclick="closeDD();importDoubaoLocal(this)">导入本机豆包（未接线）</a>
+              <a title="只读已登录 profile 导入（含 msToken），需先登录并关闭窗口" onclick="closeDD();doubaoImportProfile()">从本机导入</a>
+              <a style="opacity:.45;cursor:not-allowed" title="Web 登录窗口未接线，请用本机 profile 导入" onclick="na('豆包 Web 登录')">Web 登录（未实现）</a>
+              <a title="从专用 profile 只读导入 Cookie（同从本机导入）" onclick="closeDD();importDoubaoLocal(this)">导入本机豆包</a>
+              <a title="手动粘贴完整 Cookie 字符串，按 uid_tt 去重入池" onclick="closeDD();openDBCookie()">粘贴 Cookie</a>
             </div>
           </span>
           <span class="dd" id="dd-trae">
             <button class="ghost" onclick="toggleDD('dd-trae')">Trae ▾</button>
             <div class="dd-menu">
-              <a style="opacity:.6" title="trae 侧无此端点（503），请用 trae2api 网页授权" onclick="closeDD();traeWebLogin()">Web 登录（未接线）</a>
-              <a style="opacity:.6" title="trae 侧无此端点（503），未接线" onclick="closeDD();openTraeToken()">粘贴凭证（未接线）</a>
-              <a style="opacity:.6" title="trae 侧无此端点（503），未接线" onclick="closeDD();importTraeLocal(this)">导入本机 Trae（未接线）</a>
+              <a style="opacity:.6" title="trae 侧无 /login-url 端点（503），请用「导入本机 Trae」或 8000 网页授权" onclick="closeDD();traeWebLogin()">Web 登录（未接线）</a>
+              <a title="手动粘贴 Cloud-IDE-JWT → 8000 /api/web-auth 入池" onclick="closeDD();openTraeToken()">粘贴凭证</a>
+              <a title="只读解密本机 Trae 客户端凭据 → 8000 /api/web-auth 入池" onclick="closeDD();importTraeLocal(this)">导入本机 Trae</a>
             </div>
           </span>
           <span class="dd" id="dd-loomy">
             <button class="ghost" onclick="toggleDD('dd-loomy')">Loomy ▾</button>
             <div class="dd-menu">
-              <a style="opacity:.45;cursor:not-allowed" title="Edge profile 登录未实现（后端 503），未接线" onclick="na('Loomy Web 登录')">Web 登录（未实现）</a>
-              <a style="opacity:.45;cursor:not-allowed" title="Edge profile 读取未实现（后端 503），未接线" onclick="na('导入本机 Loomy')">导入本机 Loomy（未实现）</a>
+              <a title="打开独立 Edge 登录窗口，登录后关闭窗口自动导入" onclick="closeDD();loomyWebLogin()">Web 登录</a>
+              <a title="从专用 Edge profile 只读导入 loomy_web_session（需先登录并关闭窗口）" onclick="closeDD();importLoomyLocal(this)">导入本机 Loomy</a>
             </div>
           </span>
           <span class="dd" id="dd-ca">
             <button class="ghost" onclick="toggleDD('dd-ca')">CodeArts ▾</button>
             <div class="dd-menu">
-              <a style="opacity:.45;cursor:not-allowed" title="Web 登录未实现（后端恒 503），请用 IDE 导入" onclick="na('CodeArts Web 登录')">Web 登录（未实现）</a>
+              <a title="打开华为统一登录页，授权后回调自动换凭据并落盘（PKCE + DPoP，5 分钟内有效）" onclick="closeDD();codeArtsWebLogin()">Web 登录</a>
               <a onclick="closeDD();importCodeArts(null)">从本机 IDE 导入</a>
             </div>
           </span>
@@ -1638,11 +1637,15 @@ async function loadAccounts(){
           if(r.provider==='workbuddy')ops+='<button class="ghost" onclick="removeWBAcc(\''+id+'\',this)" title="删除 WorkBuddy 账号（先备份到 auths/.trash）">删除</button>';
           if(r.provider==='loomy')ops+='<button class="ghost" onclick="removeLoomyAcc(\''+id+'\',this)" title="删除 Loomy 账号">删除</button>';
           if(r.provider==='doubao')ops+='<button class="ghost" onclick="removeDoubaoAcc(\''+id+'\',this)" title="删除豆包账号">删除</button>';
+          // codearts：删除走加密档 .trash 备份 + 单写者落盘；danger 样式强调不可撤销（原型确认）。
+          if(r.provider==='codearts')ops+='<button class="danger" onclick="removeCodeArtsAcc(\''+id+'\',this)" title="删除 CodeArts 账号（先备份到 codearts/.trash）">删除</button>';
           // 启停：workbuddy 走 /accounts/{provider}/{name}/toggle；trae 走 model-enabled 真转发。
           // toggleAcc 只支持 workbuddy，绝不挂到 trae/loomy（路径不存在）。
           if(r.provider==='workbuddy')ops+='<button class="ghost" onclick="toggleAcc(\'workbuddy\',\''+id+'\',this)" title="停用后不参与选号，不删凭证">'+(r.disabled?'启用':'停用')+'</button>';
           // toggleTraeAcc 内部发 enabled:!enabled，故传当前启用态：停用传0→翻为true，启用传1→翻为false。
           if(r.provider==='trae')ops+='<button class="ghost" onclick="toggleTraeAcc(\''+id+'\','+(r.disabled?0:1)+',this)" title="启停 Trae 账号的模型请求">'+(r.disabled?'启用':'停用')+'</button>';
+          // codearts 复用通用 toggle 路由（后端写独立 disabled.json，凭据档不动）。
+          if(r.provider==='codearts')ops+='<button class="ghost" onclick="toggleAcc(\'codearts\',\''+id+'\',this)" title="停用后不参与分发，不删凭证">'+(r.disabled?'启用':'停用')+'</button>';
           // 签到：仅 trae 真转发（上游 /api/checkin/account/{id}）；codearts/网关签到写恒 503，绝不放行。
           if(r.provider==='trae')ops+='<button class="ghost" onclick="checkinTrae(\''+id+'\',this)" title="Trae 单账号签到（真转发上游）">签到</button>';
         }
@@ -1727,6 +1730,18 @@ async function removeDoubaoAcc(name,btn){
   try{
     await post('/accounts/db/remove',{name:name});
     toast('已删除：'+name);loadAccounts();
+  }catch(e){toast(e.message,true);}finally{if(btn)btn.disabled=false;}
+}
+
+// removeCodeArtsAcc 彻底删除 CodeArts 账号：加密档按 name 精确删行，
+// 原档先备份到 codearts/.trash/（0600），单写者落盘，与后台续期抢同一把锁。
+async function removeCodeArtsAcc(name,btn){
+  if(!confirm('确认彻底删除 CodeArts 账号「'+name+'」？\n\n会从加密凭据档移除，原档先备份到 codearts/.trash/；重启后不会回来。\n仅停用不删请用「停用」。'))return;
+  if(btn)btn.disabled=true;
+  try{
+    const r=await post('/codearts/remove',{name:name});
+    toast('已删除：'+r.removed+'（剩余 '+r.total+' 个，备份在 codearts/.trash/）');
+    loadAccounts();
   }catch(e){toast(e.message,true);}finally{if(btn)btn.disabled=false;}
 }
 
@@ -2467,8 +2482,10 @@ async function sendChat(){
         while((i=buf.indexOf('\n\n'))>=0){
           const frame=buf.slice(0,i);buf=buf.slice(i+2);
           for(const line of frame.split('\n')){
-            if(!line.startsWith('data: '))continue;
-            const raw=line.slice(6).trim();if(raw==='[DONE]')continue;
+            // SSE 规范允许 `data:value` 与 `data: value` 两种写法；上游 codearts 实测为无空格形式。
+            // 用 slice(5)+trim 同时兼容两者，避免有内容却零渲染（2026-12-09）。
+            if(!line.startsWith('data:'))continue;
+            const raw=line.slice(5).trim();if(raw==='[DONE]')continue;
             try{const j=JSON.parse(raw);const delta=j.choices?.[0]?.delta||{};
               if(delta.reasoning_content){
                 let rEl=d.querySelector('.reasoning');

@@ -38,7 +38,8 @@ from python_migration.unified_api.panel import (import_api, relay_api, relay_ctx
                                                 trae_proxy_api, batch4_api,
                                                 doubao_admin_ext, loomy_api, checkin_api)
 from python_migration.unified_api import (codearts_ide_import, codearts_refresh,
-                                          codearts_oauth, doubao_ide_import, doubao_quota)
+                                          codearts_oauth, doubao_ide_import, doubao_quota,
+                                          trae_local_import)
 from python_migration.unified_api.panel.router import build_panel_router
 
 _TOOL_CHECK = "未检查"
@@ -261,8 +262,11 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
             _ca_key_path = str(Path(panel.base) / "data" / ".vaultkey")
 
             def _ca_latest_cred():
-                raw = vault.read_file(str(_ca_cred_path), key_path=_ca_key_path)
-                return codearts_client.parse_credential_file(raw)
+                # 停用账号在 loader 处过滤（不写凭据档、不动 schema）：全停/无候选 → None
+                # → dispatch 按未接线跳过，绝不空 Auth 出站。
+                from python_migration.unified_api import codearts_account_admin
+                return codearts_account_admin.active_credential(
+                    Path(panel.base), key_path=Path(_ca_key_path))
 
             _ca_loader = _ca_latest_cred
         dispatcher = prod_dispatch.ProviderDispatcher(
@@ -549,9 +553,14 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
         else trae_admin.TRAE_DEFAULT_BASE)
     app.include_router(trae_admin.build_trae_admin_router(
         trae_admin=_trae_forwarder, trae_enabled=_trae_on))
-    # 旧面板批3 A1-A8：trae provider 转发壳（复用同一转发器；A6-A8 trae 侧缺端点→503）。
+    # 旧面板批3 A1-A8：trae provider 转发壳（复用同一转发器）。
+    # 2026-12-09 用户授权照 Go panel_trae.go 恢复 A6/A7：本机只读解密 storage.json →
+    # POST 8000 /api/web-auth（A6）、用户粘贴 JWT → 同端点（A7）；未注入仍诚实 503。
+    _trae_local_import = trae_local_import.build_local_import(_trae_forwarder)
+    _trae_accounts_add = trae_local_import.build_accounts_add(_trae_forwarder)
     app.include_router(trae_proxy_api.build_trae_proxy_router(
-        trae_admin=_trae_forwarder, trae_enabled=_trae_on))
+        trae_admin=_trae_forwarder, trae_enabled=_trae_on,
+        local_import=_trae_local_import, accounts_add=_trae_accounts_add))
     # 豆包本机导入（2026-12-04 接入层）：照 Go panel_doubao_import.go 只读本机 profile 的
     # doubao.com cookie → 按 uid_tt upsert 到 doubao2api/accounts.json。不重导 Cookie、
     # 不逆向签名、不碰签到写（710010702）；只在用户点「导入本机」时触发。
@@ -662,9 +671,20 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
         ]
         return out
 
+    # CodeArts 账号管理写口：删除独立路由 + 通用 toggle 的 codearts 分支注入。
+    # 停用状态独立存 codearts/disabled.json，凭据档不动；刷新续期抢同一 .refresh.lock。
+    from python_migration.unified_api import codearts_account_admin as _ca_admin
+
+    def _ca_set_disabled(base, name, disabled):
+        return _ca_admin.set_disabled(base, name, disabled, refresh_manager=_ca_mgr)
+
     app.include_router(account_admin_api.build_account_admin_router(
         account_source=getattr(app.state, "account_source", None), base=Path(panel.base),
-        quota_client=_doubao_quota_client, extra_quota_fn=_extra_quota))
+        quota_client=_doubao_quota_client, extra_quota_fn=_extra_quota,
+        codearts_set_disabled=_ca_set_disabled))
+    app.include_router(_ca_admin.build_codearts_admin_router(
+        panel, writer_ok=relay_ctx.writer_ok_factory(decision, pool),
+        base=Path(panel.base), refresh_manager=_ca_mgr))
     # 旧面板批2 B6-B9：号池/模式/活动/用量读面（复用现有 pool/activity/usage 源）。
     app.include_router(pool_obs_api.build_pool_obs_router(
         account_source=getattr(app.state, "account_source", None),

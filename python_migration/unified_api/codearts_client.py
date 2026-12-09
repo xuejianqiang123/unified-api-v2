@@ -146,6 +146,11 @@ def sign_request(ak: str, sk: str, sts: str, method: str, url: str,
         "x-sdk-content-sha256": payload_hash,
         "Authorization": f"SDK-HMAC-SHA256 Access={ak},SignedHeaders={';'.join(signed)},Signature={signature}",
     }
+    # 2026-12-09 401 真根因：content-type 参与 canonical 签名，就必须回传给 transport
+    # 原样发出（Go sign.go:89 同款）。否则 urllib 见 data=bytes 自动补 form-urlencoded，
+    # 服务端按 application/x-www-form-urlencoded 验签 → verify ak sk signature fail。
+    if method.upper() != "GET":
+        out["content-type"] = "application/json"
     if sts:
         out["x-security-token"] = sts
     for k, v in (extra or {}).items():
@@ -275,6 +280,8 @@ class CodeArtsClient:
                             {"agent-type": AGENT_TYPE}, now_fn=self._now)
         hdrs["User-Agent"] = USER_AGENT
         hdrs["Accept"] = accept or "application/json, text/event-stream"
+        # 显式兜底（Go client.go:216 同款）：content-type 参与签名，出站必须与 canonical 一致。
+        hdrs["Content-Type"] = "application/json"
         req = relay.Request(url=url, method="POST", headers=hdrs, body=body)
         return self._transport.send(req)
 

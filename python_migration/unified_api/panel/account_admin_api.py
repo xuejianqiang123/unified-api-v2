@@ -35,7 +35,8 @@ __all__ = ["build_account_admin_router"]
 def build_account_admin_router(*, account_source: Any | None, base: Path,
                                quota_client: Any | None = None,
                                extra_quota_fn: Any | None = None,
-                               quota_ttl_sec: float = 30.0) -> APIRouter:
+                               quota_ttl_sec: float = 30.0,
+                               codearts_set_disabled: Any | None = None) -> APIRouter:
     """extra_quota_fn(): 返回 {provider: [{name, remaining, ...error?}]} 的可注入缝。
 
     生产装配用它查 Loomy(points-summary)/CodeArts(statistics/plugin)/WorkBuddy(pool) 真实额度；
@@ -82,6 +83,18 @@ def build_account_admin_router(*, account_source: Any | None, base: Path,
         disabled = body.get("disabled") if isinstance(body, dict) else None
         if not isinstance(disabled, bool):
             return err(400, "bad_request", "disabled 必须是布尔值")
+        if provider == "codearts":
+            # codearts 停用状态独立存放（不碰凭据档 schema）；未注入写口 → 诚实 503。
+            if codearts_set_disabled is None:
+                return err(503, "provider_unavailable", "该 provider 的启停未接线")
+            try:
+                result = codearts_set_disabled(base, name, disabled)
+            except Exception as exc:
+                code = "not_found" if type(exc).__name__ == "NotFound" else (
+                    "invalid_request" if type(exc).__name__ == "Invalid" else "internal_error")
+                return err(404 if code == "not_found" else (400 if code == "invalid_request" else 500),
+                           code, str(exc) if code != "internal_error" else "服务器内部错误")
+            return ok({"provider": provider, **result})
         if provider != "workbuddy":
             return err(503, "provider_unavailable", "该 provider 的启停未接线")
         pool = account_source._pool if account_source is not None else None

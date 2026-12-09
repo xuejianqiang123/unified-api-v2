@@ -145,3 +145,62 @@ def test_refresh_own_terminal_detection():
     with pytest.raises(cr.RefreshError) as ei:
         m2.refresh_own(cred)
     assert not isinstance(ei.value, cr.RefreshTerminal)
+
+
+# --- 2026-12-09 401 签名失败修复：续期响应 AK/SK/STS 自洽校验（路线 B）---
+
+def _cred_with_real_jwk(exp="2026-12-03T09:10:00Z"):
+    """带真实可还原 DPoP 私钥的凭据（refresh_own 会 sign_dpop，空 jwk 会先失败）。"""
+    from cryptography.hazmat.primitives.asymmetric import ec
+    k = ec.generate_private_key(ec.SECP256R1())
+    n = k.private_numbers()
+    b64 = lambda i: base64.urlsafe_b64encode(i.to_bytes(32, "big")).decode().rstrip("=")
+    jwk = {"kty": "EC", "crv": "P-256", "x": b64(n.public_numbers.x),
+           "y": b64(n.public_numbers.y), "d": b64(n.private_value)}
+    return {**_cred(exp), "dpop_private_key_jwk": jwk}
+
+
+@pytest.mark.parametrize("creds", [
+    {"security_token": "NEWSTS"},                                # 缺 AK/SK
+    {"security_token": "NEWSTS", "access_key_id": "NEWAK"},      # 缺 SK
+    {"security_token": "NEWSTS", "secret_access_key": "NEWSK"},  # 缺 AK
+    {"access_key_id": "NEWAK", "secret_access_key": "NEWSK"},    # 缺 STS
+])
+def test_refresh_own_rejects_incomplete_credentials(tmp_path, creds):
+    """续期响应 AK/SK/STS 任一缺失 → 失败保旧档，绝不写回"新 token + 旧 AK/SK"拼接凭据。"""
+    cred = _cred_with_real_jwk()
+    p = _setup(tmp_path, cred)
+
+    class FakeTransport:
+        def send(self, req):
+            return Response(200, json.dumps({"credentials": creds}).encode())
+
+    m = cr.RefreshManager(p, transport=FakeTransport())
+    with pytest.raises(cr.RefreshError):
+        m.refresh_own(cred)
+    disk = json.loads(vault.read_file(str(p), key_path=str(tmp_path / _KEY)))
+    row = disk["accounts"][0]
+    assert row["security_token"] == "STS" and row["access_key_id"] == "AK"
+    assert "NEWSTS" not in json.dumps(disk) and "NEWAK" not in json.dumps(disk)
+
+
+def test_refresh_own_full_credentials_write_back(tmp_path):
+    """续期响应 AK/SK/STS 齐全 → 无条件覆盖写回（防回归，对齐 Go takeover.go:104-106）。"""
+    cred = _cred_with_real_jwk()
+    p = _setup(tmp_path, cred)
+    full = {"security_token": "NEWSTS", "access_key_id": "NEWAK",
+            "secret_access_key": "NEWSK", "expiration": "2026-12-04T09:10:00Z"}
+
+    class FakeTransport:
+        def send(self, req):
+            return Response(200, json.dumps({"credentials": full,
+                                             "refresh_token": "NEWRT"}).encode())
+
+    m = cr.RefreshManager(p, transport=FakeTransport())
+    got = m.refresh_own(cred)
+    assert got["access_key_id"] == "NEWAK" and got["secret_access_key"] == "NEWSK"
+    assert got["security_token"] == "NEWSTS" and got["refresh_token"] == "NEWRT"
+    disk = json.loads(vault.read_file(str(p), key_path=str(tmp_path / _KEY)))
+    row = disk["accounts"][0]
+    assert row["access_key_id"] == "NEWAK" and row["security_token"] == "NEWSTS"
+    assert row["expires_at"] == "2026-12-04T09:10:00Z"

@@ -202,10 +202,11 @@ def _cookie_rows(obj: Any, key: str, *, updated_fn: Any = None) -> list[dict[str
     return rows
 
 
-def _codearts_rows(obj: Any, now: datetime) -> list[dict[str, Any]]:
+def _codearts_rows(obj: Any, now: datetime, *, disabled: set[str] | None = None) -> list[dict[str, Any]]:
     accounts = obj.get("accounts") if isinstance(obj, dict) else None
     if not isinstance(accounts, list):
         return []
+    disabled = disabled or set()
     rows = []
     for a in accounts:
         if not isinstance(a, dict):
@@ -213,10 +214,12 @@ def _codearts_rows(obj: Any, now: datetime) -> list[dict[str, Any]]:
         name = str(a.get("name") or "")
         exp = _parse_iso(a.get("expires_at"))
         expired = exp is not None and exp < now
+        off = name in disabled
         rows.append(_row(
             id=name, label=name, masked_credential=_mask_tail(a.get("secret_access_key")),
-            status=("failed" if expired else "healthy"), enabled=True,
-            status_reason=("token_expired" if expired else None)))
+            status=("failed" if expired else "healthy"), enabled=not off,
+            # 停用优先于过期：已停用的账号不再参与分发，原因如实标 disabled。
+            status_reason=("disabled" if off else ("token_expired" if expired else None))))
     return rows
 
 
@@ -318,6 +321,13 @@ def aggregate(base: str | Path, *, now: datetime | None = None) -> dict[str, Any
         elif name == "loomy":
             rows = _cookie_rows(obj, "cookie", updated_fn=lambda a: _iso_epoch(a.get("created_at")))
         else:
-            rows = _codearts_rows(obj, now)
+            # 停用名单独立存放（codearts/disabled.json），坏档 fail-soft 空表；
+            # 局部 import 避免只读视图模块硬依赖写口模块。
+            try:
+                from python_migration.unified_api.codearts_account_admin import read_disabled
+                ca_disabled = read_disabled(base)
+            except Exception:
+                ca_disabled = set()
+            rows = _codearts_rows(obj, now, disabled=ca_disabled)
         pools.append(_pool_view(name, rows, exists=True, updated_at=mtime, quota=quota))
     return {"pools": pools}
