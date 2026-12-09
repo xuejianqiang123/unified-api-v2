@@ -144,6 +144,28 @@ def test_classify_sse_error_ignores_nested_error_and_plain_text():
     assert failclass.classify_sse_error(b"quota exceeded") == failclass.OK
 
 
+# --- 2026-12-09 20:20 全量排查补漏：codearts 2xx 帧顶层 error_code/error_msg ---
+# 受控探测真值：无效模型返回 HTTP 200 + data:{"text":"[DONE]","error_code":"TM.000010051","error_msg":"..."}
+# 旧判据只认嵌套 error 对象 → 顶层码形态被当成功，不触发 failover。
+def test_classify_sse_error_top_level_error_code():
+    frame = (b'data: {"text":"[DONE]","error_code":"TM.000010051",'
+             b'"error_msg":"no benefit package"}\n\n')
+    cls = failclass.classify_sse_error(frame)
+    assert cls != failclass.OK, cls
+    assert cls == failclass.MODEL_UNAVAILABLE, cls  # TM.000010051 → model_not_enabled
+
+
+def test_classify_2xx_error_top_level_error_code():
+    frame = b'data: {"text":"[DONE]","error_code":"TM.000010051","error_msg":"no benefit"}\n\n'
+    assert failclass.classify_2xx_error(frame) == failclass.MODEL_UNAVAILABLE
+
+
+def test_classify_sse_error_normal_frame_with_error_code_field_ok():
+    # 防误切：正常 chat 帧即使带 error_code 字段（若为空串）也不算失败。
+    ok = b'data: {"choices":[{"delta":{"content":"REAL"}}],"error_code":""}\n\n'
+    assert failclass.classify_sse_error(ok) == failclass.OK
+
+
 # ---------------------------------------------------------------- 分发层：2xx error 触发切换 ----------------------------------------------------------------
 def test_dispatch_2xx_quota_switches_to_next():
     out = _dispatch(_aliases(),

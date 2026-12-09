@@ -6,7 +6,10 @@
 语义逐条照搬 Go：
 - 分类优先级：error.code → error.type+message → HTTP 状态码。
 - 只有 BadRequest / Refused 不可切换（Retryable=False）；其余一律保守可切。
-- 400/422 分辨不出时按 Transient（可切），绝不因为「疑似参数错」短路 failover。
+- 400/422 分辨不出时按 Transient（可切）；2026-12-09 用户显式改判据：仅当 HTTP 400
+  且错误体**明确**是参数错（OpenAI invalid_request 系 / 上游结构化 error 体非空码或
+  消息，如 codearts 华为 InferHub.001001020*）才归 BAD_REQUEST 短路 failover。
+  422 与裸 400 仍可切。
 """
 from __future__ import annotations
 
@@ -121,8 +124,91 @@ def _class_from_error_text(text: str) -> tuple[str, bool]:
     return "", False
 
 
+# 明确参数错 400 短路（2026-12-09 用户显式改判据；20:09 现网复验后收紧口径）。
+# 初版只认顶层 error_code=InferHub.001001020*，现网 20:09 五家全败链里 codearts
+# 400 仍判 transient——真实 body 形态未命中该窄前缀。改为与 translate_error 同口径：
+# 顶层 error_code/error_msg 或嵌套 error.code/message/type 任一非空 → 上游已明确
+# 拒绝请求，换 provider 无用。已知可切码（AUTH/QUOTA/RATE_LIMIT）在下方先映射，
+# 裸 400 / error:{} / 非 JSON 仍可切（红线：不扩大到 422，不误伤可恢复场景）。
+_HUAWEI_PARAM_PREFIXES = ("InferHub.001001020",)
+
+
+def _nonempty_str(v: Any) -> bool:
+    return isinstance(v, str) and bool(v.strip())
+
+
+def _json_huawei_code(body: bytes) -> str:
+    """从错误体提取华为码（顶层 error_code / 嵌套 error.code），非 dict 或不可解析返回空。"""
+    try:
+        obj: Any = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return ""
+    if not isinstance(obj, dict):
+        return ""
+    code = obj.get("error_code")
+    if isinstance(code, str) and code.strip():
+        return code.strip()
+    err = obj.get("error")
+    if isinstance(err, dict):
+        code = err.get("code")
+        if isinstance(code, str) and code.strip():
+            return code.strip()
+    return ""
+
+
+def huawei_code_class(code: str) -> str:
+    """华为码 → failclass，单一真值源（HTTP 400 外壳 / 2xx SSE 帧共用）。
+
+    码表来源：codearts_client.translate_error（Go codearts_chat.go:307-370）。
+    未知码返回空串，由调用方按各自兜底处理。2026-12-09 21:49 现网缺陷：
+    同一码在两条路径分类不同（TM.000010051 外壳短路 vs SSE 可切），此处合一。
+    """
+    if not isinstance(code, str) or not code.strip():
+        return ""
+    code = code.strip()
+    if code.startswith("InferHub.001001020"):
+        return BAD_REQUEST  # 图片参数错，明确拒绝
+    return _HUAWEI_SSE_CODE_MAP.get(code, "")
+
+
+def _explicit_400_error(status: int, body: bytes) -> bool:
+    """HTTP 400 + 上游结构化错误（非空 code/msg/type）→ 明确参数错。纯函数、无副作用。
+
+    已知华为码先由 huawei_code_class 分类（可切码不再误短路）；未知结构化错误
+    仍归 BAD_REQUEST（保住 20:09 五家全败链的修复）。
+    """
+    if status != 400 or not body:
+        return False
+    try:
+        obj: Any = json.loads(body)
+    except (ValueError, UnicodeDecodeError):
+        return False
+    if not isinstance(obj, dict):
+        return False
+    code = obj.get("error_code")
+    code = code.strip() if isinstance(code, str) else ""
+    if huawei_code_class(code):
+        return False  # 已知码交给 classify_failure 用码表分类
+    if _nonempty_str(code) or _nonempty_str(obj.get("error_msg")):
+        return True
+    err = obj.get("error")
+    if not isinstance(err, dict):
+        return False
+    nested = err.get("code")
+    nested = nested.strip() if isinstance(nested, str) else ""
+    if huawei_code_class(nested):
+        return False
+    return any(_nonempty_str(err.get(k)) for k in ("code", "message", "type"))
+
+
 def classify_failure(status: int, body: bytes) -> str:
-    """按错误体 + 状态码给出分类；对应 Go ``classifyFailure``。"""
+    """按错误体 + 状态码给出分类；对应 Go ``classifyFailure``。
+
+    2026-12-09 改判据（用户显式授权）：HTTP 400 + 明确参数错（OpenAI invalid_request
+    系 / codearts 华为 InferHub.001001020* / 上游结构化 error 体）→ BAD_REQUEST，
+    短路 failover 减少无效调用。已知可切码先映射；422 / 裸 400 / error:{} / 非 JSON
+    仍按既有语义可切（只收窄，不扩大到 422）。
+    """
     if 200 <= status < 300:
         return EMPTY
     code, msg, typ = open_ai_error_fields(body)
@@ -132,6 +218,14 @@ def classify_failure(status: int, body: bytes) -> str:
         cls, ok = _class_from_error_text(typ + " " + msg)
         if ok:
             return cls
+    # 已知华为码：单一码表，外壳 400 与 2xx SSE 帧同分类（21:49 可靠性缺陷修复）。
+    huawei = _json_huawei_code(body)
+    if huawei:
+        kc = huawei_code_class(huawei)
+        if kc:
+            return kc
+    if _explicit_400_error(status, body):
+        return BAD_REQUEST
     if status in (401, 403):
         return AUTH
     if status == 404:
@@ -163,6 +257,19 @@ _MODEL_TEXT = (
 )
 # 成功码 envelope：code 为这些值时不算失败（loomy/国内平台常见 0/"0"/"200"/"ok"）。
 _SUCCESS_CODES = frozenset({"0", "200", "ok", "success", "true", "00000"})
+
+# 2026-12-09 20:20 全量排查补漏：codearts 把错误塞在 2xx SSE 帧**顶层** error_code
+# （无嵌套 error 对象），如 data:{"text":"[DONE]","error_code":"TM.000010051",...}。
+# 码表与 codearts_client.translate_error 同款（保真，不另造分类）：
+_HUAWEI_SSE_CODE_MAP = {
+    "ModelArts.81114": QUOTA,            # 上游 TPM 限流
+    "TM.00000001": BAD_REQUEST,          # WAF 拦截
+    "TM.00001041": RATE_LIMIT,           # 并发限流
+    "TM.000010051": MODEL_UNAVAILABLE,   # 模型未启用/无权益
+    "APIG.0301": AUTH,                   # 签名错
+    "APIG.0602": AUTH,                   # 凭据过期
+    "InferHub.4004.200": MODEL_UNAVAILABLE,
+}
 
 
 def _class_from_embedded_text(text: str) -> str:
@@ -216,6 +323,16 @@ def classify_sse_error(body: bytes) -> str:
             continue
         err = obj.get("error")
         if not isinstance(err, dict):
+            # codearts 2xx 帧顶层 error_code/error_msg（无嵌套 error 对象）。
+            top_code = obj.get("error_code")
+            top_msg = obj.get("error_msg")
+            top_code = top_code.strip() if isinstance(top_code, str) else ""
+            top_msg = top_msg.strip() if isinstance(top_msg, str) else ""
+            if top_code or top_msg:
+                kc = huawei_code_class(top_code)
+                if kc:
+                    return kc
+                return _class_from_embedded_text(top_msg or top_code)
             continue
         raw_code = err.get("code")
         code = raw_code.strip() if isinstance(raw_code, str) else ""
