@@ -19,6 +19,7 @@ from typing import Any
 from fastapi import FastAPI, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, StreamingResponse
 from pydantic import ValidationError
+from starlette.concurrency import run_in_threadpool
 
 from python_migration.oracle.clock import SystemClock
 from python_migration.unified_api import (
@@ -47,7 +48,7 @@ _TOOL_CHECK_REASON = "生产网关透传真实上游帧；仓库无 tool-capable
 # 安全说明（门禁误报依据）：公开路径是存活探针 /healthz 与 CodeArts OAuth 回调 /oauth/callback
 # （浏览器跳转不带 Authorization，故必须免鉴权；该函数内部有 5 分钟 pending 时效 + 用后失效
 #  约束，非登录入口）。其余全部路由由本文件 withAuth 中间件统一 Bearer 鉴权（401 fail-closed）。
-_PUBLIC_PATHS = frozenset({"/healthz", "/oauth/callback"})
+_PUBLIC_PATHS = frozenset({"/healthz", "/healthz/live", "/oauth/callback"})
 
 
 def _make_pool(cfg: prod_config.ProdConfig, ro_fs: Any, state: dict[str, Any]) -> relay.Pool:
@@ -310,6 +311,18 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
                         media_type="application/json",
                         headers={"X-Service": admin_errors.SERVICE_NAME})
 
+    # S2/S3 修复：watchdog 专用纯 liveness 端点。与上面 G2 readiness 严格分工：
+    # - /healthz 是业务 readiness（号池 servable 才 200，空池/全占满 503 属正确态，
+    #   Go handler_status.go 语义保留不动），供面板/探活展示业务可受理状态；
+    # - /healthz/live 只回答"进程事件循环还在转"，恒 200，不读号池、不鉴权、
+    #   async def 直接跑事件循环（不经 40 令牌线程池，长 SSE 打满也不假死）。
+    # watchdog 改探本端点：号池耗尽不再被误判假死 → 杜绝重启风暴（S2）。
+    @app.get("/healthz/live")
+    async def healthz_live() -> Response:
+        body = gojson.dumps({"live": True, "service": admin_errors.SERVICE_NAME})
+        return Response(body, status_code=200, media_type="application/json",
+                        headers={"X-Service": admin_errors.SERVICE_NAME})
+
     # /v1/models 形状视图（G16/G9/G24 + G17/G17b，Go aliasModelList/modelList 平移）：
     # 别名表非空 → 别名条目零网络；空 → 动态路径（生产不注 fetch 缝 = 无号 → 空列表）。
     # L7：global 开关显式传模型清单（逃生门关闭 → 无 global: 条目，Go handler_models.go:184）。
@@ -380,13 +393,19 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
         # G7/L6：client_key = 命中密钥指纹（多密钥按命中各自指纹；req.state.auth_key
         # 由 withAuth 写入，空 = 测试台/无凭据 → 整键省略）。
         hit = getattr(req.state, "auth_key", None)
-        result = chat_core.chain_execute(dispatcher, client, activity_log,
-                                         raw or b"{}", accept, alias, is_stream,
-                                         session_id=session_id,
-                                         metrics=metrics_reg, usage=usage_book,
-                                         client_key=(hit or {}).get("fingerprint", ""),
-                                         daily_budget=daily,
-                                         groups=(hit or {}).get("groups", []))
+        # B1（2026-12-09）：同步链内含 urllib 长 I/O + SSE 逐帧读取，全程无 await。
+        # 若直接在 async 路由内调用，会独占 uvicorn 唯一事件循环 → 长请求期间
+        # healthz/面板全超时。整体卸载到 AnyIO worker 线程；chain_execute 返回的
+        # ChainResult.chunks 已物化为 bytes tuple，下方 StreamingResponse 只迭代内存，
+        # 不存在 worker 外的 I/O，dispatch 参数与响应帧零变形（判据 V5/V6 锁定）。
+        result = await run_in_threadpool(
+            chat_core.chain_execute, dispatcher, client, activity_log,
+            raw or b"{}", accept, alias, is_stream,
+            session_id=session_id,
+            metrics=metrics_reg, usage=usage_book,
+            client_key=(hit or {}).get("fingerprint", ""),
+            daily_budget=daily,
+            groups=(hit or {}).get("groups", []))
         hdrs = dict(result.headers)
         if result.kind == "unknown_model":
             result.record(400)

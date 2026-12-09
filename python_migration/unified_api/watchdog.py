@@ -22,12 +22,16 @@ sidecar launcher.
 """
 from __future__ import annotations
 
+import contextlib
+import json
 import math
 import os
 import socket
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -38,9 +42,14 @@ _ROOT = _HERE.parents[1]  # unified-api-v2 (HERE = .../python_migration/unified_
 STAGE4_LAUNCH = _ROOT / "scripts" / "prod-launch.cmd"
 SIDECAR_PS1 = _ROOT / "browser-runtime" / "watchdog-sidecar.ps1"
 LOG_FILE = _ROOT / ".design" / "python_watchdog.log"
+# HTTP 假死连续失败计数（只在注入/生产探针路径落盘；坏文件 fail-soft 归零）。
+HTTP_STRIKE_FILE = _ROOT / ".design" / "watchdog_http_strike.json"
 
 GW_PORT = 8900
 SC_PORT = 8909
+HTTP_HEALTH_PATH = "/healthz/live"
+HTTP_HEALTH_TIMEOUT = 3.0
+HTTP_STRIKE_THRESHOLD = 2
 
 # prod-launch.cmd runs prod_server in the foreground (blocking), so it must
 # be detached; the sidecar ps1 returns quickly and only needs a hidden window.
@@ -81,18 +90,30 @@ class StaleCandidate:
 
 
 def decide(gateway_listening: bool, sidecar_listening: bool,
-           *, gateway_starting: bool = False, sidecar_starting: bool = False) -> list[Decision]:
+           *, gateway_starting: bool = False, sidecar_starting: bool = False,
+           gateway_http_ok: bool | None = None) -> list[Decision]:
     """Pure: port/process states in, actions out. No I/O, no mutation.
 
     The two ports are independent: a healthy 8900 never blocks the 8909 check.
     A gap only produces a launch action when no matching process is starting.
     "Starting" must mean a FRESH candidate (age within the grace window, see
     detect_starting); a stale leftover never suppresses recovery.
+
+    gateway_http_ok is the HTTP /healthz verdict layered on top of the TCP
+    verdict: port LISTENING + HTTP unhealthy means the event loop is wedged
+    (watchdog's pure TCP probe cannot see it). `False` produces a restart
+    action; `True`/`None` preserve the legacy port-only decision exactly.
+    The restart is suppressed inside the start grace window so a freshly
+    spawned gateway is never killed before it finishes booting.
     """
     out: list[Decision] = []
     if not gateway_listening and not gateway_starting:
         out.append(Decision("start_gateway_python",
                             "8900 not listening; launch Python prod gateway via launcher"))
+    elif (gateway_listening and gateway_http_ok is False and not gateway_starting):
+        out.append(Decision("restart_gateway_http_unhealthy",
+                            "8900 TCP listening but /healthz HTTP unhealthy; "
+                            "reap old tree then restart Python prod gateway"))
     if not sidecar_listening and not sidecar_starting:
         out.append(Decision("start_sidecar",
                             "8909 not listening; launch node sidecar via ps1"))
@@ -111,9 +132,155 @@ def port_listening(port: int, *, host: str = "127.0.0.1", timeout: float = 0.35,
     return True
 
 
-def probe_ports(*, probe=None) -> dict[str, bool]:
+def port_owner_pids(port: int, *, subprocess_mod=None) -> set[int]:
+    """PIDs actually LISTENING on `port` (Windows: Get-NetTCPConnection OwningProcess).
+
+    S1 fix: a CommandLine needle match is NOT a safe reap scope -- a sibling
+    healthy instance on another port matches the same needle and would be
+    killed by taskkill /T /F. Only the real socket owner may be reaped. Any
+    query failure returns an EMPTY set; the caller must fail closed (reap
+    nothing) rather than fall back to the broad needle list.
+    """
+    sp = subprocess_mod or subprocess
+    if os.name != "nt" and subprocess_mod is None:
+        return set()
+    ps = ("Get-NetTCPConnection -LocalPort %d -State Listen "
+          "| Select-Object -ExpandProperty OwningProcess" % int(port))
+    try:
+        r = sp.run(["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass",
+                    "-Command", ps], capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.SubprocessError):
+        return set()
+    owners: set[int] = set()
+    for line in (r.stdout or "").splitlines():
+        try:
+            pid = int(line.strip())
+        except ValueError:
+            continue
+        if pid > 0:
+            owners.add(pid)
+    return owners
+
+
+def _http_status(url: str, timeout: float) -> int:
+    """stdlib GET -> status code. HTTPError carries a real status and is not
+    a probe failure; transport errors propagate to http_healthy as False."""
+    try:
+        with urllib.request.urlopen(url, timeout=timeout) as resp:
+            return int(resp.status)
+    except urllib.error.HTTPError as exc:
+        return int(exc.code)
+
+
+def http_healthy(port: int, path: str = HTTP_HEALTH_PATH,
+                 timeout: float = HTTP_HEALTH_TIMEOUT, *, fetch=None) -> bool:
+    """True only when the liveness endpoint returns exactly 200.
+
+    Default path is HTTP_HEALTH_PATH (/healthz/live): a pure event-loop probe,
+    NOT the G2 /healthz readiness (which returns 503 on an empty/exhausted
+    account pool -- a correct business state that must never trigger a restart).
+
+    `fetch(url, timeout)` is injectable so tests use zero network; any
+    exception (timeout, connection refused, DNS, malformed response) is
+    reported as unhealthy. Never logs the URL body or credentials.
+    """
+    fetch = fetch or _http_status
+    url = "http://127.0.0.1:%d%s" % (int(port), path)
+    try:
+        return int(fetch(url, timeout)) == 200
+    except Exception:  # noqa: BLE001 探针失败一律判不健康，不向调用方泄漏异常
+        return False
+
+
+def probe_ports(*, probe=None, http_fetch=None) -> dict[str, bool]:
+    """TCP state for both ports; `gateway_http_ok` appears only when an HTTP
+    fetch is supplied (injectable in tests, always supplied in production).
+    Legacy two-key callers keep their exact shape."""
     probe = probe or port_listening
-    return {"gateway": probe(GW_PORT), "sidecar": probe(SC_PORT)}
+    out: dict[str, bool] = {"gateway": bool(probe(GW_PORT)),
+                            "sidecar": bool(probe(SC_PORT))}
+    if http_fetch is not None:
+        out["gateway_http_ok"] = http_healthy(GW_PORT, fetch=http_fetch)
+    return out
+
+
+def http_strike(prev: int, *, healthy: bool, threshold: int = HTTP_STRIKE_THRESHOLD) \
+        -> tuple[int, bool]:
+    """Consecutive-failure gate: a single timeout must never restart a healthy
+    gateway. Healthy resets to zero; (count, should_restart) is pure."""
+    if healthy:
+        return (0, False)
+    count = max(0, int(prev)) + 1
+    return (count, count >= threshold)
+
+
+def _load_http_strike(path: Path) -> int:
+    try:
+        obj = json.loads(Path(path).read_text(encoding="utf-8"))
+        val = int(obj.get("http_fail_count", 0)) if isinstance(obj, dict) else 0
+    except (OSError, ValueError, TypeError, AttributeError):
+        return 0
+    return val if val >= 0 else 0
+
+
+def _save_http_strike(path: Path, count: int) -> None:
+    try:
+        path = Path(path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"http_fail_count": int(count)}, sort_keys=True),
+                        encoding="utf-8")
+    except OSError:
+        pass  # 探针状态写失败不得阻断自愈决策
+
+
+@contextlib.contextmanager
+def _file_lock(path: Path):
+    """Cross-process exclusive lock on a sibling .lock file (S4).
+
+    A single file lock serializes strike read-modify-write across the scheduled
+    watchdog and any manual invocation. msvcrt on Windows, fcntl elsewhere;
+    both released in finally so a crash mid-RMW never wedges future runs.
+    """
+    lock_path = Path(str(path) + ".lock")
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with lock_path.open("a+b") as fh:
+        if os.name == "nt":
+            import msvcrt
+            fh.seek(0)
+            msvcrt.locking(fh.fileno(), msvcrt.LK_LOCK, 1)
+            try:
+                yield
+            finally:
+                fh.seek(0)
+                msvcrt.locking(fh.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(fh.fileno(), fcntl.LOCK_EX)
+            try:
+                yield
+            finally:
+                fcntl.flock(fh.fileno(), fcntl.LOCK_UN)
+
+
+def advance_http_strike(path: Path, *, healthy: bool,
+                        threshold: int = HTTP_STRIKE_THRESHOLD,
+                        load_fn=None, save_fn=None, lock_fn=None) -> tuple[int, bool]:
+    """S4: atomic read-modify-write of the strike counter.
+
+    The whole load -> http_strike -> save sequence runs under one exclusive
+    lock, so two concurrent watchdog invocations cannot both read count=1 and
+    write count=2 (double restart). All three I/O points are injectable for
+    zero-real-file tests that force an interleaving window.
+    """
+    load = load_fn or _load_http_strike
+    save = save_fn or (lambda p, n: _save_http_strike(p, n))
+    lock = lock_fn or _file_lock
+    with lock(path):
+        prev = load(path)
+        count, restart = http_strike(prev, healthy=healthy, threshold=threshold)
+        if count != prev:
+            save(path, count)
+    return count, restart
 
 
 def start_grace_sec(env=None) -> float:
@@ -269,19 +436,46 @@ def log(msg: str) -> None:
         pass
 
 
+def wait_port_released(port: int, *, timeout: float = 10.0, interval: float = 0.25,
+                       probe=None, sleep_fn=None) -> bool:
+    """S6: block until the reaped old process actually releases the port.
+
+    taskkill /T /F is asynchronous: Popen'ing the replacement before the old
+    socket closes makes it bind-fail, and verify() can then see the old process
+    still listening -> false "verified". True only when the port is observed
+    free; False on timeout means the caller must SKIP the spawn.
+    """
+    probe = probe or port_listening
+    sleep_fn = sleep_fn or time.sleep
+    deadline = time.monotonic() + max(0.0, timeout)
+    while True:
+        if not probe(port):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        sleep_fn(min(interval, max(0.0, deadline - time.monotonic())))
+
+
 def execute(decisions, *, dry_run: bool = False, subprocess_mod=None, log_fn=None,
             verify: bool = True, verify_timeout: float = 30.0,
-            verify_interval: float = 2.0) -> None:
+            verify_interval: float = 2.0, stale_candidates=None,
+            http_probe=None, port_probe=None, port_wait_timeout: float = 10.0,
+            sleep_fn=None) -> None:
     """Only stage with side effects. dry_run prints but never spawns/writes.
 
     verify=True (default) closes the P001 false-ok hole: a spawned launcher
     is logged as "spawned", then the gateway port is probed until it listens
     ("verified") or the timeout lapses ("nolisten") -- Popen success is never
-    reported as a running service."""
+    reported as a running service. An injected http_probe additionally rejects
+    a TCP-listening-but-wedged gateway.
+
+    `restart_gateway_http_unhealthy` must reap the old process tree FIRST:
+    the wedged instance still owns the log append handle and port 8900, so a
+    bare Popen would bind-fail and self-healing would stay fake."""
     sp = subprocess_mod or subprocess
     lg = log_fn or log
     for d in decisions:
-        if d.action == "start_gateway_python":
+        if d.action in ("start_gateway_python", "restart_gateway_http_unhealthy"):
             cmd, flags = gateway_command()
         elif d.action == "start_sidecar":
             cmd, flags = sidecar_command()
@@ -291,8 +485,18 @@ def execute(decisions, *, dry_run: bool = False, subprocess_mod=None, log_fn=Non
             print("DRY-RUN %s cmd=%s flags=0x%08X reason=%s"
                   % (d.action, " ".join(cmd), flags, d.reason))
             continue
+        if d.action == "restart_gateway_http_unhealthy":
+            reap_stale(list(stale_candidates or []), subprocess_mod=sp, log_fn=lg)
+            # S6: wait for the killed tree to release GW_PORT before spawning.
+            # A spawn into a still-bound port bind-fails and verify() can then
+            # see the old process -> fake "verified"; skip on timeout instead.
+            if not wait_port_released(GW_PORT, timeout=port_wait_timeout,
+                                      probe=port_probe, sleep_fn=sleep_fn):
+                lg("restart_gateway_http_unhealthy skipped spawn: port %d not released "
+                   "after %.1fs" % (GW_PORT, port_wait_timeout))
+                continue
         try:
-            if d.action == "start_gateway_python":
+            if d.action in ("start_gateway_python", "restart_gateway_http_unhealthy"):
                 # Detached on purpose: watchdog exits while the gateway keeps running.
                 sp.Popen(cmd, creationflags=flags, cwd=str(_ROOT), close_fds=True)
             else:
@@ -302,37 +506,50 @@ def execute(decisions, *, dry_run: bool = False, subprocess_mod=None, log_fn=Non
         except (OSError, subprocess.SubprocessError) as exc:
             lg("%s failed err=%s" % (d.action, str(exc)))
             continue
-        if verify and d.action == "start_gateway_python":
+        if verify and d.action in ("start_gateway_python",
+                                   "restart_gateway_http_unhealthy"):
             _verify_gateway_listening(lg, timeout=verify_timeout,
-                                      interval=verify_interval)
+                                      interval=verify_interval,
+                                      http_probe=http_probe)
 
 
 def _verify_gateway_listening(lg, *, timeout: float, interval: float,
-                              probe=None, sleep_fn=None) -> bool:
-    """Probe GW_PORT after a spawn; log the outcome. True only on listen."""
+                              probe=None, sleep_fn=None, http_probe=None) -> bool:
+    """Probe GW_PORT after a spawn; log the outcome. True only on TCP listen
+    AND (when injected) HTTP health -- a wedged event loop must not be
+    reported as a verified restart just because the socket accepts."""
     probe = probe or port_listening
     sleep_fn = sleep_fn or time.sleep
     deadline = time.time() + max(0.0, timeout)
     while True:
-        if probe(GW_PORT):
-            lg("start_gateway_python verified (port %d listening)" % GW_PORT)
+        if probe(GW_PORT) and (http_probe is None or http_probe(GW_PORT)):
+            lg("start_gateway_python verified (port %d listening, http %s)"
+               % (GW_PORT, "ok" if http_probe is not None else "n/a"))
             return True
         if time.time() >= deadline:
-            lg("start_gateway_python nolisten (port %d down after %.0fs)"
-               % (GW_PORT, timeout))
+            lg("start_gateway_python nolisten/unhealthy "
+               "(port %d tcp+http down after %.0fs)" % (GW_PORT, timeout))
             return False
         sleep_fn(interval)
 
 
-def main(argv=None, *, subprocess_mod=None) -> int:
-    """Assembly only: probe -> reap stale -> detect -> decide -> report -> execute.
+def main(argv=None, *, subprocess_mod=None, probe=None, http_fetch=None,
+         state_path=None, port_owner=None, starting=None, port_probe=None) -> int:
+    """Assembly only: probe (TCP + HTTP) -> reap stale -> detect -> decide
+    -> report -> execute.
 
-    subprocess_mod is injectable so tests never touch real processes (the
-    stale-candidate probe spawns powershell.exe on Windows otherwise)."""
+    subprocess_mod / probe / http_fetch / state_path / port_owner / starting are
+    injectable so tests never touch real processes, sockets or the production
+    strike file. `port_owner(port) -> set[int]` scopes HTTP-restart reap to real
+    socket owners (S1); None/empty fails closed. `starting` overrides
+    detect_starting (S5/T4): inside the grace window the strike is NOT counted
+    (a booting gateway may answer 503 legitimately), so grace expiry never
+    triggers an instant restart without a fresh observation window."""
     argv = sys.argv[1:] if argv is None else argv
     dry_run = "--dry-run" in argv
     grace = start_grace_sec()  # load-time fail on a malformed override
-    ports = probe_ports()
+    fetch = http_fetch if http_fetch is not None else _http_status
+    ports = probe_ports(probe=probe, http_fetch=fetch)
     # Reap hung zombies BEFORE deciding: a stale tree holds the prod-server
     # log append handle and blocks every fresh launch (cmd.exe aborts the
     # echo line on a failed redirect), so self-healing stays fake until it
@@ -344,22 +561,61 @@ def main(argv=None, *, subprocess_mod=None) -> int:
                            grace_sec=grace, subprocess_mod=subprocess_mod)
     if stale and not dry_run:
         reap_stale(stale, subprocess_mod=subprocess_mod)
-    starting = detect_starting(grace_sec=grace)
+    detected = detect_starting(grace_sec=grace, subprocess_mod=subprocess_mod) \
+        if starting is None else starting
+    # S5: gateway_starting=True (grace window) must NOT accumulate strikes.
+    # A freshly spawned gateway legitimately answers 503 while booting; if we
+    # counted those, the moment grace expired an instant restart would fire
+    # with no fresh observation window. Treat the grace period as healthy for
+    # strike purposes (decide() already suppresses the action itself).
+    gw_starting = bool(detected["gateway"])
+
+    # Two consecutive HTTP failures are required before a restart: a single
+    # timeout during a busy SSE burst must never kill a live gateway.
+    # S4: whole RMW is atomic (file lock) across watchdog/manual invocations.
+    http_ok = ports.get("gateway_http_ok")
+    strike_path = Path(state_path) if state_path is not None else HTTP_STRIKE_FILE
+    if http_ok is None:
+        http_restart, http_code = False, -1
+    else:
+        count, http_restart = advance_http_strike(
+            strike_path, healthy=bool(http_ok) or gw_starting)
+        http_code = 0 if not http_ok else 1
+
     decisions = decide(ports["gateway"], ports["sidecar"],
-                       gateway_starting=bool(starting["gateway"]),
-                       sidecar_starting=bool(starting["sidecar"]))
-    print("watchdog dry_run=%d gw_listen=%d sc_listen=%d gw_starting=%d sc_starting=%d"
+                       gateway_starting=gw_starting,
+                       sidecar_starting=bool(detected["sidecar"]),
+                       gateway_http_ok=(False if http_restart else None))
+    print("watchdog dry_run=%d gw_listen=%d sc_listen=%d gw_starting=%d sc_starting=%d "
+          "gw_http_ok=%d"
           % (int(dry_run), int(ports["gateway"]), int(ports["sidecar"]),
-             int(starting["gateway"]), int(starting["sidecar"])))
+             int(gw_starting), int(bool(detected["sidecar"])), http_code))
     # One structured line per run -- including decision=none runs and
     # --dry-run -- so a silent run always leaves a probe/decision trace.
-    log("probe gw_listen=%d sc_listen=%d gw_starting=%d sc_starting=%d decision=%s dry_run=%d"
+    log("probe gw_listen=%d sc_listen=%d gw_starting=%d sc_starting=%d decision=%s "
+        "dry_run=%d gw_http_ok=%d"
         % (int(ports["gateway"]), int(ports["sidecar"]),
-           int(starting["gateway"]), int(starting["sidecar"]),
-           ",".join(d.action for d in decisions) or "none", int(dry_run)))
+           int(gw_starting), int(bool(detected["sidecar"])),
+           ",".join(d.action for d in decisions) or "none", int(dry_run), http_code))
     if not decisions:
         print("decision=none (healthy or startup guarded)")
-    execute(decisions, dry_run=dry_run)
+
+    # A wedged gateway still owns port 8900 and the log handle: collect ITS
+    # OWN process tree so execute() reaps it before spawning the replacement.
+    # S1: scope by real socket owner, NOT by CommandLine needle -- a sibling
+    # healthy instance on another port matches the same needle and must live.
+    # Fail closed: no owner -> no reap (never fall back to a broad needle kill).
+    restart_cands: list[StaleCandidate] = []
+    if any(d.action == "restart_gateway_http_unhealthy" for d in decisions):
+        owner_fn = port_owner if port_owner is not None else port_owner_pids
+        owners = set(owner_fn(GW_PORT) or ())
+        restart_cands = [StaleCandidate(pid, GW_PORT) for pid in sorted(owners)]
+    execute(decisions, dry_run=dry_run, subprocess_mod=subprocess_mod,
+            stale_candidates=restart_cands,
+            http_probe=(lambda p: http_healthy(p, fetch=fetch))
+            if http_ok is not None else None,
+            port_probe=port_probe,
+            sleep_fn=time.sleep)
     return 0
 
 

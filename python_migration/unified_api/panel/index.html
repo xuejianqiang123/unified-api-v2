@@ -567,6 +567,7 @@ let currentView='overview';
 // 静默刷新：section 用 hidden 切换，DOM 一直在——切回已看过的页签直接显示，不重拉不闪烁。
 const _viewLoaded=new Set();          // 已经完整加载过的页签
 let _quotaAccountsCache=null;         // 最近一次 /quota 结果，供概览/账号首屏渲染兜底，避免「—/未知」闪一下
+let _logsCache=null;                  // 最近一次 /requests 视图，供日志页切页首帧回填（标注快照时点，不伪装实时）
 let aliases=[];
 let chatAbort=null;
 let chatHistory=[]; // 测试台会话历史（多轮对话带入上游）
@@ -578,8 +579,27 @@ function toast(msg,err){const d=document.createElement('div');d.className='toast
 // C 类诚实标注（2026-12-03）：后端无路由（404）或恒 503 的入口，点击给明确提示而非静默失败/伪造成功。
 function na(what){closeDD();toast(what+'：尚未接线（后端无此能力），请用对应平台的其它入口',true);}
 
-async function api(path,opts={}){
-  const r=await fetch('/api/panel'+path,{...opts,headers:{'Content-Type':'application/json',...(opts.headers||{})}});
+// C（2026-12-09）：共享读超时。后端事件循环被长 SSE 独占时，页面 fetch 会无限挂起
+// （日志页曾永久「加载中…」）。超时收敛到 api() 一处，避免逐页复制；POST 写操作豁免，
+// 防止把已提交的服务端变更误判为失败。聊天 SSE 走原生 fetch + AbortController，不经此路。
+async function api(path,opts={},timeoutMs=8000){
+  // S7：AbortController 绑定底层 fetch——超时时 abort 真实连接，杜绝挂起请求泄漏。
+  // POST 写操作豁免超时（也不 abort），避免把已提交的服务端变更误判为失败。
+  const _useTimeout=(String(opts.method||'GET').toUpperCase()!=='POST')&&Number(timeoutMs)>0;
+  const _ac=(typeof AbortController!=='undefined')?new AbortController():null;
+  const _task=fetch('/api/panel'+path,{...opts,
+    ...(_ac?{signal:_ac.signal}:{}),
+    headers:{'Content-Type':'application/json',...(opts.headers||{})}});
+  const r=await Promise.race([
+    _task,
+    _useTimeout?new Promise((_,rej)=>{
+      const _t=setTimeout(()=>{
+        if(_ac)_ac.abort();
+        rej(new Error('服务繁忙，请稍后刷新（请求超时）'));
+      },Number(timeoutMs));
+      _task.then(()=>clearTimeout(_t),()=>clearTimeout(_t)); // 两路清理，避免 unhandled rejection
+    }):_task
+  ]);
   // 401 不再跳 /login（新后端 /login 与 / 同壳，会循环重载）：就地拉起嵌入式登录视图（改单4）。
   if(r.status===401){showLogin();throw new Error('unauthorized');}
   const d=await r.json().catch(()=>({}));
@@ -2210,38 +2230,75 @@ function renderLogRecent(){
 function rowToRecent(it){return Object.assign({},it,{model_name:it.model});}
 // 日志页只留「请求维度」：最近请求 + 按模型汇总 + 豆包用量。
 // 账号维度统一在「号池」页，签到记录统一在「任务」页，避免同一批数据两处各画一张表。
+// 日志页 fetch 超时（2026-12-09）：后端被长请求占满时 api() 的 fetch 会无限挂起，
+// 页面永久停在「加载中…」且三表连表头都没有。8s 后主动判超时并写诚实错误态，
+// 不伪装成功、不清空已有缓存。判据 .design/panel-harness/logs_cache_backfill_check.js V5/V6。
+const LOGS_FETCH_TIMEOUT_MS = 8000;
+// renderLogsError：fetch 未回来 / 超时 / 失败时给三表写表头 + 诚实状态，
+// 避免「最近请求=加载中… / 另外两表全空」的破窗观感。msg 为空表示首次加载骨架。
+function renderLogsError(msg){
+  const text=msg||'加载中…';
+  document.getElementById('log-recent').innerHTML=emptyRow(6,text);
+  document.getElementById('log-window').textContent='';
+  document.getElementById('log-models').innerHTML=
+    '<tr><th>上游模型</th><th>Provider</th><th>客户端别名</th><th class="tbl-num">请求</th><th class="tbl-num">成功</th>'+
+    '<th class="tbl-num">失败</th><th class="tbl-num">平均耗时</th><th class="tbl-num">Token</th><th class="tbl-num">字符</th><th>最近</th></tr>'+
+    emptyRow(10,text);
+  document.getElementById('log-usage').innerHTML=
+    '<tr><th>密钥</th><th class="tbl-num">累计请求</th><th class="tbl-num">今日请求</th>'+
+    '<th class="tbl-num">今日 Token</th><th>最近</th></tr>'+
+    emptyRow(5,text);
+}
+// renderLogsFromData：把一次 /requests 视图写进三表（纯渲染，零 I/O）。
+// snapshotAt 非空时标注「上次快照」——缓存回填绝不伪装成实时数据。
+function renderLogsFromData(d,snapshotAt){
+  logState={recent:(d.items||[]).map(rowToRecent)};
+  const win=(d.summary||{}).window||{};
+  // G8 轮转差异标注：「满 capacity 条后覆盖最旧」是 Go 内存环形语义的旧壳措辞——
+  // Python 流水文件追加写**无轮转/无界**（Go activity.go:30 activityCap=500 +
+  // :158 每 1000 写 compact 压回 500 条的有界语义在此不成立），如实改口径。
+  const base='（统计窗口 '+(win.count||0)+' 条 / 上限 '+(win.capacity||0)+' 条；流水文件全量保留、无轮转）';
+  document.getElementById('log-window').textContent=(snapshotAt?'（上次快照 '+esc(snapshotAt)+'）':'')+base;
+  renderLogRecent();
+
+  const ms=(d.summary||{}).models||[];
+  // G7 chars 维度消费：summary.models 行契约 v1.2 增补 chars（Σ响应体量）。
+  document.getElementById('log-models').innerHTML=
+    '<tr><th>上游模型</th><th>Provider</th><th>客户端别名</th><th class="tbl-num">请求</th><th class="tbl-num">成功</th>'+
+    '<th class="tbl-num">失败</th><th class="tbl-num">平均耗时</th><th class="tbl-num">Token</th><th class="tbl-num">字符</th><th>最近</th></tr>'+
+    (ms.length?ms.map(m=>'<tr><td class="mono" style="color:var(--fg)">'+esc(m.model||'—')+'</td>'+
+      '<td>'+tag(m.provider)+'</td><td class="small muted">'+esc(m.alias||'—')+'</td>'+
+      '<td class="tbl-num">'+esc(m.requests)+'</td><td class="tbl-num">'+esc(m.ok)+'</td>'+
+      '<td class="tbl-num">'+esc(m.fail)+'</td><td class="tbl-num">'+esc(fmtDur(m.avg_ms))+'</td>'+
+      '<td class="tbl-num">'+esc(fmtTok(m.tokens))+'</td>'+
+      '<td class="tbl-num">'+(m.chars!=null?esc(String(m.chars)):'—')+'</td>'+
+      '<td class="small muted">'+esc(fmtTime(m.last_at))+'</td></tr>').join('')
+      :emptyRow(10,'窗口内暂无请求'));
+
+  // 豆包用量：M3 预留 GET /api/panel/usage 在途（列形未定案）——留诚实空态，落地后接。
+  document.getElementById('log-usage').innerHTML=
+    '<tr><th>密钥</th><th class="tbl-num">累计请求</th><th class="tbl-num">今日请求</th>'+
+    '<th class="tbl-num">今日 Token</th><th>最近</th></tr>'+
+    emptyRow(5,'用量读端点（GET /api/panel/usage）契约在途，落地后自动接入');
+}
 async function loadLogs(){
+  // 缓存回填（2026-12-09）：首帧同步渲染上次快照，消除切页几秒空白；
+  // 无缓存给诚实骨架（三表都写表头，不伪造数值），fetch 回来后再覆盖为实时数据。
+  if(_logsCache)renderLogsFromData(_logsCache,_logsCache.__snapshotAt||'');
+  else renderLogsError('');
+  // P1：超时收敛到共享 api()（单一 8s timer + abort 底层 fetch），此处不再
+  // 自带 guard——原先局部 8s 与 api() 8s 双 timer 竞态、且都不 abort 连接。
   try{
     // 改单7：读端点已转正（GET /requests，契约 §4.2）——单源；summary.window/models 服务端聚合好。
-    const d=await api('/requests?limit=200');
-    logState={recent:(d.items||[]).map(rowToRecent)};
-    const win=(d.summary||{}).window||{};
-    // G8 轮转差异标注：「满 capacity 条后覆盖最旧」是 Go 内存环形语义的旧壳措辞——
-    // Python 流水文件追加写**无轮转/无界**（Go activity.go:30 activityCap=500 +
-    // :158 每 1000 写 compact 压回 500 条的有界语义在此不成立），如实改口径。
-    document.getElementById('log-window').textContent='（统计窗口 '+(win.count||0)+' 条 / 上限 '+(win.capacity||0)+' 条；流水文件全量保留、无轮转）';
-    renderLogRecent();
-
-    const ms=(d.summary||{}).models||[];
-    // G7 chars 维度消费：summary.models 行契约 v1.2 增补 chars（Σ响应体量）。
-    document.getElementById('log-models').innerHTML=
-      '<tr><th>上游模型</th><th>Provider</th><th>客户端别名</th><th class="tbl-num">请求</th><th class="tbl-num">成功</th>'+
-      '<th class="tbl-num">失败</th><th class="tbl-num">平均耗时</th><th class="tbl-num">Token</th><th class="tbl-num">字符</th><th>最近</th></tr>'+
-      (ms.length?ms.map(m=>'<tr><td class="mono" style="color:var(--fg)">'+esc(m.model||'—')+'</td>'+
-        '<td>'+tag(m.provider)+'</td><td class="small muted">'+esc(m.alias||'—')+'</td>'+
-        '<td class="tbl-num">'+esc(m.requests)+'</td><td class="tbl-num">'+esc(m.ok)+'</td>'+
-        '<td class="tbl-num">'+esc(m.fail)+'</td><td class="tbl-num">'+esc(fmtDur(m.avg_ms))+'</td>'+
-        '<td class="tbl-num">'+esc(fmtTok(m.tokens))+'</td>'+
-        '<td class="tbl-num">'+(m.chars!=null?esc(String(m.chars)):'—')+'</td>'+
-        '<td class="small muted">'+esc(fmtTime(m.last_at))+'</td></tr>').join('')
-        :emptyRow(10,'窗口内暂无请求'));
-
-    // 豆包用量：M3 预留 GET /api/panel/usage 在途（列形未定案）——留诚实空态，落地后接。
-    document.getElementById('log-usage').innerHTML=
-      '<tr><th>密钥</th><th class="tbl-num">累计请求</th><th class="tbl-num">今日请求</th>'+
-      '<th class="tbl-num">今日 Token</th><th>最近</th></tr>'+
-      emptyRow(5,'用量读端点（GET /api/panel/usage）契约在途，落地后自动接入');
-  }catch(e){toast(e.message,true);}
+    const d=await api('/requests?limit=200',{},LOGS_FETCH_TIMEOUT_MS);
+    d.__snapshotAt=new Date().toLocaleTimeString('zh-CN',{hour12:false});
+    _logsCache=d;
+    renderLogsFromData(d,'');
+  }catch(e){
+    // 失败不清空已渲染的缓存表（保留上次快照 + toast），避免「切页白屏」恶化成「数据全丢」。
+    if(!_logsCache)renderLogsError((/超时/.test(e.message)?'':'加载失败：')+e.message);
+    toast(e.message,true);
+  }
 }
 
 // checkinHasWorkBuddy 判定落盘批次里是否真的有 workbuddy 账号结果。
