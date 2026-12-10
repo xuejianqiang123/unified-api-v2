@@ -238,6 +238,8 @@ def test_v11_prod_gateway_injects_loomy_cool():
     header = src[fn:end]
     assert "loomy_cool" in header, "build_prod_app 缺少 loomy_cool 注入缝"
     # 实参表必须默认构造实例（不是恒传 None），否则真机永远不生效。
+    # 2026-12-10 构造形态更新：base_seconds=600（60s 在 ~110s 请求间隔下退避永不
+    # 升级，每轮「到期探测一次」再失败；600s 起步让指数退避真正生效）。
     pos = src.rindex("loomy_cool=")
-    assert "CodeArtsCooldown()" in src[pos:pos + 240], \
-        "build_prod_app 未默认构造 loomy 冷却实例，真机恒不生效"
+    assert "CodeArtsCooldown(base_seconds=600)" in src[pos:pos + 240], \
+        "build_prod_app 未默认构造 loomy 冷却实例（须 base_seconds=600），真机恒不生效"

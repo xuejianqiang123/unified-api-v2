@@ -117,6 +117,7 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
                    account_source: Any = None,
                  daily_budget: Any = None,
                  codearts_cool: Any = None,
+                 codearts_session_cool: Any = None,
                  loomy_cool: Any = None,
                  task_ledger: Any = None,
                    checkin_schedule: Any = None,
@@ -290,8 +291,22 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
                            else codearts_cooldown.CodeArtsCooldown()),
             # 2026-12-10 loomy 冷却闸：复用同款 provider 级算法但**独立实例**，
             # 跨请求存活；未注入时由 build_prod_app 默认构造，真机即生效。
+            # base 600s（独立实例参数；算法类 CodeArtsCooldown 逐字镜像不动，保真）。
+            # 现场定性（17:44:28 loomy 200 接住切换）：loomy 422/codearts 400 是
+            # **间歇性上游故障**（风暴期 ~12 分钟，随后自愈），非稳定病态——但 60s
+            # base 在 ~110s 请求间隔下退避永不升级（streak 每次窗口过期重置 1），
+            # 风暴期每轮请求都「到期探测一次」白等 3s+ 且面板满屏已切换。600s 起步
+            # 让指数退避真正生效（10m→20m→30m 封顶）：故障期止血；恢复后窗口自然
+            # 到期分钟级回归（代价：恢复后最多 10 分钟不参与分发，loomy 为低优先
+            # 候选可接受）。codearts 保持 Go 保真 60s，限流期每 ~2 分钟探测一次。
             loomy_cool=(loomy_cool if loomy_cool is not None
-                        else codearts_cooldown.CodeArtsCooldown()))
+                        else codearts_cooldown.CodeArtsCooldown(base_seconds=600)),
+            # D′-1（2026-12-10）：TM.00001041 并发会话上限专用冷却。实测会话滞留
+            # TTL 1~3 分钟（C4/C5 拒 → 3 分钟后 T1 过），base=180s 让窗口到期时
+            # 滞留会话已过期、探测即真实恢复；与真限流 codearts_cool（Go 保真 60s）
+            # 独立实例，互不升级。分类 failclass.SESSION_LIMIT（failclass 单一真值源）。
+            codearts_session_cool=(codearts_session_cool if codearts_session_cool is not None
+                                   else codearts_cooldown.CodeArtsCooldown(base_seconds=180)))
 
     # 安全说明（门禁误报依据）：/healthz 契约 §1 明确为公开探活端点，无鉴权属设计而非缺失；
     # /v1/* 鉴权 authenticate 由 withAuth 中间件（Bearer 轨）统一覆盖，路由层不重复校验。

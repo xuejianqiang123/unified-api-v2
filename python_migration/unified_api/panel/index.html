@@ -764,6 +764,19 @@ function modelCell(e){
   const extra=parts.length?'<span class="small muted"> → '+esc(parts.join(' / '))+'</span>':'';
   return '<span class="mono" style="color:var(--fg)">'+esc(main)+'</span>'+extra;
 }
+// fcBadge：失败分类徽章（D′-2 2026-12-10）。ok 不显徽章；session_limit 单独措辞
+// ——它不是限流，是上游「并发会话数已达上限(3个)」：大请求完成后会话滞留约
+// 1~3 分钟；网关请求稀疏时仍出现，多为 IDE 等外部客户端占用同一账号会话额度。
+var FC_LABEL = {rate_limit:'限流', session_limit:'会话上限', quota:'配额', auth:'鉴权',
+  transient:'瞬态', empty:'空响应', model_unavailable:'模型不可用', bad_request:'参数错',
+  refused:'拒答', unsupported_input:'不支持输入'};
+function fcBadge(cls){
+  if(!cls || cls==='ok') return '';
+  var title = (cls==='session_limit')
+    ? '上游并发会话数已达上限（TM.00001041，上限 3 个）：会话滞留约 1~3 分钟自动过期；网关请求稀疏时仍出现，多为 IDE 等外部客户端占用同一账号的会话额度'
+    : '失败分类：'+cls;
+  return ' <span class="small muted" title="'+title+'">'+esc(FC_LABEL[cls]||cls)+'</span>';
+}
 // renderRecent 渲染请求流水表；limit 控制概览（少）与日志页（多）复用同一份渲染逻辑。
 // G7 用量维度（行契约 v1.2）：「字符」（chars 响应体量）与「密钥」（key 指纹）列
 // 一次改齐——旧行无此二键显「—」，不猜 0。
@@ -777,7 +790,7 @@ function renderRecent(el,rows,limit){
       // trae 是外部进程，账号由 trae2api 内部轮询，不会回传用了哪个号 ——
       // 显示「—」会让人以为网关丢了这个字段。这里如实说明。
       '<td>'+esc(e.account||((e.provider==='trae')?'（trae 内部轮询）':'—'))+'</td>'+
-      '<td>'+stBadge(e.status)+(e.superseded?' <span class="small muted" title="本次尝试失败后被切到下一 provider，不是最终响应">已切换</span>':'')+'</td>'+
+      '<td>'+stBadge(e.status)+(e.superseded?' <span class="small muted" title="本次尝试失败后被切到下一 provider，不是最终响应">已切换</span>':'')+fcBadge(e.failclass)+'</td>'+
       '<td class="tbl-num">'+esc(fmtDur(e.ms))+'</td>'+
       '<td class="tbl-num">'+esc(fmtTok(e.tokens))+'</td>'+
       '<td class="tbl-num">'+(e.chars!=null?esc(String(e.chars)):'—')+'</td>'+

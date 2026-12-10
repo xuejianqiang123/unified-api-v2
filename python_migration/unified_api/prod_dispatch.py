@@ -29,11 +29,14 @@ codearts 命中 429 由注入的冷却闸打窗口（见 filter_cooldown_provide
 from __future__ import annotations
 
 import json
+import logging
 from dataclasses import dataclass, field
 from typing import Any
 
 from python_migration.unified_api import failclass, failover_stream as latch, prod_config, relay
 from python_migration.unified_api import session_ids
+
+_LOG = logging.getLogger(__name__)
 
 __all__ = ["DISPATCH_WIRED", "DispatchOutcome", "ProviderDispatcher", "candidates",
            "filter_cooldown_providers", "model_for", "order_candidates",
@@ -337,6 +340,7 @@ class ProviderDispatcher:
                  loomy_store: Any = None,
                  doubao_client: Any = None, doubao_loader: Any = None,
                  doubao_store: Any = None, codearts_cool: Any = None,
+                 codearts_session_cool: Any = None,
                  loomy_cool: Any = None) -> None:
         self.cfg = cfg
         self.trae_transport = trae_transport
@@ -368,6 +372,10 @@ class ProviderDispatcher:
         self.doubao_store = doubao_store
         # 1-06 codearts 冷却闸（进程态）：未注入 = 不启用，跨请求保持窗口/streak。
         self.codearts_cool = codearts_cool
+        # D′-1（2026-12-10）：TM.00001041 并发会话上限专用冷却（独立实例 base=180s，
+        # 对齐实测会话滞留 TTL 1~3 分钟）。与 codearts_cool（真限流，Go 保真 60s）
+        # 互不干扰：各自打窗、各自过滤、成功各自清 streak。
+        self.codearts_session_cool = codearts_session_cool
         # 2026-12-10 loomy 冷却闸（进程态，独立实例）：loomy 对未授权模型稳定失败，
         # 每次先试它都要白等约 2s。未注入 = 不启用（零行为变化）；注入后窗口内跳过
         # loomy、到期自动探测一次。与 codearts_cool 互不干扰。
@@ -410,6 +418,7 @@ class ProviderDispatcher:
         # 1-06 filterCooldownProviders：codearts 限流冷却窗口内跳过该候选
         #（唯一候选放行；未注入冷却闸零跳变）——对齐 Go unified.go:300/418-440。
         cands = filter_cooldown_providers(cands, self.codearts_cool)
+        cands = filter_cooldown_providers(cands, self.codearts_session_cool)
         # 2026-12-10 loomy 冷却闸：稳定失败窗口内跳过，消除每次约 2s 白等。
         # 独立实例、独立窗口；未注入（None）时原样返回，零行为变化。
         cands = filter_cooldown_providers(cands, self.loomy_cool, "loomy")
@@ -496,6 +505,31 @@ class ProviderDispatcher:
                                                    "status": outcome.status, "cls": outcome.cls}]
             attempts = outcome.attempts
             last = outcome
+            if not outcome.ok:
+                # 失败 body 摘要取证（2026-12-10）：上游拒绝的语义只有 body 能回答——
+                # failclass 只给分类，无法区分瞬时限流与稳定病态（现场 codearts 400
+                # rate_limit 连续 40+ 分钟、loomy 422 直接出站全 200 无法复现）。
+                # warning 落 uvicorn stderr → prod-launch 追加 .design 正式日志；
+                # body 截前 400 字节（入站 OpenAI 请求体，不含网关凭据）。
+                # 限流响应头（2026-12-10 晚）：业界治本模式（new-api #7660 提案、
+                # LiteLLM Retry-After 优先）都以解析上游重置时间为前提——失败时
+                # 同步抓 retry-after/x-ratelimit-* 头，下一波风暴即可判断 400 是否
+                # 携带可用的重置窗口。异常吞掉，诊断旁路绝不进响应路径。
+                try:
+                    _rl = {}
+                    for _h, _vals in (outcome.headers or {}).items():
+                        if _h.lower() in ("retry-after", "x-ratelimit-reset",
+                                          "x-ratelimit-reset-after",
+                                          "x-ratelimit-remaining",
+                                          "x-ratelimit-limit") and _vals:
+                            _rl[_h] = _vals[0]
+                    _LOG.warning(
+                        "provider-fail %s status=%s cls=%s alias=%s ratelimit=%s body=%s",
+                        p, outcome.status, outcome.cls, alias_name,
+                        json.dumps(_rl, ensure_ascii=False) if _rl else "-",
+                        (outcome.body or b"")[:400].decode("utf-8", "replace"))
+                except Exception:
+                    pass
             if outcome.ok:
                 # 1-06：codearts 成功清 streak（Go unified.go:315-318/404-406；
                 # 不清窗口，CodeArtsCooldown.note_success 语义）。异常吞掉，
@@ -503,6 +537,12 @@ class ProviderDispatcher:
                 if p == "codearts" and self.codearts_cool is not None:
                     try:
                         self.codearts_cool.note_success()
+                    except Exception:
+                        pass
+                # D′-1：会话上限成功同样清 streak（窗口不清，语义与 codearts_cool 一致）。
+                if p == "codearts" and self.codearts_session_cool is not None:
+                    try:
+                        self.codearts_session_cool.note_success()
                     except Exception:
                         pass
                 if p == "loomy" and self.loomy_cool is not None:
@@ -530,6 +570,14 @@ class ProviderDispatcher:
                     and self.codearts_cool is not None:
                 try:
                     self.codearts_cool.note_rate_limit()
+                except Exception:
+                    pass
+            # D′-1：TM.00001041 并发会话上限 → 独立 180s 窗（对齐滞留 TTL），
+            # 不占真限流 60s 窗；两类窗口独立、互不升级。异常吞掉。
+            if p == "codearts" and outcome.cls == failclass.SESSION_LIMIT \
+                    and self.codearts_session_cool is not None:
+                try:
+                    self.codearts_session_cool.note_rate_limit()
                 except Exception:
                     pass
             # 可重试：尝试下一候选

@@ -114,7 +114,9 @@ def test_v12_known_huawei_codes_400_match_sse_map():
     """已知华为码在 400 外壳与 2xx SSE 帧上必须同分类（单一码表）。"""
     cases = {
         "TM.000010051": failclass.MODEL_UNAVAILABLE,  # 模型未启用/无权益 → 换家有意义
-        "TM.00001041": failclass.RATE_LIMIT,           # 并发限流 → 可切
+        # D′-1 2026-12-10：TM.00001041 实测是「并发会话数上限 3 个」（非 TPM 限流），
+        # 独立分类 session_limit 以启用 180s 专用冷却；可切性不变（授权语义变更）。
+        "TM.00001041": failclass.SESSION_LIMIT,        # 并发会话上限 → 可切
         "ModelArts.81114": failclass.QUOTA,            # TPM 限流 → 可切
         "APIG.0301": failclass.AUTH,                   # 签名错 → 可切（换账号）
         "APIG.0602": failclass.AUTH,                   # 凭据过期 → 可切

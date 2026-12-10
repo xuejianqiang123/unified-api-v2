@@ -28,6 +28,7 @@ TRANSIENT = "transient"
 AUTH = "auth"
 QUOTA = "quota"
 RATE_LIMIT = "rate_limit"
+SESSION_LIMIT = "session_limit"  # TM.00001041 并发会话上限（D′-1 2026-12-10：与真限流区分）
 MODEL_UNAVAILABLE = "model_unavailable"
 UNSUPPORTED_INPUT = "unsupported_input"
 BAD_REQUEST = "bad_request"
@@ -46,7 +47,7 @@ _CODE_MAP = {
     "model_not_found": MODEL_UNAVAILABLE,
     "model_not_enabled": MODEL_UNAVAILABLE,
     "no_benefit_package": MODEL_UNAVAILABLE,
-    "upstream_concurrency_limit": RATE_LIMIT,
+    "upstream_concurrency_limit": SESSION_LIMIT,
     "upstream_rate_limited": RATE_LIMIT,
     "rate_limit_exceeded": RATE_LIMIT,
     "quota_exceeded": QUOTA,
@@ -72,6 +73,7 @@ class FailClass:
     AUTH = AUTH
     QUOTA = QUOTA
     RATE_LIMIT = RATE_LIMIT
+    SESSION_LIMIT = SESSION_LIMIT
     MODEL_UNAVAILABLE = MODEL_UNAVAILABLE
     UNSUPPORTED_INPUT = UNSUPPORTED_INPUT
     BAD_REQUEST = BAD_REQUEST
@@ -264,7 +266,7 @@ _SUCCESS_CODES = frozenset({"0", "200", "ok", "success", "true", "00000"})
 _HUAWEI_SSE_CODE_MAP = {
     "ModelArts.81114": QUOTA,            # 上游 TPM 限流
     "TM.00000001": BAD_REQUEST,          # WAF 拦截
-    "TM.00001041": RATE_LIMIT,           # 并发限流
+    "TM.00001041": SESSION_LIMIT,        # 并发会话上限 3 个（D′-1：非 TPM 限流）
     "TM.000010051": MODEL_UNAVAILABLE,   # 模型未启用/无权益
     "APIG.0301": AUTH,                   # 签名错
     "APIG.0602": AUTH,                   # 凭据过期
