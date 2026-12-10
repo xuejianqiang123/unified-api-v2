@@ -136,7 +136,12 @@ class Engine {
   async pageFor(key, cookie, pageURL = CHAT_PAGE_URL) {
     const slotKey = key + '|' + pageURL;
     let slot = this.pages.get(slotKey);
-    if (slot && slot.cookie === cookie) return slot;
+    // 长跑进程的缓存 page 会被浏览器回收（page.evaluate 抛 "Target closed"）。
+    // 复用前必须验证 page/browser 仍存活，失效则丢弃重建；仅比 cookie 会把
+    // 已关闭的 page 当作有效缓存，导致每次 chat 都 502 empty。
+    const alive = slot && !slot.page.isClosed()
+      && this.browser && this.browser.isConnected();
+    if (alive && slot.cookie === cookie) return slot;
     if (slot) { await slot.context.close().catch(() => {}); this.pages.delete(slotKey); }
     if (this.pages.size >= this.maxPages) {
       const oldest = this.pages.keys().next().value;

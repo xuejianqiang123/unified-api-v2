@@ -29,6 +29,37 @@ _HOP_BY_HOP = {"connection", "keep-alive", "proxy-authenticate", "proxy-authoriz
                "te", "trailer", "transfer-encoding", "upgrade", "content-length"}
 
 
+def _iter_sse_frames(resp: Any, on_frame: Any) -> bytes:
+    """逐块读取响应并按 ``\\n\\n`` 帧边界回调 on_frame，同时累积完整 body。
+
+    用于流式透传：每读到一帧即回调（worker 线程），调用方把帧投递到出站响应；
+    累积的 body 仍返回，保持 DispatchOutcome/chunks 既有语义零变形。
+    read1 优先（有字节即返回，不阻塞凑满）；替身无 read1 时回退 read。
+    帧边界与 split_sse_chunks 一致（含结尾 \\n\\n），尾段不足一帧也回调。
+    """
+    pieces: list[bytes] = []
+    buf = bytearray()
+    reader = getattr(resp, "read1", None) or resp.read
+    while True:
+        chunk = reader(65536)
+        if not chunk:
+            break
+        buf.extend(chunk)
+        while True:
+            idx = buf.find(b"\n\n")
+            if idx < 0:
+                break
+            frame = bytes(buf[:idx + 2])
+            del buf[:idx + 2]
+            pieces.append(frame)
+            on_frame(frame)
+    if buf:
+        tail = bytes(buf)
+        pieces.append(tail)
+        on_frame(tail)
+    return b"".join(pieces)
+
+
 def split_sse_chunks(body: bytes) -> tuple[bytes, ...]:
     """把 SSE 整段按空行边界切成逐帧 chunks（含结尾换行），供门闩逐帧提交。
 
@@ -68,12 +99,25 @@ class RealHttpTransport:
         )
         try:
             with urllib.request.urlopen(upstream, timeout=self.timeout_seconds) as resp:
-                body = resp.read()
                 raw_headers: dict[str, list[str]] = {}
+                ct_parts: list[str] = []
                 for k, v in resp.headers.items():
                     if k.lower() in _HOP_BY_HOP:
                         continue
-                    raw_headers.setdefault(k, []).append(v)
+                    vals = v if isinstance(v, (list, tuple)) else [v]
+                    for one in vals:
+                        raw_headers.setdefault(k, []).append(str(one))
+                    if k.lower() == "content-type":
+                        ct_parts.extend(str(one) for one in vals)
+                ct = " ".join(ct_parts).lower()
+                is_sse = "text/event-stream" in ct
+                on_frame = getattr(msg, "on_frame", None)
+                # 流式透传：仅 2xx + SSE + 注入回调时逐帧回调；其余（非 2xx /
+                # 2xx 裸 JSON / 无回调）保持 resp.read() 全缓冲零跳变。
+                if on_frame is not None and 200 <= resp.status < 300 and is_sse:
+                    body = _iter_sse_frames(resp, on_frame)
+                else:
+                    body = resp.read()
                 return relay.Response(status=resp.status, body=body,
                                       headers=raw_headers,
                                       chunks=split_sse_chunks(body))

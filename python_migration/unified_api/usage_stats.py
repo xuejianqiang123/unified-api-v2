@@ -186,7 +186,7 @@ class UsageStats:
             self._data["daily"][today] = cur
             self._dirty = True
 
-    def _roll_locked(self) -> None:
+    def _roll_locked(self, now: datetime | None = None) -> None:
         """跨天把「今日」归零，累计不清（Go rollLocked :70-77）。
 
         跨天时**补记前一天的按日桶**（2026-12-08 修）：`today_tokens` 在旧代码时代就已
@@ -194,8 +194,11 @@ class UsageStats:
         都会永久漏进不了按日桶（现场事故：今日 218.1M > 本月 169.5M）。
         补账取 `max(现有桶, today_tokens)`——today_tokens 是同一日更完整的观测值，
         不是推算，故不违反「不编造」；取 max 保证只增不减（幂等，重复滚动不会倒扣）。
+
+        `now` 注入（2026-12-10）：读面 `month_view(now=...)` 用同一时钟判定跨天，
+        与它的派生日期口径自洽；缺省 `_now_local()` 保持写路径原语义。
         """
-        today = _now_local().strftime("%Y-%m-%d")
+        today = _day_key(now if now is not None else _now_local())
         if self._data["day"] != today:
             prev_day = self._data["day"]
             prev_today_tokens = int(self._data["today_tokens"])
@@ -209,6 +212,10 @@ class UsageStats:
             self._data["today_prompt_tokens"] = 0
             self._data["today_completion_tokens"] = 0
             self._data["today_cache_tokens"] = 0
+            # 滚动是状态变更，必须置 dirty（2026-12-10）：读面 snapshot()/month_view()
+            # 也调本方法，若滚动不标脏，随后的 flush 不会触发 → 磁盘 day 停在昨天，
+            # 重启后「今日」又显昨日值。写路径原本靠后续 add_* 置脏覆盖了这个疏漏。
+            self._dirty = True
 
     def _bump_daily_locked(self, tokens: int, *, prompt: int = 0, completion: int = 0,
                            cache: int = 0, has_detail: bool = False) -> None:
@@ -297,12 +304,17 @@ class UsageStats:
             self._dirty = True
 
     def snapshot(self) -> dict[str, Any]:
-        """返回副本，并顺手落盘（读时才写，IO 不进请求路径，Go Snapshot :79-81）。
+        """返回副本，先跨天归零再顺手落盘（读时才写，IO 不进请求路径，Go Snapshot :79-81）。
 
         daily 与 daily_detail 都是**可变嵌套 dict**：必须深拷贝，否则调用方（面板读面/
         测试）改返回值就会穿透污染进程内账本。其余字段全是不可变标量，浅拷贝即够。
+
+        跨天归零（2026-12-10）：读面也调 `_roll_locked()`——否则「今日」是否归零取决于
+        当天有没有可观测 usage 的写请求（tokens=-1 全日时账本 day 停在昨天，面板把昨日
+        today_* 当今日显，现场 698/69.6M）。滚动置 dirty，紧随其后的 flush 落盘。
         """
         with self._lock:
+            self._roll_locked()
             if self._dirty:
                 self._flush_locked()
             out = dict(self._data)
@@ -334,6 +346,10 @@ class UsageStats:
         历史日期不钳（today_tokens 只覆盖今天）。
         """
         now = now or _now_local()
+        # 读面双入口一致（2026-12-10）：month_view 与 snapshot 都必须触发跨天归零，
+        # 否则面板「本月 Token」卡读取时不滚、「今日」卡读取时滚，同一进程两个口径。
+        # 用注入的 now 判定，与下方派生日期同源（固定 now 的测试不被真实时钟误滚）。
+        self._roll_locked(now)
         today = now.date()
         month_start = today.replace(day=1)
         prev_month_end = month_start - timedelta(days=1)

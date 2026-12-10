@@ -871,7 +871,9 @@ async function loadOverview(){
             const pct=d/totalForShare*100;
             share=' · 占 '+(pct<0.1?'<0.1':pct.toFixed(1))+'%';
           }
-          note='<div class="card-note">'+esc(sinceDay)+' 起统计'+esc(share)+'</div>';
+          // 2026-12-10：限定为「明细自 X 起」——此前裸「X 起统计」被读成「今日从 X 起算」，
+          // 与「今日」主数值口径混淆（现场 12-05 起统计 vs 今日 69.6M 的误读）。
+          note='<div class="card-note">明细自 '+esc(sinceDay)+' 起'+esc(share)+'</div>';
         }
         return line+note;
       };

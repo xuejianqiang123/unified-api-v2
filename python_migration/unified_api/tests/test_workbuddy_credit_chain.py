@@ -196,3 +196,70 @@ def test_v10_list_status_exposes_credits_expiring():
     p = pool_mod.Pool()
     p.by_uid["u1"] = pool_mod.Entry(uid="u1", credits=100, credits_expiring=32)
     assert p.list_status()[0]["credits_expiring"] == 32
+
+
+# ---- V11-V14：签到结果与积分查询解耦（参考 workbuddy-manager 正确口径） ----
+# 参考实现 server/routers/accounts.py:1578-1605：签到先落库（code in (0,10001)），
+# 随后积分查询独立进行；查询失败仅 credits=None，不回写签到成功状态。
+# 我们的缺陷：CheckinRunner 在余额异常分支 oc.status = FAIL，把已签改判失败。
+
+def _resource_failing_runner(signin_behavior, *, pool=None):
+    class U(_DetailedUpstream):
+        def daily_checkin(self, a):
+            return signin_behavior(self)
+
+        def get_user_resource_detailed(self, a, soon_seconds=0):
+            raise RuntimeError("resource: status=429 kind=soft_rate msg=Too Many Requests")
+
+    p = pool or _Pool()
+    runner = checkin_mod.CheckinRunner(
+        pool=p, upstream=U(), refresh=lambda a: None, clock=lambda: NOW)
+    return p, runner
+
+
+def test_v11_checkin_ok_stays_ok_when_resource_query_fails():
+    """签到成功 + 余额查询失败 → 仍 OK；credits=None；号池不写伪造 0。"""
+    p, runner = _resource_failing_runner(lambda _u: None)
+    out = runner.run_all()
+    assert out[0].status == checkin_mod.OK, "余额失败不该把已成功的签到改判 fail"
+    assert out[0].credits is None
+    assert p.credits is None, "余额失败不得写号池 0"
+    assert "soft_rate" in out[0].detail, "失败原因需留痕供排障"
+
+
+def test_v12_already_checkin_stays_already_when_resource_query_fails():
+    """截图「失败 1」根因：已签（already）+ 余额 429 → 必须仍为 already。"""
+    def _already(_u):
+        raise RuntimeError("failed to checkin: 今天已签到")
+
+    p, runner = _resource_failing_runner(_already)
+    out = runner.run_all()
+    assert out[0].status == checkin_mod.ALREADY
+    assert out[0].credits is None
+    assert p.credits is None
+    # F3：ALREADY 幂等成功不填 detail；余额查询失败只留 _log，不污染落盘 detail
+    # （checkin.py 模块契约「IsAlreadyCheckin → already（幂等，不填 detail）」）。
+    assert out[0].detail == "", \
+        f"已签 outcome 的 detail 必须为空，实得 {out[0].detail!r}"
+
+
+def test_v13_checkin_fail_with_resource_fail_keeps_fail_and_joins_detail():
+    """签到本身失败 + 余额失败 → 仍 FAIL，双 detail 拼接（保留既有判据）。"""
+    def _boom(_u):
+        raise RuntimeError("签到失败: boom")
+
+    p, runner = _resource_failing_runner(_boom)
+    out = runner.run_all()
+    assert out[0].status == checkin_mod.FAIL
+    assert "签到失败: boom" in out[0].detail
+    assert "resource: status=429" in out[0].detail
+
+
+def test_v14_unrecognized_envelope_does_not_become_fake_zero():
+    """参考实现 fetch_credits：响应结构无法识别返回 None，不显示 0。"""
+    tasks = ut.UpstreamTasks(
+        relay.FakeTransport([_ok({"Response": {"Data": {}}})]), now_fn=lambda: NOW)
+    with pytest.raises(Exception) as ei:
+        tasks.get_user_resource_detailed(
+            _acct(), soon_seconds=0, sleep_fn=lambda _: None)
+    assert "结构无法识别" in str(ei.value)

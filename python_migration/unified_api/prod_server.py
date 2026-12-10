@@ -34,8 +34,8 @@ from typing import Any
 from python_migration.oracle.clock import SystemClock
 from python_migration.unified_api import (account_source, admin_api, auth, hotreload,
                                           pool as pool_mod, prod_config, prod_dispatch,
-                                          prod_gateway, prod_transport, relay, session_router,
-                                          writer_owner)
+                                          prod_gateway, prod_transport, relay, session_ids,
+                                          session_router, writer_owner)
 from python_migration.unified_api.activity_log import ActivityLog
 from python_migration.unified_api.osfs import OsFS
 from python_migration.unified_api.panel.audit import AuditLog
@@ -111,6 +111,10 @@ def build_app_from_disk(*, prod: bool = False, hotload: bool = False,
     与主链共享单例（D1），经 wiring.build_scheduler + 本文件 production_overrides 装配；
     停机随 app shutdown stop() + join（测试冒烟用 patch 挡线程，真跑整点不触发）。
     """
+    # Go deriveSalt=NewMessageID 包初始化随机盐（G3c 移植断链修复）：现役装配漏注入
+    # → workbuddy 出站 turn_request_id 抛 MissingPresetError → 100% 502。这里在装配
+    # 早期补进程级随机盐；影子/生产同补（纯内存零副作用），测试显式注入不受影响。
+    session_ids.ensure_process_salt()
     ro = ReadOnlyOsFS(base=str(_ROOT))
     raw = ro.read_bytes("config.json")
     cfg = prod_config.load_prod_config(raw)
@@ -176,6 +180,7 @@ def build_app_from_disk(*, prod: bool = False, hotload: bool = False,
                                       task_ledger=sch.ledger if sch is not None else None,
                                       checkin_schedule=(sched_wiring.CheckinScheduleView(sch)
                                                         if sch is not None else None),
+                                      scheduler=sch,  # L4 面板手动触发：与后台排程同一实例
                                       doubao_log_path=str(_ROOT / "data" / "usage_checkin.jsonl"))
     if sched_thread is not None:
         app.state.scheduler = sch

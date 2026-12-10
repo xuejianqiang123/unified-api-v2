@@ -1178,6 +1178,9 @@ class Request:
     body: bytes = b""
     timeout_seconds: float = QUOTA_HTTP_TIMEOUT
     budget: TimeoutBudget | None = None  # 非 None 时走预算执行路径（prod_transport）
+    # 流式透传回调（2026-12-10 性能诊断 A）：transport 每读到一帧 SSE 即回调，
+    # 默认 None = 全缓冲零跳变。回调在 worker 线程执行，调用方负责跨线程投递。
+    on_frame: Any | None = None
 
 
 @dataclass(frozen=True)

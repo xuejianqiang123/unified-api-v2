@@ -113,7 +113,10 @@ def build_loomy_body(raw: bytes, conversation_id: str = "") -> bytes | None:
 class ConversationStore:
     """会话 id 持久化（照 Go conv_store.go：键 session|model|account，TTL 秒）。"""
 
-    def __init__(self, path: str | Path, *, ttl_seconds: int = 14 * 86400) -> None:
+    # 默认 TTL 6h（2026-12-10 性能诊断 B）：长会话 conversationId 复用会让上游
+    # 恢复膨胀的历史上下文（实测 prompt 9622 tokens / 两字提问），收紧到 6h 抑制增长。
+    # ttl_seconds<=0 仍表示永不过期（保真既有语义）。
+    def __init__(self, path: str | Path, *, ttl_seconds: int = 6 * 3600) -> None:
         self.path = Path(path)
         self.ttl = ttl_seconds
 
@@ -164,7 +167,7 @@ def _extract_conv_id(body: bytes, found: list[str]) -> None:
 
 def dispatch_loomy(client: Any, account: Any, body: bytes, accept: str, provider: str, alias_name: str,
                    *, session_id: str = "", store: ConversationStore | None = None,
-                   model: str = "") -> Any | None:
+                   model: str = "", on_frame: Any | None = None) -> Any | None:
     """单次 Loomy chat 分发；无 client/账号 → None；返回 DispatchOutcome 或 None。
 
     account 是 dict（loomy/accounts.json 的行），cookie 字段形如 "loomy_web_session=..."。
@@ -191,7 +194,8 @@ def dispatch_loomy(client: Any, account: Any, body: bytes, accept: str, provider
                "Cookie": str(account["cookie"])}
     from python_migration.unified_api.relay import Request
     try:
-        resp = client.transport.send(Request(url=api_url, method="POST", headers=headers, body=loomy_body))
+        resp = client.transport.send(Request(url=api_url, method="POST", headers=headers,
+                                             body=loomy_body, on_frame=on_frame))
     except Exception as exc:
         detail = json.dumps({"error": {"message": "upstream_unreachable", "code": "upstream_unreachable",
                                        "type": "transport_error", "detail": type(exc).__name__}}).encode()

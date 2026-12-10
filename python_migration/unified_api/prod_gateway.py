@@ -50,6 +50,10 @@ _TOOL_CHECK_REASON = "生产网关透传真实上游帧；仓库无 tool-capable
 #  约束，非登录入口）。其余全部路由由本文件 withAuth 中间件统一 Bearer 鉴权（401 fail-closed）。
 _PUBLIC_PATHS = frozenset({"/healthz", "/healthz/live", "/oauth/callback"})
 
+# loomy 会话 TTL（2026-12-10 性能诊断 B）：6h。长会话 conversationId 复用会让
+# 上游恢复膨胀上下文（实测两字提问 prompt 9622 tokens），收紧以抑制 prompt 增长。
+_LOOMY_SESSION_TTL = 6 * 3600
+
 
 def _make_pool(cfg: prod_config.ProdConfig, ro_fs: Any, state: dict[str, Any]) -> relay.Pool:
     # G12：relay 选号只读 providers.relay.selection_mode（缺省 sticky），
@@ -111,10 +115,12 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
                    admin_service: Any = None,
                    account_pool: Any = None,
                    account_source: Any = None,
-                   daily_budget: Any = None,
-                   codearts_cool: Any = None,
-                   task_ledger: Any = None,
+                 daily_budget: Any = None,
+                 codearts_cool: Any = None,
+                 loomy_cool: Any = None,
+                 task_ledger: Any = None,
                    checkin_schedule: Any = None,
+                   scheduler: Any = None,
                    doubao_log_path: str | None = None) -> FastAPI:
     """构造生产 FastAPI app。依赖全部注入，便于 FakeTransport 测试。
 
@@ -234,7 +240,8 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
                 return next((a for a in accs if isinstance(a, dict) and str(a.get("name")) == "local"), None) \
                     if isinstance(accs, list) else None
             _loomy_loader = _loomy_latest_acc
-        _loomy_store = loomy_client.ConversationStore(Path(panel.base) / "loomy" / "conversations.json")
+        _loomy_store = loomy_client.ConversationStore(
+            Path(panel.base) / "loomy" / "conversations.json", ttl_seconds=_LOOMY_SESSION_TTL)
         # doubao：进程内 client（POST 8909 browser sidecar，页面 JS 注入 a_bogus/msToken，
         # 不逆向签名）+ 账号 loader（只读 doubao2api/accounts.json，不重导 Cookie）
         # + 会话 id 存储（doubao/conversations.json）。无账号 → 分发层 None 未接线。
@@ -280,7 +287,11 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
             doubao_client=_doubao_client_obj, doubao_loader=_doubao_loader,
             doubao_store=_doubao_store,
             codearts_cool=(codearts_cool if codearts_cool is not None
-                           else codearts_cooldown.CodeArtsCooldown()))
+                           else codearts_cooldown.CodeArtsCooldown()),
+            # 2026-12-10 loomy 冷却闸：复用同款 provider 级算法但**独立实例**，
+            # 跨请求存活；未注入时由 build_prod_app 默认构造，真机即生效。
+            loomy_cool=(loomy_cool if loomy_cool is not None
+                        else codearts_cooldown.CodeArtsCooldown()))
 
     # 安全说明（门禁误报依据）：/healthz 契约 §1 明确为公开探活端点，无鉴权属设计而非缺失；
     # /v1/* 鉴权 authenticate 由 withAuth 中间件（Bearer 轨）统一覆盖，路由层不重复校验。
@@ -724,7 +735,8 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
     # 旧面板批4 B10/B11 + C1-C4：codearts 脱敏读面 + 基础别名端点（复用现有源）。
     app.include_router(batch4_api.build_batch4_router(
         base=Path(panel.base), cfg=cfg, counter=counter, aliases=cfg.aliases,
-        pool_cfg=cfg.pool, usage=usage_book, oauth_start=_ca_oauth_start))
+        pool_cfg=cfg.pool, usage=usage_book, oauth_start=_ca_oauth_start,
+        scheduler=scheduler, audit=getattr(panel_state, "audit", None)))
 
     @app.get("/oauth/callback", include_in_schema=False)
     async def codearts_oauth_callback(req: Request) -> HTMLResponse:

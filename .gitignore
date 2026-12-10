@@ -98,20 +98,4 @@ usage_checkin.jsonl
 gateway.*.log
 
 # ===== 浏览器 QA profile 快照（2026-12-04 整改）=====
-# Edge 实测 profile 含缓存/凭据且单文件常超 GitHub 100MB 限制，绝不入库；
-# 需要留证时只提交截屏/汇总文本，不提交整个用户数据目录。
-/.design/edge-qa-profile/
-/.design/panel-harness/qa-edge-profile/
-/.design/panel-harness/qa-edge-profile-b/
-/.design/panel-harness/profile/
-# 2026-12-08 月度卡片实测新增的两个 profile（同上口径：含缓存/凭据，单个 60MB+，绝不入库）
-/.design/panel-harness/qa-edge-live/
-/.design/panel-harness/qa-edge-live2/
-# 2026-12-08 修复「本月<今日」缺陷时新建的验证 profile
-/.design/panel-harness/qa-edge-fix/
-
-# ===== 网关运行时日志（2026-12-05 整改）=====
-# prod-launch.cmd 改为启动与日志解耦：python 输出先落临时文件、跑完再 type
-# 追加正式日志。临时文件是运行时产物，不入库（正式日志本身也在 .design 下）。
-/.design/stage4_prod_server.last.out
-/.design/stage4_prod_server.last.err
+/.design/

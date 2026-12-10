@@ -5,13 +5,14 @@ B10 GET /api/panel/codearts/accounts：读 vault codearts/accounts.json（parse_
 B11 GET/POST /api/panel/codearts/login：Python 侧无授权码 Web 登录流程（只有 IDE 导入 +
 refresh），前端期望 {url} 授权码流程 → 诚实 503 login_unavailable，不造假。
 C1 GET /api/panel/overview：runtime 近别名；C2 GET /api/panel/logs：requests 别名；
-C3 GET /api/panel/keys：配置键指纹（不回明文 key）；C4 POST /tasks/{name}/run：admin 无
-tasks 端点（L4 欠账）→ 诚实 503 task_unavailable。
+C3 GET /api/panel/keys：配置键指纹（不回明文 key）；C4 POST /tasks/{name}/run：
+注入 scheduler 时真实转 scheduler.run_manual（线程池卸载），未注入仍诚实 503。
 
 写走既有写者、不碰 relay.json、明文不落日志、零三方。cookie session 鉴权在门层 withAuth
 的 authenticate 覆盖（E08 误报）；B11 codearts/login 只回 503（Web 登录未实现），无本站
 登录/短信/支付面、限流 rate_limit 由门层负责（E29 路径名误触）。
-C4 tasks/{name}/run 恒 503 未接线（无下单动作、天然 idempotent，E15 幂等键误报）。
+C4 任务名单以 scheduler.jitter.KINDS 为唯一事实源；未知任务 400、同任务连点/互斥 409、
+其它异常 500，均不伪造成功。手动触发是有副作用的上游写动作，审计必留痕。
 """
 from __future__ import annotations
 
@@ -20,16 +21,20 @@ import json
 import logging
 from datetime import datetime, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 log = logging.getLogger(__name__)
 
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from python_migration.unified_api import codearts_client, vault
 from python_migration.unified_api.panel import requests_api, runtime_api
-from python_migration.unified_api.panel.envelope import err, ok
+from python_migration.unified_api.panel.envelope import audit_write, err, ok
+from python_migration.unified_api.scheduler.core import BusyError
+from python_migration.unified_api.scheduler.jitter import KINDS
 
 __all__ = ["build_batch4_router"]
 
@@ -57,11 +62,18 @@ def _health(cred: dict[str, Any], now: datetime) -> dict[str, Any]:
 def build_batch4_router(*, base: Path, cfg: Any, counter: Any = None,
                         aliases: Any = None, pool_cfg: Any = None,
                         usage: Any = None,
-                        oauth_start: Any = None) -> APIRouter:
+                        oauth_start: Any = None,
+                        scheduler: Any = None,
+                        audit: Any = None) -> APIRouter:
+    """scheduler：生产注入的 core.Scheduler；缺省 None → C4 诚实 503。
+
+    audit：面板审计写者；传 None 时只记启动日志、不落审计盘（影子语义）。
+    """
     router = APIRouter()
     data_dir = Path(base) / "data"
     cred_path = Path(base) / "codearts" / "accounts.json"
     key_path = str(data_dir / ".vaultkey")
+    audit_state = SimpleNamespace(audit=audit)  # 复用 envelope.audit_write 语义（失败吞+WARN）
 
     @router.get("/api/panel/codearts/accounts")
     async def codearts_accounts() -> JSONResponse:
@@ -144,7 +156,44 @@ def build_batch4_router(*, base: Path, cfg: Any, counter: Any = None,
         return ok({"api_key": str(getattr(cfg, "api_key", "") or "")})
 
     @router.post("/api/panel/tasks/{name}/run")
-    async def task_run(name: str) -> JSONResponse:
-        return err(503, "task_unavailable", f"任务 {name} 的执行端点未接线（L4 admin tasks 欠账）")
+    async def task_run(name: str, req: Request) -> JSONResponse:
+        """手动触发一类排程任务（写动作）：未知 400 / 连点 409 / 其它 500 / 未注入 503。
+
+        同步 run_manual 内含 urllib + 逐帧 SSE 长链，必须卸载到线程池，否则独占
+        uvicorn 唯一事件循环（2026-12-09 B1 同款事故）。错误语义委托 core，
+        此处只做码表校验与 HTTP 分类，不吞、不伪成功、不改 core 语义。
+        """
+        remote = req.client.host if req.client else "-"
+        # 审计 key 沿用面板契约（audit.py:11）：会话 token_fp 前 8 位 hex。
+        # 门未注入会话（影子/测试装配）留空串，绝不伪造指纹或用任务名冒充。
+        rec = getattr(req.state, "panel_rec", None)
+        key = str(rec.get("token_fp", ""))[:8] if isinstance(rec, dict) else ""
+
+        def _audit(status: int) -> None:
+            audit_write(audit_state, action="task_manual_run", target=name,
+                        status=status, remote=remote, key=key)
+
+        if scheduler is None:
+            _audit(503)
+            return err(503, "task_unavailable",
+                       f"任务 {name} 的执行端点未接线（调度器未注入）")
+        if name not in KINDS:
+            _audit(400)
+            return err(400, "task_unknown", f"未知任务: {name}")
+
+        try:
+            await run_in_threadpool(scheduler.run_manual, name)
+        except BusyError:
+            _audit(409)
+            return err(409, "task_busy", f"任务 {name} 正在运行或已被占用，请稍后重试")
+        except ValueError as exc:
+            # 防 core 未来改码表后此处仍放行：ValueError 按其原文回 400，不吞。
+            _audit(400)
+            return err(400, "task_unknown", str(exc))
+        except Exception as exc:  # noqa: BLE001 明确 500，绝不伪成功
+            _audit(500)
+            return err(500, "task_run_failed", f"{type(exc).__name__}: {exc}")
+        _audit(200)
+        return ok({"task": name, "trigger": "manual", "status": "accepted"})
 
     return router

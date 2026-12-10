@@ -35,6 +35,19 @@ def chat_headers_for(a: Any, *, conversation_id: str = "",
     headers = upstream_headers.business_headers(
         a, client_version=client_version, cli_version=cli_version,
         global_enabled=global_enabled, client_token=client_token, token_file=token_file)
+    # Go headers.go:227-238 ChatHeaders 鉴权/归属头（移植断链修复）：Go 在 ChatHeaders
+    # 叠加 Authorization: Bearer <AccessToken>（空则 X-No-Authorization:1）与
+    # X-User-Id（空则 X-No-User-Id:1）。Python 原只取 business_headers（CommonHeaders
+    # 不含鉴权头）→ 上游 APISIX 401 → workbuddy 100% 失败。严格对齐 Go 分支语义。
+    at = auth.access_token_value(a)
+    if at:
+        headers["Authorization"] = "Bearer " + at
+    else:
+        headers["X-No-Authorization"] = "1"
+    if getattr(a, "uid", ""):
+        headers["X-User-Id"] = a.uid
+    else:
+        headers["X-No-User-Id"] = "1"
     conv = conversation_id or conversation_request_id
     if not conv:
         # Go headers.go:290 零值 meta 兜底：上游渠道校验要求该头恒在（缺头 400 11-128）。

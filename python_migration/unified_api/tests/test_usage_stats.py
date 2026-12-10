@@ -110,3 +110,80 @@ def test_four_ledger_boundary_only_own_file(tmp_path):
     names = sorted(x.name for x in tmp_path.iterdir())
     assert names == ["usage.json"]  # 仅此一本，别无旁写
     json.loads(p.read_text(encoding="utf-8"))  # 且是合法 JSON
+
+
+# ---------------------------------------------------------------------------
+# 跨天即归零（2026-12-10）：面板「今日」虚高事故的判据。
+# 现状缺陷：_roll_locked() 只在写路径触发；若一整天只有 tokens=-1 的请求，
+# add_tokens_detail 提前 return，磁盘账本 day 停在昨天，snapshot 照显昨日 today_*。
+# 契约：读面（snapshot/month_view）也必须触发滚动——「今日」不能由写路径是否发生决定。
+# ---------------------------------------------------------------------------
+def _stale_day_ledger(tmp_path):
+    """造一份昨日的账本档：today_* 非零、daily 已有昨日桶、total 单调。"""
+    from datetime import datetime, timedelta
+    yesterday = (datetime.now().astimezone() - timedelta(days=1)).strftime("%Y-%m-%d")
+    p = tmp_path / "usage.json"
+    p.write_text(json.dumps({
+        "day": yesterday, "today_req": 5, "today_tokens": 100,
+        "total_req": 900, "total_tokens": 99999,
+        "since": "2026-11-22T00:00:00+08:00",
+        "today_prompt_tokens": 10, "today_completion_tokens": 20,
+        "today_cache_tokens": 70,
+        "total_prompt_tokens": 1000, "total_completion_tokens": 2000,
+        "total_cache_tokens": 3000,
+        "detail_since": "2026-12-05T10:19:38+08:00",
+        "daily": {yesterday: 100},
+        "daily_detail": {yesterday: {"prompt": 10, "completion": 20, "cache": 70}},
+    }, ensure_ascii=False), encoding="utf-8")
+    return p, yesterday
+
+
+def test_snapshot_rolls_stale_day_without_any_write_call(tmp_path):
+    """V1：纯读 snapshot() 也必须把过期 today 归零并落盘——不依赖 add_req/add_tokens。"""
+    p, yesterday = _stale_day_ledger(tmp_path)
+    today = __import__("datetime").datetime.now().astimezone().strftime("%Y-%m-%d")
+    u = UsageStats(p)
+    s = u.snapshot()  # 全程没有任何写调用
+    assert s["day"] == today, "snapshot 未滚动 day，仍显昨日"
+    assert s["today_req"] == 0 and s["today_tokens"] == 0, \
+        f"过期 today 未归零：req={s['today_req']} tokens={s['today_tokens']}"
+    assert s["today_prompt_tokens"] == 0 and s["today_cache_tokens"] == 0, \
+        "过期 today 明细未归零"
+    assert s["total_req"] == 900 and s["total_tokens"] == 99999, \
+        "滚动不得改动累计位"
+    assert s["daily"].get(yesterday) == 100, \
+        "昨日 today 必须补进 daily 桶（max 语义），不得丢失"
+    # 落盘生效：磁盘上的档也已滚动（否则重启又回昨日）
+    disk = json.loads(p.read_text(encoding="utf-8"))
+    assert disk["day"] == today and disk["today_tokens"] == 0, \
+        "滚动未落盘，重启后今日又将显昨日值"
+
+
+def test_month_view_rolls_stale_day_without_any_write_call(tmp_path):
+    """V2：month_view() 是面板第二个读面，同样必须触发滚动（双入口一致）。
+
+    注意不能直接再调 snapshot() 观察——那会混入 snapshot 自身的 roll，造成变异假绿。
+    这里直接读 month_view 调用后的内存账本状态（同模块白盒），精确隔离本入口。
+    """
+    p, yesterday = _stale_day_ledger(tmp_path)
+    u = UsageStats(p)
+    u.month_view()  # 纯派生读，无任何写调用
+    today = __import__("datetime").datetime.now().astimezone().strftime("%Y-%m-%d")
+    assert u._data["day"] == today, \
+        "month_view 未触发跨天滚动 day，读面双入口不一致"
+    assert u._data["today_req"] == 0 and u._data["today_tokens"] == 0, \
+        "month_view 未触发跨天归零，读面双入口不一致"
+    assert u._dirty, "month_view 滚动后须置脏，供后续 flush 落盘"
+
+
+def test_same_day_snapshot_does_not_clear_today(tmp_path):
+    """V4：防误伤——同日账本 snapshot 不得归零（只读不能把真实今日用量清掉）。"""
+    p = tmp_path / "usage.json"
+    today = __import__("datetime").datetime.now().astimezone().strftime("%Y-%m-%d")
+    p.write_text(json.dumps({"day": today, "today_req": 7, "today_tokens": 88,
+                             "total_req": 7, "total_tokens": 88,
+                             "since": "2026-11-22T00:00:00+08:00"}), encoding="utf-8")
+    u = UsageStats(p)
+    s = u.snapshot()
+    assert s["day"] == today and s["today_req"] == 7 and s["today_tokens"] == 88, \
+        "同日账本被误归零，真实今日用量丢失"

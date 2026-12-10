@@ -183,6 +183,11 @@ class Scheduler:
             handler(kind=kind, trigger=trigger, scheduler=self, now=moment)
         except Exception:
             _LOG.exception("scheduler dispatch failed", extra={"kind": kind, "trigger": trigger})
+            # 手动触发必须把失败透给调用方（面板 → 500），否则 handler 真失败
+            # 仍回 200 accepted = 伪成功（2026-12-10 双角色评审 F1）。
+            # scheduled/retry 保持原吞异常语义：后台节拍不被单次失败打断。
+            if trigger == "manual":
+                raise
 
     def run_batch(self, kinds: tuple[str, ...] | list[str]) -> None:
         """同刻多 kind 派发（Spec §3.6 顺序执行）；scheduled 标记只在此批内置起。"""

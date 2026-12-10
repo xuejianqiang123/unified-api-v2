@@ -96,18 +96,22 @@ def order_candidates(cands: list[str], pref: list[str]) -> list[str]:
     return head + tail
 
 
-def filter_cooldown_providers(cands: list[str], cool: Any) -> list[str]:
-    """跳过限流冷却中的 codearts（Go filterCooldownProviders，unified.go:418-440）。
+def filter_cooldown_providers(cands: list[str], cool: Any,
+                              provider: str = "codearts") -> list[str]:
+    """跳过冷却中的指定 provider（Go filterCooldownProviders，unified.go:418-440）。
 
-    codearts 命中 429 后由 dispatch 在尝试外围打冷却窗口（note_rate_limit），
-    窗口内后续请求跳过该候选，避免每轮白跑必然再 429 的 codearts；到期自动恢复
-    （CodeArtsCooldown.cooling 内部按 now 判定）。
+    codearts 命中 429 / loomy 命中稳定失败（422 或 2xx 业务错误）后，由 dispatch
+    在尝试外围打冷却窗口（note_rate_limit）；窗口内后续请求跳过该候选，避免每轮
+    白跑必然再失败的路由；到期自动恢复（CodeArtsCooldown.cooling 内部按 now 判定）。
+
+    2026-12-10 泛化：新增 ``provider`` 参数（默认 codearts，既有调用零跳变），
+    loomy 冷却闸复用同款算法但用**独立实例**，两家的窗口互不影响。
 
     纪律（与 filterCooldownProviders 逐条一致）：
     - 候选空 / 未注入冷却闸（cool 为 None）→ 原样返回（零跳变）；
     - 未处于冷却 → 原样返回；
-    - 冷却中 → 过滤掉 codearts；若过滤后为空（codearts 是唯一候选）→ 回退原候选
-      （宁可再试一次已冷却的 codearts，也不制造「无可用 provider」硬故障）。
+    - 冷却中 → 过滤掉该 provider；若过滤后为空（唯一候选）→ 回退原候选
+      （宁可再试一次已冷却的候选，也不制造「无可用 provider」硬故障）。
 
     cool 只需暴露 ``cooling() -> bool``（CodeArtsCooldown 满足）。纯函数无 IO/时钟，
     时钟在 cool 实例内部（可注入 fake now），便于 dispatch 层确定性测试。
@@ -116,7 +120,7 @@ def filter_cooldown_providers(cands: list[str], cool: Any) -> list[str]:
         return cands
     if not cool.cooling():
         return cands
-    out = [p for p in cands if p != "codearts"]
+    out = [p for p in cands if p != provider]
     return out if out else cands  # 唯一候选放行
 
 
@@ -332,7 +336,8 @@ class ProviderDispatcher:
                  loomy_client: Any = None, loomy_loader: Any = None,
                  loomy_store: Any = None,
                  doubao_client: Any = None, doubao_loader: Any = None,
-                 doubao_store: Any = None, codearts_cool: Any = None) -> None:
+                 doubao_store: Any = None, codearts_cool: Any = None,
+                 loomy_cool: Any = None) -> None:
         self.cfg = cfg
         self.trae_transport = trae_transport
         self.relay_client = relay_client
@@ -363,6 +368,10 @@ class ProviderDispatcher:
         self.doubao_store = doubao_store
         # 1-06 codearts 冷却闸（进程态）：未注入 = 不启用，跨请求保持窗口/streak。
         self.codearts_cool = codearts_cool
+        # 2026-12-10 loomy 冷却闸（进程态，独立实例）：loomy 对未授权模型稳定失败，
+        # 每次先试它都要白等约 2s。未注入 = 不启用（零行为变化）；注入后窗口内跳过
+        # loomy、到期自动探测一次。与 codearts_cool 互不干扰。
+        self.loomy_cool = loomy_cool
 
     def _relay_unhealthy(self) -> bool:
         pool = self.relay_client.pool_ref()
@@ -401,6 +410,9 @@ class ProviderDispatcher:
         # 1-06 filterCooldownProviders：codearts 限流冷却窗口内跳过该候选
         #（唯一候选放行；未注入冷却闸零跳变）——对齐 Go unified.go:300/418-440。
         cands = filter_cooldown_providers(cands, self.codearts_cool)
+        # 2026-12-10 loomy 冷却闸：稳定失败窗口内跳过，消除每次约 2s 白等。
+        # 独立实例、独立窗口；未注入（None）时原样返回，零行为变化。
+        cands = filter_cooldown_providers(cands, self.loomy_cool, "loomy")
         attempts: list[dict[str, Any]] = []
         attempt_accounts: list[str] = []  # selector tried：本请求已尝试 uid（防重复号）
         last: DispatchOutcome | None = None
@@ -493,7 +505,23 @@ class ProviderDispatcher:
                         self.codearts_cool.note_success()
                     except Exception:
                         pass
+                if p == "loomy" and self.loomy_cool is not None:
+                    try:
+                        self.loomy_cool.note_success()
+                    except Exception:
+                        pass
                 return outcome
+            # 2026-12-10 loomy 稳定失败打窗：HTTP 422（外壳）或 MODEL_UNAVAILABLE
+            #（2xx 裸 JSON 100003「模型不在可用范围」经统一复检归一）都属于
+            #「同一账号再试也不会好」的病态路由。刻意放在 retryable 闸**之前**：
+            # 即便本次被判不可重试而提前回放，后续请求也不必再白等约 2s。
+            # 冷却闸是进程态辅助状态，异常吞掉、绝不进响应路径。
+            if p == "loomy" and self.loomy_cool is not None and (
+                    outcome.status == 422 or outcome.cls == failclass.MODEL_UNAVAILABLE):
+                try:
+                    self.loomy_cool.note_rate_limit()
+                except Exception:
+                    pass
             if not failclass.retryable(outcome.cls):
                 return outcome  # 不可重试：回放该错误，停止切换
             # 1-06：codearts 命中 429 限流 → 打冷却窗口（Go unified.go:339-343；

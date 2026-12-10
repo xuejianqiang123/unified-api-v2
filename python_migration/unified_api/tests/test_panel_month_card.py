@@ -230,7 +230,11 @@ def test_legacy_file_without_daily_reads_as_empty(tmp_path):
                              "total_req": 1, "total_tokens": 9}), encoding="utf-8")
     u = UsageStats(p)
     snap = u.snapshot()
-    assert snap["daily"] == {}, "旧账本无 daily 键必须从空起，不得抛异常"
+    # 2026-12-10 契约更新：读面 snapshot 也触发跨天滚动，旧 today_tokens 补进**昨日桶**
+    # （_roll_locked 既有补账语义，防「今日 218M > 本月 169M」旧事故），不是写进今天。
+    # 本判据原意（旧档兼容 + 既有字段照读）不变，只把「daily 恒空」改为精确的昨日桶断言。
+    assert snap["daily"] == {"2020-01-01": 9}, \
+        "旧账本无 daily 键须由跨天补账落昨日桶，既不得抛异常也不得写进今天"
     assert snap["total_tokens"] == 9, "既有字段照读，不因新字段丢失"
 
 
@@ -352,7 +356,12 @@ def test_ledger_heal_skips_when_day_is_stale(tmp_path):
         "daily": {},
     }, ensure_ascii=False), encoding="utf-8")
     u = UsageStats(p)
-    assert u.snapshot()["daily"] == {}, "过期账本不得把旧 today_tokens 写进今天"
+    snap = u.snapshot()
+    # 2026-12-10：读面 roll 把旧 today 补进昨日桶（今日位归零），不得写进今天。
+    assert snap["daily"] == {"2020-01-01": 5000}, \
+        "过期账本旧 today_tokens 须补进昨日桶，不得写进今天"
+    assert snap["today_tokens"] == 0 and snap["day"] != "2020-01-01", \
+        "过期今日位须归零"
 
 
 # ---------------------------------------------------------------- 3. 快照隔离
@@ -810,3 +819,20 @@ def test_day_bar_tooltip_no_fake_zero_for_no_detail_day():
     case = next((c for c in r["cases"] if "无明细日期的 hover" in c["name"]), None)
     assert case is not None, "渲染检查脚本缺少「无明细日期 hover」用例"
     assert case["pass"], "无明细日期印了假三分量：\n" + case["detail"]
+
+
+# ------------------------------------------- 10. 明细起点标注与「今日」解耦（2026-12-10）
+def test_today_card_detail_since_is_explicitly_scoped():
+    """「今日 Token」副行的起点标注必须写明「明细自 X 起」，不得裸写「X 起统计」。
+
+    现场事故：截图「今日 Token 69.6M」副行标「12-05 起统计」，读者误以为今日从 12-05
+    起算；实际那是明细（输入/输出/缓存）覆盖起点，与「今日」主数值无关。加限定词解耦。
+    """
+    html = _html()
+    start = html.find("const sub=(p,c,ca,totalForShare)")
+    assert start >= 0, "未找到 sub() 明细副行构造函数"
+    seg = html[start:start + 900]
+    assert "明细自" in seg and "起" in seg, \
+        "明细起点标注缺少「明细自 X 起」限定词，仍与「今日」口径混淆"
+    assert "' 起统计'" not in seg, \
+        "裸「X 起统计」文案未移除：会被读成今日统计起点"

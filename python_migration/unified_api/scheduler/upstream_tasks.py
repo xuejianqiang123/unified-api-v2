@@ -278,6 +278,14 @@ class UpstreamTasks:
         while True:
             try:
                 raw = self._get_user_resource_body(a)
+                # 参考 workbuddy-manager fetch_credits：响应结构无法识别 → 失败(None)，
+                # 不能把「解析不出来」当成 0 写进号池（那会让面板显示假 0、并误导选号）。
+                response = raw.get("Response") if isinstance(raw, dict) else None
+                inner = response.get("Data") if isinstance(response, dict) else None
+                accounts = inner.get("Accounts") if isinstance(inner, dict) else None
+                if not isinstance(accounts, list):
+                    raise TaskError(upstream.ErrKind.ACCOUNT_FAULT, 200,
+                                    "响应结构无法识别")
                 return summarize_user_resource(raw, now=self._now(),
                                                soon_seconds=soon_seconds)
             except TaskError as exc:

@@ -26,6 +26,7 @@ __all__ = [
     "turn_key", "content_text", "content_signature", "turn_request_id",
     "hash_index", "extract_key", "sticky_fallback_key", "has_user_id",
     "first_user_text", "str_or_empty", "set_salt_provider", "reset_salt_provider",
+    "ensure_process_salt",
     "derive_session_key", "doubao_conversation_key",
     "loomy_session_key", "loomy_local_session_key",
 ]
@@ -40,7 +41,22 @@ def set_salt_provider(provider: SaltProvider | None) -> None:
 
 
 def reset_salt_provider() -> None:
+    global _salt_provider
     _salt_provider = None
+
+
+def ensure_process_salt() -> None:
+    """生产装配：未注入盐时注入进程级随机盐（复刻 Go deriveSalt=NewMessageID）。
+
+    Go 在包初始化即生成进程随机盐，绝对值函数开箱可用；Python 移植为显式注入
+    （测试可锁固定值做 golden 对拍），现役装配漏注入 → workbuddy 出站
+    turn_request_id 抛 MissingPresetError → 100% 502/transient。本函数仅在未注入
+    时补一个进程随机盐（16 字节 hex，与 Go NewMessageID 同形），已注入则零改动，
+    进程内多次调用幂等。测试仍可 reset_salt_provider 回到「未注入拒绝」契约。
+    """
+    global _salt_provider
+    if _salt_provider is None:
+        _salt_provider = SaltProvider(new_message_id().encode("ascii"))
 
 
 def _salt() -> bytes:

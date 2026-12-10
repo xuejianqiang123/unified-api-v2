@@ -17,8 +17,10 @@
   :565  NeedsRefresh(600) 预刷新：失败但 token 仍有效 → 继续；真过期 → fail:"refresh: ..."
         ErrSessionDead(12153) → NoteSessionDead（连续 N 次禁用）
   :590  DailyCheckin：IsAlreadyCheckin → already（幂等，**不填 detail**）；其余错 → fail
-  :601  UserResourceDetailed：失败 → fail + joinDetail("resource: ...")（保留前一段 detail）
-        成功 → ReenableIfCredits + SetCreditsDetailed + oc.Credits
+  :601  UserResourceDetailed：成功 → ReenableIfCredits + SetCreditsDetailed + oc.Credits。
+        失败 → 仅 joinDetail("resource: ...") 留痕，保持已落定的 OK/ALREADY 与
+        credits=None（2026-12-10 修正：Go 原版把已签改判 fail；参考正常实现
+        workbuddy-manager 将签到结果与积分查询解耦，此处按后者）。
   :630  ExtraCheckins：独立执行，失败只记日志（不判主链失败、不跳过落盘）
   :643  warnCheckinActivity（只读预警，不影响结果）
   :649  OnCheckinDone(out, started, now) 锁内恰好一次
@@ -200,10 +202,23 @@ class CheckinRunner:
                 remain = int(res.get("remain", 0) or 0)
                 expiring = int(res.get("expiring", 0) or 0)
             except Exception as e:  # noqa: BLE001
+                # 签到结果与积分查询解耦（参考 workbuddy-manager
+                # server/routers/accounts.py:1578-1605）：签到先落库，余额查询是
+                # 独立关注点；失败只留痕，不回写已落定的 OK/ALREADY。
+                # 否则一次资源侧 429 会把「今天已签」改判 fail（2026-12-09 21:00 批次）。
                 self._log(f"user-resource {uid}: {e}")
-                oc.status = FAIL
-                oc.detail = join_detail(oc.detail, "resource: " + str(e))
-                fail_n += 1
+                # ALREADY 幂等成功（本模块契约「不填 detail」）：余额失败只留日志，
+                # 不污染落盘 detail——前端 ckDetail 不读该字段，但排障读取会误判失败
+                # （2026-12-10 双角色评审 F3）。OK/FAIL 仍留 resource 段供排障。
+                if oc.status != ALREADY:
+                    oc.detail = join_detail(oc.detail, "resource: " + str(e))
+                # credits 保持 None（不写号池、不解冻、不伪造 0）；原签到状态原样计数。
+                if oc.status == FAIL:
+                    fail_n += 1
+                elif oc.status == OK:
+                    ok_n += 1
+                else:  # ALREADY：幂等成功，不因余额失败改判
+                    already_n += 1
                 out.append(oc)
                 continue
             self._pool.reenable_if_credits(uid, remain)
