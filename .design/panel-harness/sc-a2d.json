@@ -1,9 +1,0 @@
-{
-  "steps": [
-    { "op": "attach", "urlContains": "127.0.0.1:8947", "tag": "attach" },
-    { "op": "clickSel", "selector": "#btn-refresh", "tag": "click-refresh" },
-    { "op": "wait", "ms": 1500 },
-    { "op": "eval", "tag": "after-refresh-401", "expr": "(() => ({ loginVisible: !document.getElementById('view-login').classList.contains('hidden'), sessionBarHidden: document.getElementById('session-bar').classList.contains('hidden'), sessionBarText: document.getElementById('session-bar').innerText.trim(), loginErr: document.getElementById('login-err').textContent }))()" },
-    { "op": "shot", "path": "qa-session-expired.png" }
-  ]
-}

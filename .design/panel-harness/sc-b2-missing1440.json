@@ -1,8 +1,0 @@
-{ "steps": [
-  { "op": "tab", "url": "http://127.0.0.1:8952/", "width": 1440, "height": 900 },
-  { "op": "wait", "ms": 1700 },
-  { "op": "eval", "tag": "missing-kpi", "expr": "JSON.stringify((()=>{const g=id=>{const e=document.getElementById(id);return e?e.textContent:null};return {label:(document.querySelector('.k-label')||{}).textContent, accounts:g('kpi-accounts'), pools:g('kpi-pools'), note:g('kpi-accounts-note'), submeta:(document.querySelector('.submeta')||{}).textContent}})())" },
-  { "op": "eval", "tag": "missing-rows", "expr": "JSON.stringify([...document.querySelectorAll('tr.pool-row')].map(tr=>({txt:tr.innerText.replace(/\\s*\\n\\s*/g,' | ').slice(0,150)})))" },
-  { "op": "shot", "path": "qa-b2-missing-1440.png" },
-  { "op": "close" }
-] }

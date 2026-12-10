@@ -1,8 +1,0 @@
-{"steps": [
-  {"op": "tab", "tag": "open1440", "url": "http://127.0.0.1:8931/", "width": 1440, "height": 2200},
-  {"op": "wait", "ms": 900},
-  {"op": "eval", "tag": "expandRelay", "expr": "(() => { const b = document.querySelector('.chev[data-toggle=\"1\"]'); if (b) b.click(); return !!b; })()"},
-  {"op": "wait", "ms": 1400},
-  {"op": "shot", "path": "m2-1440-relay.png", "fullPage": true},
-  {"op": "eval", "tag": "probe", "expr": "(() => { const t = document.querySelector('.keytbl'); const heads = t ? [...t.querySelectorAll('thead th')].map(x => x.textContent) : []; const cols = t ? [...t.querySelectorAll('col')].map(x => getComputedStyle(x).width) : []; const q = [...document.querySelectorAll('.site-quota')].map(x => x.textContent + '|' + (x.className.includes('is-low') ? 'low' : 'normal') + '|' + x.title); return { heads, cols, q }; })()"}
-]}

@@ -1,7 +1,0 @@
-﻿=== DRILL STEP5 CHAT/SSE RETRY @ 2026-11-29T16:27:42.3575541+08:00 ===
-model=deepseek-v4-flash keylen=48
-CHAT http=200 n_choices=1 finish=stop nonempty=True tokens=201 id_ok=True
-CONTENT=HTTP 状态码 404 表示服务器已收到请求但找不到对应的资源，通常意味着请求的网页或文件不存在。
-SSE http=200 frames=8 nonempty=True finish_cnt=1 last=data: [DONE] model_ok=True leak=False
-8900_listener=71664
-healthz_8900=200

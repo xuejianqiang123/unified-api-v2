@@ -1,8 +1,0 @@
-﻿ORIGINAL UnifiedAPIV2-Watchdog Action (captured before change @ 2026-11-29T16:02:15.1594672+08:00):
-Execute=C:\Windows\System32\cmd.exe
-Arguments=/c "D:\AI-Workspaces\unified-api\unified-api-v2\tools\watchdog.cmd"
-WorkingDirectory=D:\AI-Workspaces\unified-api\unified-api-v2
-Trigger: PT1M repetition (unchanged)
-Rollback PowerShell:
-  $old = New-ScheduledTaskAction -Execute 'C:\Windows\System32\cmd.exe' -Argument '/c "D:\AI-Workspaces\unified-api\unified-api-v2\tools\watchdog.cmd"' -WorkingDirectory 'D:\AI-Workspaces\unified-api\unified-api-v2'
-  Set-ScheduledTask -TaskName 'UnifiedAPIV2-Watchdog' -Action $old

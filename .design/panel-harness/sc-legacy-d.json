@@ -1,8 +1,0 @@
-{
-  "steps": [
-    { "op": "tab", "url": "http://127.0.0.1:8932/", "width": 375, "height": 812, "tag": "open-375" },
-    { "op": "wait", "ms": 1600 },
-    { "op": "eval", "tag": "sum-375", "expr": "(()=>{const t=document.body.innerText;return{health:document.getElementById('health').textContent,provRows:document.querySelectorAll('#ov-providers tr').length,bad:(t.match(/undefined|NaN|加载失败|Not Found|\\[object/g)||[]).length}})()" },
-    { "op": "shot", "path": "legacy-mock-375.png", "fullPage": true, "tag": "shot-375" }
-  ]
-}

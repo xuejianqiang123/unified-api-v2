@@ -1,9 +1,0 @@
-{
-  "steps": [
-    { "op": "attach", "urlContains": "127.0.0.1:8947", "tag": "attach" },
-    { "op": "setCookie", "name": "wb2api_panel", "valueFile": "C:/Users/Administrator/AppData/Roaming/WorkDaddy/client-tmp/workbuddy-cn/qa-cookie.txt", "url": "http://127.0.0.1:8947" },
-    { "op": "eval", "tag": "reload", "expr": "location.reload(), 'reloading'" },
-    { "op": "wait", "ms": 2500 },
-    { "op": "eval", "tag": "after-reload", "expr": "(() => ({ mainVisible: !document.getElementById('view-main').classList.contains('hidden'), sessionBarHidden: document.getElementById('session-bar').classList.contains('hidden') }))()" }
-  ]
-}

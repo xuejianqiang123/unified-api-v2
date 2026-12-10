@@ -1,8 +1,0 @@
-{"steps": [
-  {"op": "tab", "tag": "open375", "url": "http://127.0.0.1:8931/", "width": 375, "height": 1600, "mobile": true},
-  {"op": "wait", "ms": 900},
-  {"op": "eval", "tag": "expandRelay", "expr": "(() => { const b = document.querySelector('.chev[data-toggle=\"1\"]'); if (b) b.click(); return !!b; })()"},
-  {"op": "wait", "ms": 1400},
-  {"op": "shot", "path": "m2-375-rows.png", "fullPage": true},
-  {"op": "eval", "tag": "probe", "expr": "(() => { const vw = document.documentElement.clientWidth; const bad = []; document.querySelectorAll('#relay-admin *').forEach(el => { const r = el.getBoundingClientRect(); if (r.right > vw + 1 && r.width > 0 && r.height > 0) bad.push(el.tagName + '.' + String(el.className).split(' ')[0]); }); return { vw, scrollW: document.scrollingElement.scrollWidth, overflow: bad.slice(0, 10) }; })()"}
-]}

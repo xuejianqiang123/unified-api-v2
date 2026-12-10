@@ -1,8 +1,0 @@
-{"steps": [
-  {"op": "tab", "tag": "open1080", "url": "http://127.0.0.1:8931/", "width": 1080, "height": 2000},
-  {"op": "wait", "ms": 900},
-  {"op": "eval", "tag": "expandRelay", "expr": "(() => { const b = document.querySelector('.chev[data-toggle=\"1\"]'); if (b) b.click(); return !!b; })()"},
-  {"op": "wait", "ms": 1400},
-  {"op": "shot", "path": "m2-1080-fold.png", "fullPage": true},
-  {"op": "eval", "tag": "probe", "expr": "(() => { const c = document.querySelector('.keytbl td.c-err'); const mid = document.querySelector('.mid-err'); return { errColVisible: c ? getComputedStyle(c).visibility : 'none', midErr: mid ? mid.textContent.slice(0, 20) : '' }; })()"}
-]}

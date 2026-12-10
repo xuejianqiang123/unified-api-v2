@@ -1,9 +1,0 @@
-{
-  "steps": [
-    { "op": "tab", "url": "http://127.0.0.1:8932/", "width": 1440, "height": 900, "tag": "open-1440" },
-    { "op": "wait", "ms": 1600 },
-    { "op": "eval", "tag": "sum-overview", "expr": "(()=>{const t=document.body.innerText;return{health:document.getElementById('health').textContent,provRows:document.querySelectorAll('#ov-providers tr').length,recentRows:document.querySelectorAll('#ov-recent tr').length,cards:document.querySelectorAll('#ov-cards .card').length,bad:(t.match(/undefined|NaN|加载失败|Not Found|\\[object/g)||[]).length}})()" },
-    { "op": "shot", "path": "legacy-mock-1440-full.png", "fullPage": true, "tag": "shot-full" },
-    { "op": "shot", "path": "legacy-mock-1440-overview.png", "tag": "shot-overview" }
-  ]
-}

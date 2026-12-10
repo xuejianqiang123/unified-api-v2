@@ -1,7 +1,0 @@
-{"steps": [
-  {"op": "tab", "tag": "open1080", "url": "http://127.0.0.1:8931/", "width": 1080, "height": 1200},
-  {"op": "wait", "ms": 900},
-  {"op": "eval", "tag": "expandRelay", "expr": "(() => { const b = document.querySelector('.chev[data-toggle=\"1\"]'); if (b) b.click(); return !!b; })()"},
-  {"op": "wait", "ms": 1400},
-  {"op": "eval", "tag": "probeTh", "expr": "(() => { const th = document.querySelector('.keytbl thead th.c-err'); const td = document.querySelector('.keytbl tbody td.c-err'); const mid = document.querySelectorAll('.mid-err'); return { thText: th ? th.textContent : 'NO-TH', thVis: th ? getComputedStyle(th).visibility : '-', tdVis: td ? getComputedStyle(td).visibility : '-', midCount: mid.length, mid0: mid[0] ? getComputedStyle(mid[0]).display : '-' }; })()"}
-]}

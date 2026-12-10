@@ -1,7 +1,0 @@
-{ "steps": [
-  { "op": "tab", "url": "http://127.0.0.1:8954/", "width": 1080, "height": 900 },
-  { "op": "wait", "ms": 1700 },
-  { "op": "eval", "tag": "cols-1080", "expr": "JSON.stringify((()=>{const ths=[...document.querySelectorAll('table.pools th')].filter(t=>t.getBoundingClientRect().width>0).map(t=>({t:t.textContent.trim().slice(0,10),w:Math.round(t.getBoundingClientRect().width)}));return {vw:document.documentElement.clientWidth,scrollW:document.scrollingElement.scrollWidth,ths,rows:document.querySelectorAll('tr.pool-row').length}})())" },
-  { "op": "shot", "path": "qa-b2-1080.png" },
-  { "op": "close" }
-] }
