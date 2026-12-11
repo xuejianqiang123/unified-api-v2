@@ -25,6 +25,7 @@ from python_migration.oracle.clock import SystemClock
 from python_migration.unified_api import (
     admin_api, admin_errors, budget as budget_mod, chat_core, codearts_cooldown,
     failclass, failover_stream as latch, gojson,
+    loomy_retry as loomy_retry_mod,
     metrics as metrics_mod, metrics_prom, models_listing, prod_config, prod_dispatch,
     relay, shadow_auth, status_view, usage_stats, writer_owner,
 )
@@ -119,6 +120,7 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
                  codearts_cool: Any = None,
                  codearts_session_cool: Any = None,
                  loomy_cool: Any = None,
+                 loomy_retry: Any = None,
                  task_ledger: Any = None,
                    checkin_schedule: Any = None,
                    scheduler: Any = None,
@@ -349,7 +351,12 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
             codearts_session_cool=(codearts_session_cool if codearts_session_cool is not None
                                    else codearts_cooldown.CodeArtsCooldown(base_seconds=180)),
             # L1 账号级 failover（2026-12-11 铁律）：账号池 + 账号级冷却注入。
-            account_pools=_account_pools, account_cool=_account_cool)
+            account_pools=_account_pools, account_cool=_account_cool,
+            # loomy 繁忙自愈（2026-12-11 社区 §7.3）：2s/4s 最多 2 次就地重试，
+            # 消除上游 200+JSON 业务错误归一 502 后每轮 failover 的满屏红行。
+            # loomy 繁忙重试默认**关闭**：真机证实重试重发整段上下文会烧积分，且对
+            # 上游挂起无效（根因是缺追踪头，见 loomy_client 出站头）。仅显式注入才启用。
+            loomy_retry=loomy_retry)
 
     # 安全说明（门禁误报依据）：/healthz 契约 §1 明确为公开探活端点，无鉴权属设计而非缺失；
     # /v1/* 鉴权 authenticate 由 withAuth 中间件（Bearer 轨）统一覆盖，路由层不重复校验。

@@ -344,7 +344,8 @@ class ProviderDispatcher:
                  codearts_session_cool: Any = None,
                  loomy_cool: Any = None,
                  account_pools: dict[str, list[Any]] | None = None,
-                 account_cool: Any = None) -> None:
+                 account_cool: Any = None,
+                 loomy_retry: Any = None) -> None:
         self.cfg = cfg
         self.trae_transport = trae_transport
         self.relay_client = relay_client
@@ -391,6 +392,10 @@ class ProviderDispatcher:
         # 账号级冷却（AccountCooldown 实例）：键=账号标识，账号失败打窗、成功清窗。
         # 未注入 = 账号失败不做账号级冷却（零行为变化）。
         self.account_cool = account_cool
+        # 2026-12-11 loomy 繁忙自愈重试：callable(dispatch_once) -> outcome，
+        # 对 loomy 瞬时失败就地退避重试（社区 dsh-router-loomy §7.3：2s/4s，最多 2 次）。
+        # 未注入 = 不重试（零行为变化）。仅 loomy 候选消费。
+        self.loomy_retry = loomy_retry
 
     def _relay_unhealthy(self) -> bool:
         pool = self.relay_client.pool_ref()
@@ -508,25 +513,54 @@ class ProviderDispatcher:
                     doubao_acc = _acct
                 rewritten = rewrite_model_in_body(body, model) if model else body
                 # in_flight（§1.9）：尝试外围 incr/decr，try/finally 保证归还（异常不漏）。
-                if self.in_flight is not None:
-                    self.in_flight.incr(p)
-                try:
-                    outcome = _call_provider(
-                        p, rewritten, accept, model, alias_name,
-                        cfg=self.cfg, trae_transport=self.trae_transport,
-                        relay_client=self.relay_client,
-                        session_id=session_id, budget=budget,
-                        workbuddy_client=self.workbuddy_client,
-                        workbuddy_account=selected_account or self.workbuddy_account,
-                        codearts_client=self.codearts_client,
-                        codearts_account=codearts_cred,
-                        loomy_client=self.loomy_client, loomy_account=loomy_acc,
-                        loomy_store=self.loomy_store,
-                        doubao_client=self.doubao_client, doubao_account=doubao_acc,
-                        doubao_store=self.doubao_store)
-                finally:
+                # 2026-12-11 loomy 繁忙自愈：单次调用封装成 call_once，loomy 候选且注入
+                # loomy_retry 时由策略做有界退避重试（2s/4s）；其他 provider 直调一次。
+                def _call_once():
                     if self.in_flight is not None:
-                        self.in_flight.decr(p)
+                        self.in_flight.incr(p)
+                    try:
+                        _o = _call_provider(
+                            p, rewritten, accept, model, alias_name,
+                            cfg=self.cfg, trae_transport=self.trae_transport,
+                            relay_client=self.relay_client,
+                            session_id=session_id, budget=budget,
+                            workbuddy_client=self.workbuddy_client,
+                            workbuddy_account=selected_account or self.workbuddy_account,
+                            codearts_client=self.codearts_client,
+                            codearts_account=codearts_cred,
+                            loomy_client=self.loomy_client, loomy_account=loomy_acc,
+                            loomy_store=self.loomy_store,
+                            doubao_client=self.doubao_client, doubao_account=doubao_acc,
+                            doubao_store=self.doubao_store)
+                        # 2xx 内嵌错误归一需**在重试判定前**完成（loomy 上游 200+JSON
+                        # 业务错误若不下沉归一，重试策略会把它当 ok 直接放行）。
+                        # 与下方主路径同款逻辑，幂等（归一后 ok=False 不再进入）。
+                        if _o is not None and _o.ok and 200 <= _o.status < 300:
+                            _emb = failclass.classify_2xx_error(_o.body)
+                            if _emb != failclass.OK:
+                                _o.cls = _emb
+                                _o.status = 502
+                        return _o
+                    finally:
+                        if self.in_flight is not None:
+                            self.in_flight.decr(p)
+
+                if p == "loomy" and self.loomy_retry is not None:
+                    # 冲突自愈：transient 失败时清掉本会话的 conversationId，
+                    # 下次 _call_once 重新从 store 读 → 空 cid 新建会话（专治
+                    # CHAT_SUBMISSION_CONFLICT / ATHENA_TASK_EXECUTION_FAILED）。
+                    def _clear_loomy_conv(_outcome: Any) -> None:
+                        if self.loomy_store is None:
+                            return
+                        clear = getattr(self.loomy_store, "clear", None)
+                        if clear is None:
+                            return
+                        clear(session_ids.loomy_session_key(body, session_id), model,
+                              str((loomy_acc or {}).get("name") or "local"))
+
+                    outcome = self.loomy_retry(_call_once, on_transient=_clear_loomy_conv)
+                else:
+                    outcome = _call_once()
                 if outcome is None:  # 未接线 provider：等价 Go Chat==nil，不记为失败尝试
                     attempts.append({"provider": p, "wired": False})
                     continue

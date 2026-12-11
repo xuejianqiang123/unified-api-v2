@@ -26,6 +26,7 @@ from python_migration.unified_api import failclass
 
 __all__ = [
     "DEFAULT_SIDECAR_URL", "DoubaoClient", "ConversationStore", "last_user_text",
+    "build_history_prompt",
     "decode_sidecar_stream", "pump_events", "render_sse", "render_completion", "dispatch_doubao",
 ]
 
@@ -157,6 +158,93 @@ def last_user_text(body: bytes) -> str:
         if t.strip():
             return t
     return ""
+
+
+# ---- 会话连续性：无状态重放（2026-12-11，社区 ThinkLoop-Zero 路线 B）----
+# 豆包网页端 sidecar 只收单条 text（塞进 messages[0].content_block），多轮上下文
+# 此前完全依赖 conversation_id 让页面自己恢复，实测页面状态不同步 → 答非所问。
+# 本函数把最近若干条历史折叠成带角色标签的纯文本，随每次请求发出，不依赖页面状态。
+_HISTORY_MAX_TURNS = 10          # 社区 ThinkLoop-Zero 取最近 10 条
+_HISTORY_MAX_BYTES = 30000       # UTF-8 字节上限（保守，避免踩豆包单条消息长度限制）
+_HISTORY_LABELS = {"user": "用户", "assistant": "助手", "tool": "工具"}
+
+
+def _utf8_bytes(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
+def build_history_prompt(body: bytes, *, max_turns: int = _HISTORY_MAX_TURNS,
+                         max_bytes: int = _HISTORY_MAX_BYTES) -> str:
+    """入站 messages → 带角色标签的单条文本 prompt（无状态重放）。
+
+    纪律：
+    - system/developer 抽到【系统设定】段（全部，不占 max_turns）；
+    - 其余有文本的消息按「用户:/助手:」折叠，取最近 max_turns 条；
+    - **最后一条有文本的 user 消息作为【当前问题】固定放末尾、绝不截断**；
+    - 超 max_bytes 时从最早历史开始丢，补「…前文已省略」标记；
+    - content 为 str 或 parts 数组均支持（复用 _text_of）；空文本跳过。
+
+    该函数是纯函数（零 IO/网络），只消费入站 body。
+    """
+    try:
+        obj = json.loads(body)
+    except Exception:
+        return ""
+    if not isinstance(obj, dict) or not isinstance(obj.get("messages"), list):
+        return ""
+    msgs = [m for m in obj["messages"] if isinstance(m, dict)]
+
+    system_parts: list[str] = []
+    history: list[tuple[str, str]] = []  # (role_label, text)
+    current = ""  # 最后一条有文本的 user
+    current_idx = -1  # current 在 history 中的下标（用于去重）
+    for m in msgs:
+        role = str(m.get("role") or "").lower()
+        text = _text_of(m.get("content")).strip()
+        if not text:
+            continue
+        if role in ("system", "developer"):
+            system_parts.append(text)
+            continue
+        label = _HISTORY_LABELS.get(role, role or "消息")
+        if role == "user":
+            current = text  # 倒序覆盖 → 最后一条 user
+            current_idx = len(history)
+        history.append((label, text))
+
+    if not current:
+        # 无 user：回退最后一条有文本消息（与 last_user_text 同口径），作为当前问题
+        if not history:
+            return "\n".join(system_parts)
+        current = history[-1][1]
+        current_idx = len(history) - 1
+
+    # 当前问题已在【当前问题】单独呈现，历史里按**下标**去掉它避免重复（不靠文本比对，
+    # 连续相同 user 消息也不会误删）；历史只取最近 max_turns 条（当前问题不占额度）。
+    if current_idx >= 0 and current_idx < len(history):
+        history.pop(current_idx)
+    recent = history[-max(0, max_turns):] if max_turns > 0 else []
+
+    def render(recent_items: list[tuple[str, str]], dropped: bool) -> str:
+        lines: list[str] = []
+        if system_parts:
+            lines.append("【系统设定】" + "\n".join(system_parts))
+        if dropped:
+            lines.append("【对话历史】…前文已省略")
+        elif recent_items:
+            lines.append("【对话历史】")
+        for label, txt in recent_items:
+            lines.append(f"{label}: {txt}")
+        lines.append("【当前问题】" + current)
+        return "\n".join(lines)
+
+    out = render(recent, False)
+    if _utf8_bytes(out) <= max_bytes or not recent:
+        return out
+    # 超限：从最早历史开始丢，直到达标；当前问题与系统设定保留
+    while recent and _utf8_bytes(render(recent, True)) > max_bytes:
+        recent.pop(0)
+    return render(recent, True)
 
 
 def decode_sidecar_stream(raw: bytes) -> bytes:
@@ -313,7 +401,9 @@ def dispatch_doubao(client: Any, account: Any, body: bytes, accept: str, provide
     from python_migration.unified_api.prod_dispatch import DispatchOutcome
     if client is None or not isinstance(account, dict) or not str(account.get("cookie") or "").strip():
         return None
-    text = last_user_text(body)
+    # 2026-12-11 路线 B：折叠最近 N 条历史进单条 text（无状态重放），
+    # 不再只取最后一条 user 押注 conversation_id 恢复上下文。
+    text = build_history_prompt(body)
     if not text:
         return DispatchOutcome(400, {"Content-Type": ["application/json"]},
                                json.dumps({"error": {"message": "missing user message",

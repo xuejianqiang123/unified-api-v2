@@ -124,3 +124,23 @@ def test_build_body_system_plus_user_under_limit():
     out = json.loads(lc.build_loomy_body(raw, ""))
     size = len(out["content"].encode("utf-8"))
     assert size <= lc._MAX_CONTENT_BYTES, f"system+user 拼接 {size}B 超预算"
+
+
+# ---- 2026-12-11 追踪头：上游缺头会挂起到首帧超时（社区 §2 + 本机 A/B 实测）----
+def test_dispatch_sends_tracing_headers(tmp_path: Path):
+    """traceparent/chatid/msgid/loomy-version/invokeorigin 必带，形态照社区实测。"""
+    import re
+    sse = b'data: {"choices":[{"delta":{"content":"hi"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'
+    tr = relay.FakeTransport([relay.Response(200, sse, headers={"Content-Type": ["text/event-stream"]})])
+    client = lc.LoomyClient(tr)
+    acc = {"name": "local", "cookie": "loomy_web_session=abc"}
+    body = json.dumps({"model": "m", "stream": True, "messages": [{"role": "user", "content": "hi"}]}).encode()
+    out = lc.dispatch_loomy(client, acc, body, "", "loomy", "a")
+    assert out is not None and out.ok
+    h = tr.calls[0]["headers"]
+    assert re.fullmatch(r"00-[0-9a-f]{32}-[0-9a-f]{16}-01", h["traceparent"]), h["traceparent"]
+    assert re.fullmatch(r"chat-[0-9a-f-]{36}", h["chatid"]), h["chatid"]
+    assert re.fullmatch(r"msg-[0-9a-f-]{36}", h["msgid"]), h["msgid"]
+    assert h["loomy-version"] == "0.9.36"
+    assert h["invokeorigin"] == "user"
+    assert "x-session-id" not in json.dumps(h).lower()  # G19 红线不破

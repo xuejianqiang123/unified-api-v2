@@ -235,9 +235,13 @@ class Engine {
       const page = slot.page;
 
       await page.evaluate(({ url, body }) => {
+        // 2026-12-11 时序修复：帧缓冲必须在**同步阶段**清空。
+        // 旧代码只在 fetch().then()（响应头到达后）清空 __sseFrames，导致轮询首帧
+        // 读到上一轮残留 frames → onFrame 误发上一轮回复 → 稳定"错位一轮"。
         window.__sseStatus = 0;
         window.__sseDone = false;
         window.__sseError = '';
+        window.__sseFrames = [];   // 同步清空：请求发起前就是干净的
         fetch(url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json', 'Accept': 'text/event-stream', 'agw-js-conv': 'str, str' },
@@ -254,7 +258,7 @@ class Engine {
               if (f.trim()) window.__sseFrames.push(f);
             }
           };
-          window.__sseFrames = [];
+          // 帧缓冲已在同步阶段清空，此处不得再重置（否则丢弃已 push 的帧）。
           for (;;) {
             const { done, value } = await reader.read();
             if (done) break;

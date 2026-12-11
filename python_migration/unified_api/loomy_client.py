@@ -161,6 +161,21 @@ class ConversationStore:
             return ""
         return cid
 
+    def clear(self, session: str, model: str, account: str) -> bool:
+        """删除会话绑定（2026-12-11 冲突自愈）：上游 CHAT_SUBMISSION_CONFLICT /
+        ATHENA_TASK_EXECUTION_FAILED 表示旧会话/task 已失效，清键让下次请求用空
+        conversationId 重建会话。返回是否确有键被删除（幂等）。"""
+        key = f"{session}|{model}|{account}"
+        data = self._load()
+        if key not in data:
+            return False
+        del data[key]
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = self.path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        os.replace(tmp, self.path)
+        return True
+
     def set(self, session: str, model: str, account: str, cid: str) -> None:
         if not cid:
             return
@@ -217,6 +232,19 @@ def dispatch_loomy(client: Any, account: Any, body: bytes, accept: str, provider
     headers = {"Accept": "*/*", "Content-Type": "application/json",
                "Origin": _ORIGIN, "Referer": _ORIGIN + "/web",
                "Cookie": str(account["cookie"])}
+    # 2026-12-11 根因修复：上游 /web/api 对**缺少追踪头**的请求会挂起到首帧超时
+    #（实测 no-trace 首请求 12.0s 挂死，with-trace 全 0.4-1.2s）。社区 dsh-router-loomy
+    # §2 实测 traceparent 缺失会挂死；本仓通道不同但同款现象已 A/B 取证。
+    # 头形态严格照社区：traceparent=00-<32hex>-<16hex>-01，chatid=chat-<uuid>，
+    # msgid=msg-<uuid>，loomy-version 存在性检查，invokeorigin=user。零三方依赖。
+    import uuid
+    headers.update({
+        "traceparent": "00-" + uuid.uuid4().hex + "-" + uuid.uuid4().hex[:16] + "-01",
+        "chatid": "chat-" + str(uuid.uuid4()),
+        "msgid": "msg-" + str(uuid.uuid4()),
+        "loomy-version": "0.9.36",
+        "invokeorigin": "user",
+    })
     from python_migration.unified_api.relay import Request
     try:
         resp = client.transport.send(Request(url=api_url, method="POST", headers=headers,
