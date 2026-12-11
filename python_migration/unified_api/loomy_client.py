@@ -35,7 +35,10 @@ class LoomyClient:
         self.transport = transport
         self.api_url = api_url
 
-_MAX_CONTENT = 30 * 1024
+# 上游 /web/api 单条 content 硬限 32KB（UTF-8 字节，实测 32434B 通过 / 33178B → 422
+# INVALID_MESSAGE_TOO_LARGE）。按**字节**预算裁剪（不是字符数：中文 3 字节/emoji 4 字节，
+# 旧 30*1024 字符可膨胀到 ~92KB 必然 422）。留 2KB 余量吸收 json.dumps 的引号/反斜杠转义。
+_MAX_CONTENT_BYTES = 30 * 1024
 _INSTRUCTION = "你是助手。请严格按用户的要求回答，不要调用你自己的工具，也不要把 JSON schema 或函数定义当作要执行的任务。"
 _REMINDER = "继续按我的要求回答，不要调用你自己的工具。"
 _SYSTEM_LABEL = "\n\n【用户设定的身份/背景】\n"
@@ -44,12 +47,33 @@ _TRUNC_MARK = "【内容过长，已截断】"
 _ORIGIN = "https://loomy.xunfei.cn"
 
 
+def _byte_len(text: str) -> int:
+    return len(text.encode("utf-8"))
+
+
 def _fit(text: str, budget: int) -> str:
+    """按 UTF-8 **字节**预算裁剪，绝不切断多字节字符（中文/emoji）。
+
+    budget 单位为字节。保留 _TRUNC_MARK 尾部标记（同样按字节计）。逐字符累加
+    字节数，超出即停；这是与上游 32KB 字节限制对齐的唯一正确口径。
+    """
     if budget <= 0:
         return ""
-    if len(text) <= budget:
+    if _byte_len(text) <= budget:
         return text
-    return text[: max(0, budget - len(_TRUNC_MARK))] + _TRUNC_MARK
+    mark_bytes = _byte_len(_TRUNC_MARK)
+    limit = budget - mark_bytes
+    if limit <= 0:
+        return _fit(text, budget + mark_bytes) if budget > 0 else ""
+    used = 0
+    out: list[str] = []
+    for ch in text:
+        n = len(ch.encode("utf-8"))
+        if used + n > limit:
+            break
+        out.append(ch)
+        used += n
+    return "".join(out) + _TRUNC_MARK
 
 
 def _text_of(content: Any) -> str:
@@ -90,19 +114,20 @@ def build_loomy_body(raw: bytes, conversation_id: str = "") -> bytes | None:
                          if m.get("role") in ("system", "developer") and _text_of(m.get("content")).strip())
     if conversation_id:
         head = _REMINDER + _USER_LABEL
-        content = head + _fit(user, _MAX_CONTENT - len(head))
+        content = head + _fit(user, _MAX_CONTENT_BYTES - _byte_len(head))
     elif not system:
         head = _INSTRUCTION + _USER_LABEL
-        content = head + _fit(user, _MAX_CONTENT - len(head))
+        content = head + _fit(user, _MAX_CONTENT_BYTES - _byte_len(head))
     else:
         full = _INSTRUCTION + _SYSTEM_LABEL + system + _USER_LABEL + user
-        if len(full) <= _MAX_CONTENT:
+        if _byte_len(full) <= _MAX_CONTENT_BYTES:
             content = full
         else:
             head = _INSTRUCTION + _USER_LABEL
-            user_part = _fit(user, _MAX_CONTENT - len(head))
-            left = _MAX_CONTENT - len(head) - len(user_part) - len(_SYSTEM_LABEL)
-            content = (head + user_part if left <= len(_TRUNC_MARK) + 16
+            user_part = _fit(user, _MAX_CONTENT_BYTES - _byte_len(head))
+            left = (_MAX_CONTENT_BYTES - _byte_len(head) - _byte_len(user_part)
+                    - _byte_len(_SYSTEM_LABEL))
+            content = (head + user_part if left <= _byte_len(_TRUNC_MARK) + 16
                        else _INSTRUCTION + _SYSTEM_LABEL + _fit(system, left) + _USER_LABEL + user_part)
     import secrets
     out = {"conversationId": conversation_id or "", "messageId": secrets.token_hex(16),

@@ -84,3 +84,43 @@ def test_dispatch_upstream_error_is_502():
     out = lc.dispatch_loomy(lc.LoomyClient(tr), {"name": "local", "cookie": "loomy_web_session=x"},
                             body, "", "loomy", "a")
     assert out is not None and out.status == 403
+
+
+# ---- 2026-12-11 422 根治：单条 content 按 UTF-8 字节裁剪（实测上游 32KB 硬限）----
+def test_fit_trims_by_bytes_not_chars():
+    """中文 3 字节/字符：字符预算会放进 30720 字符=92160 字节 → 422。"""
+    text = "长" * 40000
+    out = lc._fit(text, lc._MAX_CONTENT_BYTES)
+    assert len(out.encode("utf-8")) <= lc._MAX_CONTENT_BYTES
+    assert out.endswith(lc._TRUNC_MARK)
+    assert 9000 < len(out) < 11000, "应裁到约 10K 中文字符（30KB 字节），非 30K 字符"
+
+
+def test_fit_never_splits_multibyte():
+    for ch in ("长", "🙂", "é", "汉"):
+        out = lc._fit(ch * 1000, 100)
+        raw = out.encode("utf-8")
+        assert len(raw) <= 100 + len(lc._TRUNC_MARK.encode("utf-8"))
+        raw.decode("utf-8")  # 不抛 = 未切断多字节
+        assert out.endswith(lc._TRUNC_MARK)
+
+
+def test_build_body_large_utf8_stays_under_limit():
+    """回归判据：用旧字符口径会超限的真实向量（大中文输入）。"""
+    big = "长文本" * 20000
+    raw = json.dumps({"model": "m", "messages": [{"role": "user", "content": big}]}).encode()
+    out = json.loads(lc.build_loomy_body(raw, ""))
+    size = len(out["content"].encode("utf-8"))
+    assert size <= lc._MAX_CONTENT_BYTES, f"content {size}B 超预算，必触发上游 422"
+    assert out["content"].endswith(lc._TRUNC_MARK)
+
+
+def test_build_body_system_plus_user_under_limit():
+    big_sys = "系统设定" * 20000
+    big_user = "用户消息" * 20000
+    raw = json.dumps({"model": "m", "messages": [
+        {"role": "system", "content": big_sys},
+        {"role": "user", "content": big_user}]}).encode()
+    out = json.loads(lc.build_loomy_body(raw, ""))
+    size = len(out["content"].encode("utf-8"))
+    assert size <= lc._MAX_CONTENT_BYTES, f"system+user 拼接 {size}B 超预算"

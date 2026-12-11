@@ -278,6 +278,47 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
                     Path(panel.base), key_path=Path(_ca_key_path))
 
             _ca_loader = _ca_latest_cred
+
+        # 2026-12-11 L1 账号级 failover（用户切换优先级铁律）：同平台先把账号用尽，
+        # 全账号耗尽才跨平台。账号池按 provider 从各自账号文件读**全部**账号：
+        # - codearts：active_credentials（vault 解密 + 过滤停用，expires 降序），单项时
+        #   退化为原单选路径；新增第二账号自动进入 L1 轮转。
+        # - loomy / doubao：明文 accounts.json 全部账号（只读，不重导 Cookie）。
+        # 账号级冷却用独立 AccountCooldown 实例（base=180s 对齐会话 TTL），与 provider
+        # 级三闸互不干扰。解析/读文件异常一律 fail-soft 空池 → dispatch 原路径，零风险。
+        import json as _json  # 账号池 loader 用（与 237/255 局部别名同级，作用域独立）
+        from python_migration.unified_api import account_cooldown
+        _account_pools: dict[str, list[Any]] = {}
+
+        def _codearts_pool():
+            try:
+                from python_migration.unified_api import codearts_account_admin
+                return codearts_account_admin.active_credentials(
+                    Path(panel.base), key_path=Path(_ca_key_path)) if _ca_dispatch_on else []
+            except Exception:
+                return []
+
+        def _json_pool(path: Path, pick):
+            def _load():
+                try:
+                    obj = _json.loads(path.read_bytes())
+                    accs = obj.get("accounts") if isinstance(obj, dict) else obj
+                    return [a for a in accs if pick(a)] if isinstance(accs, list) else []
+                except Exception:
+                    return []
+            return _load
+
+        if _ca_dispatch_on:
+            _account_pools["codearts"] = _codearts_pool  # loader 函数：dispatch 每次取最新 STS
+        if _loomy_acc_path.is_file():
+            # 注入 loader 函数（非快照）：dispatch 每次调用取最新账号，新导入/停用即时生效。
+            _account_pools["loomy"] = _json_pool(
+                _loomy_acc_path, lambda a: isinstance(a, dict) and bool(str(a.get("name") or "")))
+        if _doubao_acc_path.is_file():
+            _account_pools["doubao"] = _json_pool(
+                _doubao_acc_path, lambda a: isinstance(a, dict) and bool(str(a.get("cookie") or "").strip()))
+        _account_cool = account_cooldown.AccountCooldown()
+
         dispatcher = prod_dispatch.ProviderDispatcher(
             cfg, trae_transport, client, in_flight=counter,
             pref_fn=order_view.get, selector=(_source.select if _source is not None else None),
@@ -306,7 +347,9 @@ def build_prod_app(cfg: prod_config.ProdConfig, client: relay.Client, ro_fs: Any
             # 滞留会话已过期、探测即真实恢复；与真限流 codearts_cool（Go 保真 60s）
             # 独立实例，互不升级。分类 failclass.SESSION_LIMIT（failclass 单一真值源）。
             codearts_session_cool=(codearts_session_cool if codearts_session_cool is not None
-                                   else codearts_cooldown.CodeArtsCooldown(base_seconds=180)))
+                                   else codearts_cooldown.CodeArtsCooldown(base_seconds=180)),
+            # L1 账号级 failover（2026-12-11 铁律）：账号池 + 账号级冷却注入。
+            account_pools=_account_pools, account_cool=_account_cool)
 
     # 安全说明（门禁误报依据）：/healthz 契约 §1 明确为公开探活端点，无鉴权属设计而非缺失；
     # /v1/* 鉴权 authenticate 由 withAuth 中间件（Bearer 轨）统一覆盖，路由层不重复校验。

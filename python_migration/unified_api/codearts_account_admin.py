@@ -26,7 +26,7 @@ from python_migration.unified_api import vault
 from python_migration.unified_api.codearts_client import parse_credential_file
 
 __all__ = ["Invalid", "NotFound", "read_disabled", "set_disabled", "remove_account",
-           "active_credential", "build_codearts_admin_router"]
+           "active_credential", "active_credentials", "build_codearts_admin_router"]
 
 _UTC = timezone.utc
 _file_lock = threading.Lock()  # 进程内串行化加密档读-改-写（与 refresh._mu 同级语义）
@@ -178,6 +178,29 @@ def set_disabled(base: Path, name: Any, disabled: bool, *,
         finally:
             if release is not None:
                 release()
+
+
+def active_credentials(base: Path, *, key_path: Path | None = None) -> list[dict[str, Any]]:
+    """L1 账号池 loader（2026-12-11 铁律）：过滤停用 + AK/SK/STS 齐备的全部凭据，按
+    expires 降序返回——**不做 max 单选**（那是 active_credential 的单账号语义）。
+
+    与 active_credential 共用 _read_accounts/read_disabled/_cred_key 口径，绝不另造选择逻辑；
+    坏档 fail-soft 返回 []（dispatch 按未接线跳过，绝不空 Auth 出站）。当前仅 1 个账号时
+    返回单项，dispatch L1 退化为原单选路径（零行为变化）；新增第二账号即自动进入 L1 轮转。
+    """
+    base = Path(base)
+    kp = key_path or (base / _KEY_REL)
+    try:
+        accounts = _read_accounts(base, kp)
+    except Exception:
+        return []
+    disabled = read_disabled(base)
+    candidates = [
+        a for a in accounts
+        if _cred_key(a) not in disabled
+        and a.get("access_key_id") and a.get("secret_access_key") and a.get("security_token")
+    ]
+    return sorted(candidates, key=lambda a: str(a.get("expires_at") or ""), reverse=True)
 
 
 def active_credential(base: Path, *, key_path: Path | None = None) -> dict[str, Any] | None:

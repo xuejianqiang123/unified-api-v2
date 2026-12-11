@@ -35,6 +35,7 @@ from typing import Any
 
 from python_migration.unified_api import failclass, failover_stream as latch, prod_config, relay
 from python_migration.unified_api import session_ids
+from python_migration.unified_api.account_cooldown import account_identity
 
 _LOG = logging.getLogger(__name__)
 
@@ -341,7 +342,9 @@ class ProviderDispatcher:
                  doubao_client: Any = None, doubao_loader: Any = None,
                  doubao_store: Any = None, codearts_cool: Any = None,
                  codearts_session_cool: Any = None,
-                 loomy_cool: Any = None) -> None:
+                 loomy_cool: Any = None,
+                 account_pools: dict[str, list[Any]] | None = None,
+                 account_cool: Any = None) -> None:
         self.cfg = cfg
         self.trae_transport = trae_transport
         self.relay_client = relay_client
@@ -380,6 +383,14 @@ class ProviderDispatcher:
         # 每次先试它都要白等约 2s。未注入 = 不启用（零行为变化）；注入后窗口内跳过
         # loomy、到期自动探测一次。与 codearts_cool 互不干扰。
         self.loomy_cool = loomy_cool
+        # 2026-12-11 L1 账号级 failover（用户切换优先级铁律）：
+        # account_pools: provider → 账号列表（按优先级排序）。注入后，provider 内层
+        # 逐个账号尝试，账号级失败只冷却该号、换同平台下一个号；**全部账号耗尽**
+        # 才落回 L2 跨平台。未注入 = 走原单选路径（零行为变化）。
+        self.account_pools = account_pools
+        # 账号级冷却（AccountCooldown 实例）：键=账号标识，账号失败打窗、成功清窗。
+        # 未注入 = 账号失败不做账号级冷却（零行为变化）。
+        self.account_cool = account_cool
 
     def _relay_unhealthy(self) -> bool:
         pool = self.relay_client.pool_ref()
@@ -427,160 +438,211 @@ class ProviderDispatcher:
         last: DispatchOutcome | None = None
         for p in cands:
             model = model_for(resolved, p)
-            # 账号池接线批地基 PR1：selector 仅 workbuddy 候选消费（PR1 未注入 client →
-            # 下文 _call_provider 仍走未接线 None，selector 不执行，现役零跳变）。
-            # 每候选独立选号，tried 累积防重复号（Go handler.go:748-767）。
-            selected_account = None
-            if self.selector is not None and p == "workbuddy":
-                selected_account = self.selector(model, groups or [], sticky_key, set(attempt_accounts))
-                if selected_account is None:
-                    # 无号/缺凭证 → 503 作为该候选的失败尝试（对齐 Go :764-767），
-                    # 不走 outcome is None 静默跳过（那是未接线语义）。
-                    attempts.append({"provider": p, "wired": True, "status": 503,
-                                     "cls": failclass.TRANSIENT, "reason": "no_account"})
-                    continue
-                attempt_accounts.append(getattr(selected_account, "uid", ""))
-            # codearts 单账号 STS 动态选源：每次 dispatch 读最新解密凭据，避免静态注入
-            # 在 STS 续期后失效；loader 未注入或未选到凭据 → 本候选按未接线跳过（None）。
-            codearts_cred = self.codearts_account
-            if self.selector is not None and p == "codearts" and self.codearts_loader is not None:
-                try:
-                    codearts_cred = self.codearts_loader()
-                except Exception:
-                    codearts_cred = None
-            # loomy 单账号动态选源：每次 dispatch 读 loomy/accounts.json local 账号（只读已导入态）。
-            loomy_acc = None
-            if p == "loomy" and self.loomy_loader is not None:
-                try:
-                    loomy_acc = self.loomy_loader()
-                except Exception:
-                    loomy_acc = None
-            # doubao 动态选源：每次 dispatch 读 doubao2api/accounts.json 第一条有 cookie 的账号
-            #（只读已导入态，不重导 Cookie；cookie 含 msToken 由 sidecar 页面 JS 用）。
-            doubao_acc = None
-            if p == "doubao" and self.doubao_loader is not None:
-                try:
-                    doubao_acc = self.doubao_loader()
-                except Exception:
-                    doubao_acc = None
-            rewritten = rewrite_model_in_body(body, model) if model else body
-            # in_flight（§1.9）：尝试外围 incr/decr，try/finally 保证归还（异常不漏）。
-            if self.in_flight is not None:
-                self.in_flight.incr(p)
-            try:
-                outcome = _call_provider(
-                    p, rewritten, accept, model, alias_name,
-                    cfg=self.cfg, trae_transport=self.trae_transport,
-                    relay_client=self.relay_client,
-                    session_id=session_id, budget=budget,
-                    workbuddy_client=self.workbuddy_client,
-                    workbuddy_account=selected_account or self.workbuddy_account,
-                    codearts_client=self.codearts_client,
-                    codearts_account=codearts_cred,
-                    loomy_client=self.loomy_client, loomy_account=loomy_acc,
-                    loomy_store=self.loomy_store,
-                    doubao_client=self.doubao_client, doubao_account=doubao_acc,
-                    doubao_store=self.doubao_store)
-            finally:
+            # ---- L1 账号级 failover（2026-12-11 用户切换优先级铁律）----
+            # 平台内先把账号用尽，全部账号耗尽/不可用才跨平台（L2）。
+            # 账号池按 provider 注入；workbuddy 已有 selector（含 tried 防重）保持原单选
+            # 语义，不重复套 L1。未注入账号池 → acct_seq=[None] → 原路径逐字等价。
+            pool = None
+            if self.account_pools and p in self.account_pools and p != "workbuddy":
+                _src = self.account_pools.get(p)
+                # 生产装配注入 loader 函数（每次 dispatch 取最新账号：STS 续期/新导入账号
+                # 即时生效）；测试注入静态 list。两者都支持，异常 fail-soft 空池。
+                if callable(_src):
+                    try:
+                        _raw = _src() or []
+                    except Exception:
+                        _raw = []
+                else:
+                    _raw = _src or []
+                _fresh = [a for a in _raw if not (
+                    self.account_cool is not None
+                    and self.account_cool.cooling(account_identity(a)))]
+                # 全部账号都在冷却 → 放行原列表（宁可再试，不制造无候选硬故障）
+                pool = _fresh if _fresh else list(_raw)
+            acct_seq = pool if pool else [None]
+
+            for _ai, _acct in enumerate(acct_seq):
+                _is_last = _ai == len(acct_seq) - 1
+                # 账号池接线批地基 PR1：selector 仅 workbuddy 候选消费（PR1 未注入 client →
+                # 下文 _call_provider 仍走未接线 None，selector 不执行，现役零跳变）。
+                # 每候选独立选号，tried 累积防重复号（Go handler.go:748-767）。
+                selected_account = None
+                if self.selector is not None and p == "workbuddy":
+                    selected_account = self.selector(model, groups or [], sticky_key, set(attempt_accounts))
+                    if selected_account is None:
+                        # 无号/缺凭证 → 503 作为该候选的失败尝试（对齐 Go :764-767），
+                        # 不走 outcome is None 静默跳过（那是未接线语义）。
+                        attempts.append({"provider": p, "wired": True, "status": 503,
+                                         "cls": failclass.TRANSIENT, "reason": "no_account"})
+                        continue
+                    attempt_accounts.append(getattr(selected_account, "uid", ""))
+                # codearts 单账号 STS 动态选源：每次 dispatch 读最新解密凭据，避免静态注入
+                # 在 STS 续期后失效；loader 未注入或未选到凭据 → 本候选按未接线跳过（None）。
+                # 账号池命中（_acct 非空）时直接用池内凭据（已含 AK/SK/STS）。
+                codearts_cred = self.codearts_account
+                if self.selector is not None and p == "codearts" and self.codearts_loader is not None:
+                    try:
+                        codearts_cred = self.codearts_loader()
+                    except Exception:
+                        codearts_cred = None
+                if p == "codearts" and _acct is not None:
+                    codearts_cred = _acct
+                # loomy 单账号动态选源：每次 dispatch 读 loomy/accounts.json local 账号（只读已导入态）。
+                loomy_acc = None
+                if p == "loomy" and self.loomy_loader is not None:
+                    try:
+                        loomy_acc = self.loomy_loader()
+                    except Exception:
+                        loomy_acc = None
+                if p == "loomy" and _acct is not None:
+                    loomy_acc = _acct
+                # doubao 动态选源：每次 dispatch 读 doubao2api/accounts.json 第一条有 cookie 的账号
+                #（只读已导入态，不重导 Cookie；cookie 含 msToken 由 sidecar 页面 JS 用）。
+                doubao_acc = None
+                if p == "doubao" and self.doubao_loader is not None:
+                    try:
+                        doubao_acc = self.doubao_loader()
+                    except Exception:
+                        doubao_acc = None
+                if p == "doubao" and _acct is not None:
+                    doubao_acc = _acct
+                rewritten = rewrite_model_in_body(body, model) if model else body
+                # in_flight（§1.9）：尝试外围 incr/decr，try/finally 保证归还（异常不漏）。
                 if self.in_flight is not None:
-                    self.in_flight.decr(p)
-            if outcome is None:  # 未接线 provider：等价 Go Chat==nil，不记为失败尝试
-                attempts.append({"provider": p, "wired": False})
-                continue
-            # 2026-12-09 积分耗尽不切换：上游把业务失败包在 2xx SSE 的 error 帧里
-            #（实测 trae 4008 quota），裸 2xx+body 非空会误判 OK → 提前 return。
-            # 统一复检（六家共走此口）：2xx 且 data: 帧内嵌 error 对象 → 改写
-            # cls 为真实失败分类、status 归一 502（绝不回 200 假成功），并同步
-            # attempts 末项口径（superseded 流水据此落行）。正常 200 / 非 SSE
-            # 零跳变；不重试的 BAD_REQUEST/REFUSED 由下方 retryable 闸自然停。
-            if outcome.ok and 200 <= outcome.status < 300:
-                embedded = failclass.classify_2xx_error(outcome.body)
-                if embedded != failclass.OK:
-                    outcome.cls = embedded
-                    outcome.status = 502
-                    if attempts and attempts[-1].get("provider") == p:
-                        attempts[-1]["status"] = 502
-                        attempts[-1]["cls"] = embedded
-            outcome.attempts = list(attempts) + [{"provider": p, "wired": True,
-                                                   "status": outcome.status, "cls": outcome.cls}]
-            attempts = outcome.attempts
-            last = outcome
-            if not outcome.ok:
-                # 失败 body 摘要取证（2026-12-10）：上游拒绝的语义只有 body 能回答——
-                # failclass 只给分类，无法区分瞬时限流与稳定病态（现场 codearts 400
-                # rate_limit 连续 40+ 分钟、loomy 422 直接出站全 200 无法复现）。
-                # warning 落 uvicorn stderr → prod-launch 追加 .design 正式日志；
-                # body 截前 400 字节（入站 OpenAI 请求体，不含网关凭据）。
-                # 限流响应头（2026-12-10 晚）：业界治本模式（new-api #7660 提案、
-                # LiteLLM Retry-After 优先）都以解析上游重置时间为前提——失败时
-                # 同步抓 retry-after/x-ratelimit-* 头，下一波风暴即可判断 400 是否
-                # 携带可用的重置窗口。异常吞掉，诊断旁路绝不进响应路径。
+                    self.in_flight.incr(p)
                 try:
-                    _rl = {}
-                    for _h, _vals in (outcome.headers or {}).items():
-                        if _h.lower() in ("retry-after", "x-ratelimit-reset",
-                                          "x-ratelimit-reset-after",
-                                          "x-ratelimit-remaining",
-                                          "x-ratelimit-limit") and _vals:
-                            _rl[_h] = _vals[0]
-                    _LOG.warning(
-                        "provider-fail %s status=%s cls=%s alias=%s ratelimit=%s body=%s",
-                        p, outcome.status, outcome.cls, alias_name,
-                        json.dumps(_rl, ensure_ascii=False) if _rl else "-",
-                        (outcome.body or b"")[:400].decode("utf-8", "replace"))
-                except Exception:
-                    pass
-            if outcome.ok:
-                # 1-06：codearts 成功清 streak（Go unified.go:315-318/404-406；
-                # 不清窗口，CodeArtsCooldown.note_success 语义）。异常吞掉，
-                # 冷却闸是进程态辅助状态，绝不影响响应路径。
-                if p == "codearts" and self.codearts_cool is not None:
+                    outcome = _call_provider(
+                        p, rewritten, accept, model, alias_name,
+                        cfg=self.cfg, trae_transport=self.trae_transport,
+                        relay_client=self.relay_client,
+                        session_id=session_id, budget=budget,
+                        workbuddy_client=self.workbuddy_client,
+                        workbuddy_account=selected_account or self.workbuddy_account,
+                        codearts_client=self.codearts_client,
+                        codearts_account=codearts_cred,
+                        loomy_client=self.loomy_client, loomy_account=loomy_acc,
+                        loomy_store=self.loomy_store,
+                        doubao_client=self.doubao_client, doubao_account=doubao_acc,
+                        doubao_store=self.doubao_store)
+                finally:
+                    if self.in_flight is not None:
+                        self.in_flight.decr(p)
+                if outcome is None:  # 未接线 provider：等价 Go Chat==nil，不记为失败尝试
+                    attempts.append({"provider": p, "wired": False})
+                    continue
+                # 2026-12-09 积分耗尽不切换：上游把业务失败包在 2xx SSE 的 error 帧里
+                #（实测 trae 4008 quota），裸 2xx+body 非空会误判 OK → 提前 return。
+                # 统一复检（六家共走此口）：2xx 且 data: 帧内嵌 error 对象 → 改写
+                # cls 为真实失败分类、status 归一 502（绝不回 200 假成功），并同步
+                # attempts 末项口径（superseded 流水据此落行）。正常 200 / 非 SSE
+                # 零跳变；不重试的 BAD_REQUEST/REFUSED 由下方 retryable 闸自然停。
+                if outcome.ok and 200 <= outcome.status < 300:
+                    embedded = failclass.classify_2xx_error(outcome.body)
+                    if embedded != failclass.OK:
+                        outcome.cls = embedded
+                        outcome.status = 502
+                        if attempts and attempts[-1].get("provider") == p:
+                            attempts[-1]["status"] = 502
+                            attempts[-1]["cls"] = embedded
+                outcome.attempts = list(attempts) + [{"provider": p, "wired": True,
+                                                       "status": outcome.status, "cls": outcome.cls}]
+                attempts = outcome.attempts
+                last = outcome
+                if not outcome.ok:
+                    # 失败 body 摘要取证（2026-12-10）：上游拒绝的语义只有 body 能回答——
+                    # failclass 只给分类，无法区分瞬时限流与稳定病态（现场 codearts 400
+                    # rate_limit 连续 40+ 分钟、loomy 422 直接出站全 200 无法复现）。
+                    # warning 落 uvicorn stderr → prod-launch 追加 .design 正式日志；
+                    # body 截前 400 字节（入站 OpenAI 请求体，不含网关凭据）。
+                    # 限流响应头（2026-12-10 晚）：业界治本模式（new-api #7660 提案、
+                    # LiteLLM Retry-After 优先）都以解析上游重置时间为前提——失败时
+                    # 同步抓 retry-after/x-ratelimit-* 头，下一波风暴即可判断 400 是否
+                    # 携带可用的重置窗口。异常吞掉，诊断旁路绝不进响应路径。
                     try:
-                        self.codearts_cool.note_success()
+                        _rl = {}
+                        for _h, _vals in (outcome.headers or {}).items():
+                            if _h.lower() in ("retry-after", "x-ratelimit-reset",
+                                              "x-ratelimit-reset-after",
+                                              "x-ratelimit-remaining",
+                                              "x-ratelimit-limit") and _vals:
+                                _rl[_h] = _vals[0]
+                        _LOG.warning(
+                            "provider-fail %s status=%s cls=%s alias=%s ratelimit=%s body=%s",
+                            p, outcome.status, outcome.cls, alias_name,
+                            json.dumps(_rl, ensure_ascii=False) if _rl else "-",
+                            (outcome.body or b"")[:400].decode("utf-8", "replace"))
                     except Exception:
                         pass
-                # D′-1：会话上限成功同样清 streak（窗口不清，语义与 codearts_cool 一致）。
-                if p == "codearts" and self.codearts_session_cool is not None:
+                if outcome.ok:
+                    # 1-06：codearts 成功清 streak（Go unified.go:315-318/404-406；
+                    # 不清窗口，CodeArtsCooldown.note_success 语义）。异常吞掉，
+                    # 冷却闸是进程态辅助状态，绝不影响响应路径。
+                    if p == "codearts" and self.codearts_cool is not None:
+                        try:
+                            self.codearts_cool.note_success()
+                        except Exception:
+                            pass
+                    # D′-1：会话上限成功同样清 streak（窗口不清，语义与 codearts_cool 一致）。
+                    if p == "codearts" and self.codearts_session_cool is not None:
+                        try:
+                            self.codearts_session_cool.note_success()
+                        except Exception:
+                            pass
+                    if p == "loomy" and self.loomy_cool is not None:
+                        try:
+                            self.loomy_cool.note_success()
+                        except Exception:
+                            pass
+                    # L1：账号成功 → 清该账号的账号级冷却窗（provider 级 streak 清窗逻辑上方已做）。
+                    if pool and _acct is not None and self.account_cool is not None:
+                        try:
+                            self.account_cool.note_success(account_identity(_acct))
+                        except Exception:
+                            pass
+                    return outcome
+                # 2026-12-10 loomy 稳定失败打窗：HTTP 422（外壳）或 MODEL_UNAVAILABLE
+                #（2xx 裸 JSON 100003「模型不在可用范围」经统一复检归一）都属于
+                #「同一账号再试也不会好」的病态路由。刻意放在 retryable 闸**之前**：
+                # 即便本次被判不可重试而提前回放，后续请求也不必再白等约 2s。
+                # 冷却闸是进程态辅助状态，异常吞掉、绝不进响应路径。
+                if p == "loomy" and self.loomy_cool is not None and (
+                        outcome.status == 422 or outcome.cls == failclass.MODEL_UNAVAILABLE):
                     try:
-                        self.codearts_session_cool.note_success()
+                        self.loomy_cool.note_rate_limit()
                     except Exception:
                         pass
-                if p == "loomy" and self.loomy_cool is not None:
+                if not failclass.retryable(outcome.cls):
+                    return outcome  # 不可重试：回放该错误，停止切换（L1 铁律例外：参数错换号也无用）
+
+                # ---- L1 账号级换号（2026-12-11 铁律：平台内先用尽账号，才跨平台）----
+                # 可重试失败 + 当前 provider 有账号池：给当前账号打账号级冷却（含会话上限/
+                # 限流/额度/auth），若还有下一个账号则 continue 内层循环换号重试，**不**触发
+                # 下方 provider 级冷却、**不**跨平台。全部账号耗尽（_is_last）才落回
+                # provider 级冷却 + L2 切换下一家。无账号池时此块整体跳过，零行为变化。
+                if pool and _acct is not None and self.account_cool is not None:
                     try:
-                        self.loomy_cool.note_success()
+                        self.account_cool.note_failure(account_identity(_acct))
                     except Exception:
                         pass
-                return outcome
-            # 2026-12-10 loomy 稳定失败打窗：HTTP 422（外壳）或 MODEL_UNAVAILABLE
-            #（2xx 裸 JSON 100003「模型不在可用范围」经统一复检归一）都属于
-            #「同一账号再试也不会好」的病态路由。刻意放在 retryable 闸**之前**：
-            # 即便本次被判不可重试而提前回放，后续请求也不必再白等约 2s。
-            # 冷却闸是进程态辅助状态，异常吞掉、绝不进响应路径。
-            if p == "loomy" and self.loomy_cool is not None and (
-                    outcome.status == 422 or outcome.cls == failclass.MODEL_UNAVAILABLE):
-                try:
-                    self.loomy_cool.note_rate_limit()
-                except Exception:
-                    pass
-            if not failclass.retryable(outcome.cls):
-                return outcome  # 不可重试：回放该错误，停止切换
-            # 1-06：codearts 命中 429 限流 → 打冷却窗口（Go unified.go:339-343；
-            # 可重试分支内，与 Go 不可重试先 return 的结构一致）。异常吞掉。
-            if p == "codearts" and outcome.cls == failclass.RATE_LIMIT \
-                    and self.codearts_cool is not None:
-                try:
-                    self.codearts_cool.note_rate_limit()
-                except Exception:
-                    pass
-            # D′-1：TM.00001041 并发会话上限 → 独立 180s 窗（对齐滞留 TTL），
-            # 不占真限流 60s 窗；两类窗口独立、互不升级。异常吞掉。
-            if p == "codearts" and outcome.cls == failclass.SESSION_LIMIT \
-                    and self.codearts_session_cool is not None:
-                try:
-                    self.codearts_session_cool.note_rate_limit()
-                except Exception:
-                    pass
-            # 可重试：尝试下一候选
+                    if not _is_last:
+                        continue  # 同平台换下一个账号，不跨平台
+                # 1-06：codearts 命中 429 限流 → 打冷却窗口（Go unified.go:339-343；
+                # 可重试分支内，与 Go 不可重试先 return 的结构一致）。异常吞掉。
+                if p == "codearts" and outcome.cls == failclass.RATE_LIMIT \
+                        and self.codearts_cool is not None:
+                    try:
+                        self.codearts_cool.note_rate_limit()
+                    except Exception:
+                        pass
+                # D′-1：TM.00001041 并发会话上限 → 独立 180s 窗（对齐滞留 TTL），
+                # 不占真限流 60s 窗；两类窗口独立、互不升级。异常吞掉。
+                if p == "codearts" and outcome.cls == failclass.SESSION_LIMIT \
+                        and self.codearts_session_cool is not None:
+                    try:
+                        self.codearts_session_cool.note_rate_limit()
+                    except Exception:
+                        pass
+                # 可重试：尝试下一候选
         if last is not None:
             return last
         return DispatchOutcome(503, {"Content-Type": ["application/json"]},
