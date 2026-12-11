@@ -248,7 +248,16 @@ def build_history_prompt(body: bytes, *, max_turns: int = _HISTORY_MAX_TURNS,
 
 
 def decode_sidecar_stream(raw: bytes) -> bytes:
-    """sidecar envelope: 每行 `data: <escaped-frame>`，帧内 `\\n` 还原为换行；[DONE] 止。"""
+    """sidecar envelope → 标准 SSE 帧；[DONE] 止。
+
+    sidecar 的 send 把整帧（含 `id:`/`event:`/`data:` 结构换行）统一 `\\n` 转义压成一行。
+    2026-12-11 修复：**只能把 SSE 结构分隔符的 `\\n` 还原为换行**，`data:` payload 内部的
+    `\\n` 是 JSON 字符串合法转义（markdown 标题/正文换行），必须保留字面，否则：
+      - json.loads 报 Unterminated string → 整帧被跳过 → markdown 标题片丢失（接续句开头）；
+      - payload 内 `\\n\\n` 还原成空行 → pump_events 按 `\\n\\n` 分帧时提前切断。
+
+    实现：按字面 `\\n` 切出结构段，逐段只还原段首 `key:` 的边界，`data:` 后内容不还原。
+    """
     out: list[bytes] = []
     for line in raw.split(b"\n"):
         line = line.rstrip(b"\r")
@@ -259,22 +268,38 @@ def decode_sidecar_stream(raw: bytes) -> bytes:
             break
         if not payload:
             continue
-        frame = payload.replace(b"\\n", b"\n")
+        # 一 envelope 行 = 一帧：`id: N\nevent: X\ndata: {json}`（\n 均为字面转义）。
+        # 帧头（data: 之前）的 \n 还原为结构换行；data: 之后的 JSON 含 markdown 换行
+        # 转义（字面 \n），必须保持原样，否则 json.loads 报 Unterminated string。
+        marker = payload.find(b"data:")
+        if marker < 0:
+            frame = payload.replace(b"\\n", b"\n")
+        else:
+            head = payload[:marker].replace(b"\\n", b"\n")
+            rest = payload[marker:]
+            while rest.endswith(b"\\n"):  # 去掉 sidecar 帧尾的字面 \n\n
+                rest = rest[:-2]
+            frame = head + rest
         if frame.strip():
             out.append(frame + b"\n\n")
     return b"".join(out)
 
 
 def pump_events(raw: bytes) -> tuple[list[tuple[str, str]], str]:
-    """解析豆包原始 SSE → [(kind, text)]（kind=content/reasoning）+ conversation_id。
+    """解析豆包**新端点 /chat/completion** SSE → [(kind, text)] + conversation_id。
 
-    照 Go doubaoprotocol.Pump：CHUNK_DELTA 优先；无 delta 时退回 STREAM_CHUNK 的
-    10000 text_block；10040 thinking→reasoning；10019 file_operation→content 提示；
-    SSE_ACK 取 conversation_id；SSE_REPLY_END 的 brief 在正文为空时兜底。
+    2026-12-11 正文聚合（社区 SeiShonagon520 新端点同款原则）：
+    - CHUNK_DELTA.text（无 block_id 的裸增量片）与 STREAM_CHUNK 10000 text_block.text
+      （带 block_id 的增量分片）**都无条件收，按帧到达顺序拼接，不做文本去重**。
+    - 旧 `saw_delta` 吞并（有 delta 就丢 chunk）会把新端点互补正文丢掉；上轮的文本
+      去重会把不同 block 片段错配成语义断裂——两者都已废弃。
+    - 10000 text_block 三种形态：{text}=正文 / {summary}=中间态跳过 / {}=空跳过。
+    - 10040 thinking→reasoning；10019 file_operation→content 提示；
+      SSE_ACK 取 conversation_id；SSE_REPLY_END 的 brief 在正文为空时兜底。
+    - 保真说明：Go 旧端点语义不同，此处按新端点协议调整（用户授权语义变更）。
     """
     events: list[tuple[str, str]] = []
     conv_id = ""
-    saw_delta = False
     seen_tools: set[str] = set()
     event = ""
     data_lines: list[str] = []
@@ -287,7 +312,7 @@ def pump_events(raw: bytes) -> tuple[list[tuple[str, str]], str]:
             return {}
 
     def dispatch() -> None:
-        nonlocal conv_id, saw_delta, event
+        nonlocal conv_id, event
         payload = "\n".join(data_lines)
         ev = event
         event = ""
@@ -297,8 +322,7 @@ def pump_events(raw: bytes) -> tuple[list[tuple[str, str]], str]:
         if ev == "CHUNK_DELTA":
             text = str(as_obj(payload).get("text") or "")
             if text:
-                saw_delta = True
-                events.append(("content", text))
+                events.append(("content", text))  # 无条件收：新端点裸增量片
         elif ev == "STREAM_CHUNK":
             obj = as_obj(payload)
             for op in obj.get("patch_op") or []:
@@ -313,7 +337,8 @@ def pump_events(raw: bytes) -> tuple[list[tuple[str, str]], str]:
                     if not isinstance(content, dict):
                         continue
                     bt = b.get("block_type")
-                    if bt == 10000 and not saw_delta:
+                    if bt == 10000:
+                        # 无条件收：新端点带 block_id 的增量分片；{summary}/{}=非正文。
                         tb = content.get("text_block") or {}
                         if isinstance(tb, dict) and tb.get("text"):
                             events.append(("content", str(tb["text"])))
